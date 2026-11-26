@@ -1,0 +1,71 @@
+/**
+ * Phase 1 Core Runtime barrel & factory.
+ *
+ * Wires the single-app configuration, user OAuth v3 store/service, SDK app
+ * registration, and unified dual-identity OpenAPI client.
+ */
+import { AppConfigStore, resolvePaths } from './store.js';
+import { AppRegistrationService } from './app-register.js';
+import { UserAuthService, UserTokenStore } from './auth-user.js';
+import { FeishuCoreClient } from './client.js';
+
+export * from './store.js';
+export * from './scopes.js';
+export * from './errors.js';
+export * from './sandbox.js';
+export * from './app-register.js';
+export * from './auth-user.js';
+export * from './client.js';
+
+export async function createCoreRuntime({
+  config = {},
+  credentials = null,
+  logger = console,
+  fetchImpl = globalThis.fetch,
+  registerAppImpl = undefined,
+  qrCodeImpl = undefined,
+  sdkFactory = undefined,
+} = {}) {
+  const paths = resolvePaths(config);
+  const configStore = await new AppConfigStore({ path: paths.config, credentials }).load();
+  const tokenStore = await new UserTokenStore({ path: paths.userToken, credentials }).load();
+
+  const userAuth = new UserAuthService({
+    configStore,
+    tokenStore,
+    fetchImpl,
+    ...(qrCodeImpl ? { qrCodeImpl } : {}),
+    logger,
+  });
+
+  const client = new FeishuCoreClient({
+    configStore,
+    userAuth,
+    ...(sdkFactory ? { sdkFactory } : {}),
+  });
+
+  const registration = new AppRegistrationService({
+    configStore,
+    ...(registerAppImpl ? { registerAppImpl } : {}),
+    ...(qrCodeImpl ? { qrCodeImpl } : {}),
+    fetchImpl,
+    onRegistered: async () => {
+      client.invalidate();
+    },
+    logger,
+  });
+
+  return {
+    paths,
+    configStore,
+    tokenStore,
+    userAuth,
+    registration,
+    client,
+    dispose() {
+      registration.dispose();
+      userAuth.dispose();
+      client.invalidate();
+    },
+  };
+}

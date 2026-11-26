@@ -1,0 +1,261 @@
+/**
+ * Unified dual-identity (`bot` | `user`) Feishu OpenAPI client.
+ *
+ * - Single `@larksuiteoapi/node-sdk` Client serves both TAT (`bot`) and UAT (`user`)
+ *   via `lark.withUserAccessToken(token)` — zero duplicated HTTP stacks.
+ * - Built-in transparent self-healing middleware:
+ *   1. HTTP 429 / 99991400 -> exponential or `x-ogw-ratelimit-reset` backoff retries
+ *   2. UAT 99991663 / 99991668 -> single force-refresh retry
+ *   3. All failures normalized via `classifyFeishuError()`
+ */
+import * as lark from '@larksuiteoapi/node-sdk';
+import { BRANDS, brandEndpoints } from './store.js';
+import { classifyFeishuError, FeishuError } from './errors.js';
+
+const DEFAULT_MAX_RETRIES = 2;
+const DEFAULT_MAX_PAGES = 20;
+
+function sleep(ms, signal) {
+  return new Promise((resolve, reject) => {
+    if (signal?.aborted) {
+      reject(Object.assign(new Error('Aborted'), { name: 'AbortError' }));
+      return;
+    }
+    const timer = setTimeout(() => {
+      signal?.removeEventListener('abort', onAbort);
+      resolve();
+    }, ms);
+    const onAbort = () => {
+      clearTimeout(timer);
+      reject(Object.assign(new Error('Aborted'), { name: 'AbortError' }));
+    };
+    signal?.addEventListener('abort', onAbort, { once: true });
+  });
+}
+
+export function normalizeOpenApiPath(path) {
+  if (typeof path !== 'string' || !path.trim()) {
+    throw new FeishuError({
+      type: 'validation',
+      subtype: 'invalid_path',
+      message: 'API 路径不能为空',
+      retryable: false,
+    });
+  }
+  const trimmed = path.trim();
+  if (/^https?:\/\//i.test(trimmed)) {
+    throw new FeishuError({
+      type: 'validation',
+      subtype: 'invalid_path',
+      message: '只允许相对 OpenAPI 路径（如 /open-apis/im/v1/messages），禁止传入任意外部 URL',
+      retryable: false,
+    });
+  }
+  if (trimmed.includes('..')) {
+    throw new FeishuError({
+      type: 'validation',
+      subtype: 'invalid_path',
+      message: 'API 路径不允许包含 ".."',
+      retryable: false,
+    });
+  }
+  const withSlash = trimmed.startsWith('/') ? trimmed : `/${trimmed}`;
+  return withSlash.startsWith('/open-apis/') ? withSlash : `/open-apis${withSlash}`;
+}
+
+export class FeishuCoreClient {
+  #configStore;
+  #userAuth;
+  #sdkFactory;
+  #sleepImpl;
+  #maxRetries;
+  #sdkClient = null;
+  #sdkKey = null;
+
+  constructor({
+    configStore,
+    userAuth,
+    sdkFactory = (opts) => new lark.Client(opts),
+    sleepImpl = sleep,
+    maxRetries = DEFAULT_MAX_RETRIES,
+  }) {
+    this.#configStore = configStore;
+    this.#userAuth = userAuth;
+    this.#sdkFactory = sdkFactory;
+    this.#sleepImpl = sleepImpl;
+    this.#maxRetries = maxRetries;
+  }
+
+  invalidate() {
+    this.#sdkClient = null;
+    this.#sdkKey = null;
+  }
+
+  /**
+   * Resolve `'auto' | 'bot' | 'user'` into a concrete identity.
+   */
+  resolveIdentity(requested = 'auto', { defaultIdentity = 'bot' } = {}) {
+    if (requested === 'bot' || requested === 'user') return requested;
+    if (defaultIdentity === 'user' && this.#userAuth?.status().authorized) return 'user';
+    return 'bot';
+  }
+
+  async getSdkClient() {
+    const app = this.#configStore.app;
+    const appSecret = await this.#configStore.resolveSecret();
+    if (!app || !appSecret) {
+      throw new FeishuError({
+        type: 'auth',
+        subtype: 'app_not_configured',
+        message: '尚未配置飞书应用或缺少 App Secret，请先在管理中控台完成接入。',
+        retryable: false,
+      });
+    }
+    const key = `${app.appId}:${app.brand}:${appSecret.length}:${appSecret.slice(0, 4)}`;
+    if (!this.#sdkClient || this.#sdkKey !== key) {
+      const domain = app.brand === BRANDS.LARK ? lark.Domain.Lark : lark.Domain.Feishu;
+      this.#sdkClient = this.#sdkFactory({
+        appId: app.appId,
+        appSecret,
+        appType: lark.AppType.SelfBuild,
+        domain,
+        loggerLevel: lark.LoggerLevel.warn,
+      });
+      this.#sdkKey = key;
+    }
+    return { client: this.#sdkClient, app };
+  }
+
+  /**
+   * Execute an SDK operation `(client, requestOption) => Promise<resp>` with
+   * unified TAT/UAT injection, 429 retry, UAT expired single-refresh retry,
+   * and owner-routed FeishuError classification.
+   */
+  async call(operation, {
+    identity = 'auto',
+    defaultIdentity = 'bot',
+    requiredScopes = [],
+    signal = undefined,
+    maxRetries = this.#maxRetries,
+  } = {}) {
+    const resolvedIdentity = this.resolveIdentity(identity, { defaultIdentity });
+    const { client, app } = await this.getSdkClient();
+    let refreshedOnce = false;
+
+    for (let attempt = 0; attempt <= maxRetries; attempt++) {
+      signal?.throwIfAborted?.();
+      let reqOpt;
+      if (resolvedIdentity === 'user') {
+        const token = await this.#userAuth.getValidAccessToken({ requiredScopes });
+        reqOpt = lark.withUserAccessToken(token);
+      }
+
+      try {
+        const resp = await operation(client, reqOpt);
+        // Handle non-throwing business error payloads `{ code !== 0, msg }`.
+        if (resp && typeof resp === 'object' && typeof resp.code === 'number' && resp.code !== 0) {
+          throw classifyFeishuError(resp, { brand: app.brand, appId: app.appId, identity: resolvedIdentity });
+        }
+        return resp;
+      } catch (rawErr) {
+        const err = classifyFeishuError(rawErr, {
+          brand: app.brand,
+          appId: app.appId,
+          identity: resolvedIdentity,
+        });
+
+        // 1. User token expired -> force-refresh once and retry immediately.
+        if (resolvedIdentity === 'user' && err.subtype === 'token_expired' && !refreshedOnce) {
+          refreshedOnce = true;
+          await this.#userAuth.refreshAccessToken({ force: true });
+          continue;
+        }
+
+        // 2. Rate-limited or transient server/lock error -> backoff and retry.
+        if (err.retryable && attempt < maxRetries) {
+          const delayMs = err.retryAfterSeconds != null
+            ? Math.min(err.retryAfterSeconds * 1000, 30_000)
+            : Math.min(500 * (2 ** attempt), 8_000);
+          await this.#sleepImpl(delayMs, signal);
+          continue;
+        }
+
+        throw err;
+      }
+    }
+  }
+
+  /**
+   * Raw OpenAPI escape hatch (also backs `docs_ai/v1` and L3 `feishu_api` tool).
+   */
+  async request({
+    method = 'GET',
+    path,
+    params = undefined,
+    data = undefined,
+    headers = undefined,
+    identity = 'auto',
+    defaultIdentity = 'bot',
+    requiredScopes = [],
+    signal = undefined,
+  }) {
+    const normalizedPath = normalizeOpenApiPath(path);
+    const upperMethod = String(method).toUpperCase();
+    const ep = brandEndpoints(this.#configStore.app?.brand);
+    return this.call(
+      (client, reqOpt) => client.request(
+        {
+          method: upperMethod,
+          url: `${ep.open}${normalizedPath}`,
+          ...(params ? { params } : {}),
+          ...(data !== undefined ? { data } : {}),
+          ...(headers ? { headers } : {}),
+        },
+        reqOpt,
+      ),
+      { identity, defaultIdentity, requiredScopes, signal },
+    );
+  }
+
+  /**
+   * Paginate standard Feishu `items + page_token + has_more` endpoints safely.
+   */
+  async requestAllPages({
+    method = 'GET',
+    path,
+    params = {},
+    data = undefined,
+    identity = 'auto',
+    defaultIdentity = 'bot',
+    requiredScopes = [],
+    maxPages = DEFAULT_MAX_PAGES,
+    signal = undefined,
+  }) {
+    const items = [];
+    let pageToken = params.page_token;
+    let pages = 0;
+    let hasMore = false;
+
+    while (pages < maxPages) {
+      pages += 1;
+      const nextParams = { ...params, ...(pageToken ? { page_token: pageToken } : {}) };
+      const resp = await this.request({
+        method,
+        path,
+        params: nextParams,
+        data,
+        identity,
+        defaultIdentity,
+        requiredScopes,
+        signal,
+      });
+      const pageItems = resp?.data?.items;
+      if (Array.isArray(pageItems)) items.push(...pageItems);
+      hasMore = Boolean(resp?.data?.has_more && resp?.data?.page_token);
+      if (!hasMore) break;
+      pageToken = resp.data.page_token;
+    }
+
+    return { items, pages, hasMore, nextPageToken: hasMore ? pageToken : null };
+  }
+}
