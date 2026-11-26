@@ -1,0 +1,2005 @@
+<!doctype html>
+<html lang="zh-CN" data-theme="light">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>feishu-im v2.0 定稿 · 极简逻辑架构设计文档</title>
+<style>
+  :root {
+    --bg: #f6f8fb;
+    --bg-elev: #ffffff;
+    --bg-subtle: #eef3f8;
+    --bg-code: #0f172a;
+    --fg: #132234;
+    --fg-muted: #52657a;
+    --fg-code: #e2e8f0;
+    --border: #dbe4ee;
+    --border-strong: #c2d1e0;
+    --primary: #1a56db;
+    --primary-soft: #e8f0fe;
+    --teal: #0b7a82;
+    --teal-soft: #e4f6f7;
+    --green: #0f8a5f;
+    --green-soft: #e6f7f0;
+    --amber: #b4690e;
+    --amber-soft: #fef3dc;
+    --rose: #c8324b;
+    --rose-soft: #fdecef;
+    --violet: #6d3fd4;
+    --violet-soft: #f2ecfe;
+    --shadow-sm: 0 1px 2px rgba(15, 23, 42, .05);
+    --shadow-md: 0 8px 24px rgba(15, 23, 42, .07);
+    --radius: 14px;
+    --sidebar-w: 268px;
+    --font-sans: -apple-system, BlinkMacSystemFont, "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", "Segoe UI", sans-serif;
+    --font-mono: ui-monospace, SFMono-Regular, "SF Mono", Menlo, Consolas, monospace;
+  }
+
+  [data-theme="dark"] {
+    --bg: #0c121c;
+    --bg-elev: #131c2b;
+    --bg-subtle: #1a2638;
+    --bg-code: #090e17;
+    --fg: #e7eef7;
+    --fg-muted: #93a7be;
+    --fg-code: #dbe7f5;
+    --border: #243449;
+    --border-strong: #344a66;
+    --primary: #6098ff;
+    --primary-soft: rgba(96, 152, 255, .15);
+    --teal: #3bc5cf;
+    --teal-soft: rgba(59, 197, 207, .14);
+    --green: #38c793;
+    --green-soft: rgba(56, 199, 147, .14);
+    --amber: #f3b34c;
+    --amber-soft: rgba(243, 179, 76, .15);
+    --rose: #f46b82;
+    --rose-soft: rgba(244, 107, 130, .15);
+    --violet: #a986ff;
+    --violet-soft: rgba(169, 134, 255, .16);
+    --shadow-sm: 0 1px 2px rgba(0, 0, 0, .28);
+    --shadow-md: 0 12px 30px rgba(0, 0, 0, .38);
+  }
+
+  * { box-sizing: border-box; }
+  html { scroll-behavior: smooth; }
+  body {
+    margin: 0;
+    background: var(--bg);
+    color: var(--fg);
+    font: 15px/1.72 var(--font-sans);
+    -webkit-font-smoothing: antialiased;
+  }
+
+  #progress-bar {
+    position: fixed; top: 0; left: 0; height: 3px; width: 0%;
+    background: linear-gradient(90deg, var(--primary), var(--teal), var(--green));
+    z-index: 1000; transition: width .08s linear;
+  }
+
+  .app-shell { display: flex; }
+
+  .sidebar {
+    position: fixed; top: 0; left: 0; bottom: 0;
+    width: var(--sidebar-w);
+    background: var(--bg-elev);
+    border-right: 1px solid var(--border);
+    padding: 20px 16px 28px;
+    overflow-y: auto;
+    z-index: 100;
+    display: flex; flex-direction: column; gap: 14px;
+  }
+
+  .brand { display: flex; align-items: center; gap: 10px; padding: 6px 8px; }
+  .brand-mark {
+    width: 34px; height: 34px; border-radius: 10px;
+    background: linear-gradient(135deg, var(--primary), var(--teal));
+    display: grid; place-items: center; color: #fff; font-weight: 700; font-size: 14px;
+    flex-shrink: 0;
+  }
+  .brand-title { font-size: 14px; font-weight: 700; line-height: 1.25; }
+  .brand-sub { font-size: 11px; color: var(--fg-muted); }
+
+  .toc-group-label {
+    font-size: 11px; font-weight: 700; letter-spacing: .06em;
+    text-transform: uppercase; color: var(--fg-muted);
+    padding: 8px 10px 2px;
+  }
+  .toc-nav { display: flex; flex-direction: column; gap: 2px; }
+  .toc-link {
+    display: flex; align-items: center; gap: 8px;
+    padding: 7px 10px; border-radius: 8px;
+    color: var(--fg-muted); text-decoration: none; font-size: 13px;
+    transition: background .15s, color .15s;
+  }
+  .toc-link:hover { background: var(--bg-subtle); color: var(--fg); }
+  .toc-link.active { background: var(--primary-soft); color: var(--primary); font-weight: 600; }
+  .toc-num { font-family: var(--font-mono); font-size: 11px; opacity: .75; width: 20px; flex-shrink: 0; }
+
+  .sidebar-footer {
+    margin-top: auto; padding-top: 12px; border-top: 1px solid var(--border);
+    display: flex; gap: 8px; align-items: center; justify-content: space-between;
+  }
+
+  .btn {
+    display: inline-flex; align-items: center; justify-content: center; gap: 6px;
+    border: 1px solid var(--border); background: var(--bg-elev); color: var(--fg);
+    padding: 6px 12px; border-radius: 8px; font-size: 12.5px; font-weight: 500;
+    cursor: pointer; transition: all .15s; font-family: inherit;
+  }
+  .btn:hover { border-color: var(--primary); color: var(--primary); background: var(--primary-soft); }
+  .btn.active, .btn-primary { background: var(--primary); color: #fff; border-color: var(--primary); }
+  .btn.active:hover, .btn-primary:hover { opacity: .92; color: #fff; }
+
+  .mobile-bar {
+    display: none; position: sticky; top: 0; z-index: 90;
+    background: var(--bg-elev); border-bottom: 1px solid var(--border);
+    padding: 10px 16px; align-items: center; justify-content: space-between;
+  }
+
+  .main {
+    margin-left: var(--sidebar-w);
+    flex: 1; min-width: 0; max-width: 1060px;
+    padding: 36px 36px 96px;
+  }
+
+  .hero {
+    background: var(--bg-elev); border: 1px solid var(--border);
+    border-radius: 18px; padding: 32px 34px; box-shadow: var(--shadow-sm);
+    margin-bottom: 28px; position: relative; overflow: hidden;
+  }
+  .hero::after {
+    content: ""; position: absolute; top: -60px; right: -60px; width: 240px; height: 240px;
+    background: radial-gradient(circle, var(--primary-soft), transparent 70%); pointer-events: none;
+  }
+  .eyebrow {
+    display: inline-flex; align-items: center; gap: 8px;
+    font-size: 12px; font-weight: 600; color: var(--teal);
+    background: var(--teal-soft); padding: 4px 10px; border-radius: 999px;
+    margin-bottom: 12px;
+  }
+  h1 { margin: 0 0 12px; font-size: 29px; line-height: 1.24; letter-spacing: -.02em; }
+  .hero-lead { margin: 0 0 22px; color: var(--fg-muted); font-size: 15.2px; max-width: 820px; }
+
+  .kpi-grid { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 12px; }
+  .kpi-card { background: var(--bg-subtle); border: 1px solid var(--border); border-radius: 12px; padding: 14px 16px; }
+  .kpi-label { font-size: 12px; color: var(--fg-muted); margin-bottom: 4px; }
+  .kpi-val { font-size: 20px; font-weight: 700; font-family: var(--font-mono); }
+  .kpi-sub { font-size: 11.5px; color: var(--fg-muted); margin-top: 3px; }
+  .kpi-val .arrow { color: var(--green); margin: 0 4px; font-weight: 600; }
+
+  section.chapter {
+    background: var(--bg-elev); border: 1px solid var(--border);
+    border-radius: var(--radius); padding: 28px 30px; margin-bottom: 24px;
+    box-shadow: var(--shadow-sm); scroll-margin-top: 24px;
+  }
+  .chapter-head {
+    display: flex; align-items: baseline; justify-content: space-between;
+    gap: 12px; flex-wrap: wrap;
+    padding-bottom: 14px; margin-bottom: 18px; border-bottom: 1px solid var(--border);
+  }
+  .chapter-num {
+    font-family: var(--font-mono); font-size: 12px; font-weight: 700;
+    color: var(--primary); background: var(--primary-soft);
+    padding: 3px 8px; border-radius: 6px; margin-right: 8px;
+  }
+  h2 { margin: 0; font-size: 20.5px; line-height: 1.3; display: flex; align-items: center; }
+  h3 { margin: 22px 0 10px; font-size: 16px; line-height: 1.35; }
+  p { margin: 0 0 12px; color: var(--fg); }
+  .muted { color: var(--fg-muted); }
+
+  .grid-2 { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 14px; }
+  .grid-3 { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 14px; }
+  .grid-4 { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 12px; }
+
+  .card {
+    background: var(--bg-subtle); border: 1px solid var(--border);
+    border-radius: 12px; padding: 16px 18px;
+  }
+  .card h4 { margin: 0 0 6px; font-size: 14.5px; }
+  .card p { margin: 0; font-size: 13.5px; color: var(--fg-muted); }
+
+  .cut-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 10px; margin: 14px 0; }
+  .cut-item {
+    display: flex; gap: 10px; align-items: flex-start;
+    background: var(--bg); border: 1px solid var(--border); border-left: 3px solid var(--rose);
+    border-radius: 9px; padding: 10px 13px;
+  }
+  .cut-item strong { display: block; font-size: 13.2px; margin-bottom: 2px; }
+  .cut-item span { font-size: 12.2px; color: var(--fg-muted); line-height: 1.48; }
+
+  .callout {
+    border-left: 3px solid var(--primary); background: var(--primary-soft);
+    border-radius: 0 10px 10px 0; padding: 12px 16px; margin: 14px 0; font-size: 13.8px;
+  }
+  .callout.teal { border-color: var(--teal); background: var(--teal-soft); }
+  .callout.amber { border-color: var(--amber); background: var(--amber-soft); }
+  .callout.green { border-color: var(--green); background: var(--green-soft); }
+
+  .badge {
+    display: inline-flex; align-items: center; gap: 4px;
+    font-size: 11.5px; font-weight: 600; padding: 2px 8px; border-radius: 999px; white-space: nowrap;
+  }
+  .b-blue { background: var(--primary-soft); color: var(--primary); }
+  .b-teal { background: var(--teal-soft); color: var(--teal); }
+  .b-green { background: var(--green-soft); color: var(--green); }
+  .b-amber { background: var(--amber-soft); color: var(--amber); }
+  .b-rose { background: var(--rose-soft); color: var(--rose); }
+  .b-violet { background: var(--violet-soft); color: var(--violet); }
+
+  code {
+    font-family: var(--font-mono); font-size: .88em;
+    background: var(--bg-subtle); border: 1px solid var(--border);
+    padding: 1px 5px; border-radius: 5px; overflow-wrap: anywhere;
+  }
+  pre {
+    margin: 10px 0; padding: 14px 16px;
+    background: var(--bg-code); color: var(--fg-code);
+    border-radius: 10px; overflow-x: auto;
+    font: 12.5px/1.6 var(--font-mono);
+    border: 1px solid rgba(255,255,255,.08);
+  }
+  pre code { background: none; border: none; padding: 0; color: inherit; font-size: inherit; }
+
+  .diagram-box {
+    background: var(--bg); border: 1px solid var(--border);
+    border-radius: 12px; padding: 14px; margin: 14px 0; position: relative;
+  }
+  .diagram-toolbar {
+    display: flex; align-items: center; justify-content: space-between;
+    gap: 10px; flex-wrap: wrap;
+    margin-bottom: 10px; padding-bottom: 8px; border-bottom: 1px dashed var(--border);
+    font-size: 12.5px; color: var(--fg-muted);
+  }
+  .diagram-box svg {
+    width: 100%; height: auto; display: block; user-select: none; border-radius: 8px;
+  }
+  [data-theme="dark"] .diagram-box svg { background: #f8fafc; padding: 6px; }
+  .svg-node { cursor: pointer; transition: opacity .15s, filter .15s; }
+  .svg-node:hover { filter: drop-shadow(0 4px 10px rgba(26,86,219,.2)); }
+  .svg-node.selected rect.node-frame { stroke-width: 2.6 !important; }
+
+  .inspector {
+    margin-top: 12px; background: var(--bg-elev);
+    border: 1px solid var(--border-strong); border-radius: 10px; padding: 16px 18px;
+  }
+  .inspector-head {
+    display: flex; align-items: center; justify-content: space-between;
+    gap: 10px; flex-wrap: wrap; margin-bottom: 8px;
+  }
+  .inspector-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; margin-top: 10px; }
+  .inspector ul { margin: 4px 0 0; padding-left: 18px; font-size: 13.5px; }
+  .inspector li { margin-bottom: 4px; }
+
+  .tabs {
+    display: flex; flex-wrap: wrap; gap: 6px;
+    border-bottom: 1px solid var(--border); padding-bottom: 10px; margin: 14px 0 16px;
+  }
+  .tab-btn {
+    border: 1px solid var(--border); background: var(--bg-subtle); color: var(--fg-muted);
+    padding: 6px 12px; border-radius: 8px; font-size: 13px; font-weight: 500;
+    cursor: pointer; font-family: inherit; transition: all .15s;
+  }
+  .tab-btn:hover { color: var(--fg); border-color: var(--border-strong); }
+  .tab-btn.active { background: var(--primary); color: #fff; border-color: var(--primary); }
+  .tab-panel { display: none; }
+  .tab-panel.active { display: block; }
+
+  .table-wrap { overflow-x: auto; margin: 12px 0; }
+  table { width: 100%; border-collapse: collapse; font-size: 13.5px; }
+  th, td { text-align: left; vertical-align: top; padding: 10px 12px; border-bottom: 1px solid var(--border); }
+  th { font-size: 12px; font-weight: 700; color: var(--fg-muted); background: var(--bg-subtle); white-space: nowrap; }
+  tr:hover td { background: rgba(26, 86, 219, .025); }
+
+  .tool-grid { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 10px; margin: 14px 0; }
+  .tool-card {
+    text-align: left; background: var(--bg-subtle); border: 1px solid var(--border);
+    border-radius: 10px; padding: 12px 14px; cursor: pointer; transition: all .15s;
+    font-family: inherit; color: var(--fg);
+  }
+  .tool-card:hover { border-color: var(--primary); }
+  .tool-card.active { background: var(--primary-soft); border-color: var(--primary); box-shadow: 0 0 0 1px var(--primary); }
+  .tool-name { font-family: var(--font-mono); font-size: 13px; font-weight: 700; margin-bottom: 4px; }
+  .tool-brief { font-size: 12.2px; color: var(--fg-muted); line-height: 1.45; }
+
+  .scope-domains { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 8px; margin: 14px 0; }
+  .domain-chip {
+    display: flex; align-items: flex-start; gap: 8px; padding: 9px 11px; border-radius: 9px;
+    border: 1px solid var(--border); background: var(--bg-subtle);
+    cursor: pointer; transition: all .15s; user-select: none;
+  }
+  .domain-chip.checked { border-color: var(--teal); background: var(--teal-soft); }
+  .domain-chip input { margin-top: 3px; accent-color: var(--teal); }
+  .domain-title { font-size: 13px; font-weight: 600; line-height: 1.25; }
+  .domain-meta { font-size: 11.5px; color: var(--fg-muted); font-family: var(--font-mono); }
+
+  .scope-stats {
+    display: flex; flex-wrap: wrap; gap: 10px; align-items: center; justify-content: space-between;
+    padding: 12px 14px; background: var(--bg-subtle); border: 1px solid var(--border);
+    border-radius: 10px; margin: 12px 0;
+  }
+
+  .filter-bar { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; justify-content: space-between; margin: 12px 0; }
+  .search-input {
+    border: 1px solid var(--border); background: var(--bg); color: var(--fg);
+    padding: 7px 12px; border-radius: 8px; font-size: 13px; min-width: 220px; font-family: inherit;
+  }
+  .search-input:focus { outline: none; border-color: var(--primary); }
+
+  .console-frame {
+    border: 1px solid var(--border-strong); border-radius: 12px;
+    overflow: hidden; background: var(--bg); margin: 14px 0;
+  }
+  .console-topbar {
+    display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 8px;
+    background: var(--bg-subtle); border-bottom: 1px solid var(--border); padding: 10px 16px;
+  }
+  .console-body { padding: 18px; }
+
+  .modal {
+    display: none; position: fixed; inset: 0; z-index: 2000;
+    background: rgba(9, 14, 23, .78); backdrop-filter: blur(4px);
+    padding: 24px; align-items: center; justify-content: center;
+  }
+  .modal.open { display: flex; }
+  .modal-inner {
+    background: var(--bg-elev); border: 1px solid var(--border);
+    border-radius: 14px; width: min(1280px, 96%); max-height: 860px;
+    overflow: auto; padding: 16px 20px; box-shadow: var(--shadow-md);
+  }
+  .modal-head {
+    display: flex; align-items: center; justify-content: space-between;
+    padding-bottom: 10px; margin-bottom: 12px; border-bottom: 1px solid var(--border);
+  }
+
+  @media (max-width: 980px) {
+    .sidebar { transform: translateX(-100%); transition: transform .2s ease; }
+    .sidebar.open { transform: translateX(0); box-shadow: var(--shadow-md); }
+    .mobile-bar { display: flex; }
+    .main { margin-left: 0; max-width: 100%; padding: 20px 16px 72px; }
+    .kpi-grid, .grid-2, .grid-3, .grid-4, .cut-grid, .tool-grid, .scope-domains, .inspector-grid {
+      grid-template-columns: 1fr;
+    }
+  }
+</style>
+</head>
+<body>
+<div id="progress-bar"></div>
+
+<div class="mobile-bar">
+  <button class="btn" id="menu-toggle">☰ 目录导航</button>
+  <strong style="font-size:13.5px;">feishu-im v2.0 定稿</strong>
+  <button class="btn theme-toggle">🌓 主题</button>
+</div>
+
+<div class="app-shell">
+  <aside class="sidebar" id="sidebar">
+    <div class="brand">
+      <div class="brand-mark">v2</div>
+      <div>
+        <div class="brand-title">feishu-im v2.0</div>
+        <div class="brand-sub">极简定稿 · 架构设计文档</div>
+      </div>
+    </div>
+
+    <div class="toc-group-label">宏观蓝图与减法决策</div>
+    <nav class="toc-nav">
+      <a class="toc-link active" href="#ch1"><span class="toc-num">01</span>减法决策与核心原则</a>
+      <a class="toc-link" href="#ch2"><span class="toc-num">02</span>四位一体总体架构</a>
+    </nav>
+
+    <div class="toc-group-label">分层深入（由外到内）</div>
+    <nav class="toc-nav">
+      <a class="toc-link" href="#ch3"><span class="toc-num">03</span>技能层：通用 + 自定义</a>
+      <a class="toc-link" href="#ch4"><span class="toc-num">04</span>工具层：6 原语 + 错误自愈</a>
+      <a class="toc-link" href="#ch5"><span class="toc-num">05</span>对接程序、审批与表情最优设计</a>
+      <a class="toc-link" href="#ch6"><span class="toc-num">06</span>权限基线（对齐 lark-cli）</a>
+      <a class="toc-link" href="#ch7"><span class="toc-num">07</span>管理中控台与 9 个 RPC</a>
+    </nav>
+
+    <div class="toc-group-label">取舍台账与落地</div>
+    <nav class="toc-nav">
+      <a class="toc-link" href="#ch8"><span class="toc-num">08</span>减法台账、目录拓扑与路线</a>
+    </nav>
+
+    <div class="sidebar-footer">
+      <span style="font-size:11.5px;color:var(--fg-muted);">v2.0 最终定稿 · SDK 1.73</span>
+      <button class="btn theme-toggle" title="切换浅色/深色主题">🌓 主题</button>
+    </div>
+  </aside>
+
+  <main class="main">
+    <!-- HERO -->
+    <header class="hero">
+      <div class="eyebrow">FINALIZED ARCHITECTURE · V2.0 MINIMALIST REDESIGN</div>
+      <h1>feishu-im v2.0：极致精简的 Agent 原生飞书插件</h1>
+      <p class="hero-lead">
+        坚决摒弃“为了兼容而保留无意义状态机”的思维：以官方 <code>lark-cli</code> 哲学 + <code>@larksuiteoapi/node-sdk@1.73.0</code>（<code>LarkChannel</code> / <code>registerApp</code> / <code>CardKit</code> / <code>docs_ai</code>）为基准，<strong>砍掉 10 项冗余功能</strong>，v2.0 聚焦<strong>单应用（双身份）+ 4 通用/可扩展技能 + 6 正交工具 + 更优卡片审批与无状态表情反馈 + 极简中控台</strong>，同时预留「多应用」与「分身被动值守」独立扩展位。
+      </p>
+      <div class="kpi-grid">
+        <div class="kpi-card">
+          <div class="kpi-label">运行时代码规模</div>
+          <div class="kpi-val">17.9k <span class="arrow">→</span> ~3.2k</div>
+          <div class="kpi-sub">砍掉 10 项冗余 + 复用 SDK 原生</div>
+        </div>
+        <div class="kpi-card">
+          <div class="kpi-label">DSH 模型工具</div>
+          <div class="kpi-val">14 <span class="arrow">→</span> 6</div>
+          <div class="kpi-sub">统一 bot/user 身份 + Raw 逃生舱</div>
+        </div>
+        <div class="kpi-card">
+          <div class="kpi-label">中控台 RPC 接口</div>
+          <div class="kpi-val">46 <span class="arrow">→</span> 9</div>
+          <div class="kpi-sub">单应用 + JSX + 显式保存无轮询对抗</div>
+        </div>
+        <div class="kpi-card">
+          <div class="kpi-label">开放平台能力域</div>
+          <div class="kpi-val">4 <span class="arrow">→</span> 21 域</div>
+          <div class="kpi-sub">一步对齐 lark-cli scopes.json v1.0.99</div>
+        </div>
+      </div>
+    </header>
+
+    <!-- CHAPTER 1 -->
+    <section class="chapter" id="ch1">
+      <div class="chapter-head">
+        <h2><span class="chapter-num">01</span>减法决策与核心架构边界（已拍板）</h2>
+        <span class="badge b-rose">Scope &amp; Cuts</span>
+      </div>
+      <p>
+        在 Agent 时代，<strong>“按需调用工具拿权威数据”远优于“在内存里维护沉重状态机提前喂上下文”</strong>。v2.0 明确做出以下核心范围拍板：
+      </p>
+
+      <div class="grid-4" style="margin:14px 0 18px;">
+        <div class="card">
+          <span class="badge b-blue">边界 1 · 单应用优先</span>
+          <h4 style="margin-top:8px;">单机器人 + 同应用分身</h4>
+          <p>v2.0 按单个飞书应用设计，彻底消灭多 Bot 归属冲突胶水；底层封装为独立 <code>AppRuntime</code>，未来可平滑升为数组扩展。</p>
+        </div>
+        <div class="card">
+          <span class="badge b-amber">边界 2 · 被动值守延后</span>
+          <h4 style="margin-top:8px;">预留扩展位，v2.0 先不做</h4>
+          <p>分身 v2.0 专注「OAuth v3 授权 + 全域主动工具」，零 30s 轮询负担；被动值守待后续专项设计独立挂载。</p>
+        </div>
+        <div class="card">
+          <span class="badge b-green">边界 3 · 更优交互审批</span>
+          <h4 style="margin-top:8px;">Card 2.0 同步回写 + 表单</h4>
+          <p>去掉易误触发的纯文本正则审批；<code>card.action.trigger</code> 3s 内同步返回 Toast + 锁定终态，支持多选/自定义输入。</p>
+        </div>
+        <div class="card">
+          <span class="badge b-teal">边界 4 · 更优表情反馈</span>
+          <h4 style="margin-top:8px;">20 行无状态回合绑定</h4>
+          <p>用 SDK 原生 <code>addReaction / removeReaction</code> + 局部 <code>try/finally</code>，彻底删掉 3 容器 Reaction 状态机。</p>
+        </div>
+      </div>
+
+      <h3>已拍板直接砍掉的 10 项冗余能力（全部有更自然替代）</h3>
+      <div class="cut-grid">
+        <div class="cut-item">
+          <div>
+            <strong>✂️ 1. 群聊旁听（Eavesdrop 滚动内存缓冲）</strong>
+            <span>重启即丢且白耗 Token；Agent 需要群背景时直接按需调 <code>feishu_im_read(history)</code> 拿权威历史。</span>
+          </div>
+        </div>
+        <div class="cut-item">
+          <div>
+            <strong>✂️ 2. 复杂上下文增强配置器（5 开关 + 8000 字）</strong>
+            <span>固定注入 1 行极简来源头（<code>chatId/sender/msgId/replyTo</code>），行为规范全归 Skills。</span>
+          </div>
+        </div>
+        <div class="cut-item">
+          <div>
+            <strong>✂️ 3. 飞书聊天内 <code>/menu</code> 双草稿卡片表单（643 行）</strong>
+            <span>飞书内只留极简 <code>/new</code>、<code>/stop</code>（可选 <code>/status</code>），配置归口 Web 中控台。</span>
+          </div>
+        </div>
+        <div class="cut-item">
+          <div>
+            <strong>✂️ 4. 插件自造 <code>#batchQueue</code> 运行中攒批队列</strong>
+            <span>直接透传 DSH 原生 <code>session.prompt({ mode: queue|steer })</code> + SDK 原生连发防抖。</span>
+          </div>
+        </div>
+        <div class="cut-item">
+          <div>
+            <strong>✂️ 5. 硬编码“转人工关键词”（<code>handoff.js</code>）</strong>
+            <span>纯子串匹配极易误杀正常讨论；后续被动值守改由 Skill 语义判断。</span>
+          </div>
+        </div>
+        <div class="cut-item">
+          <div>
+            <strong>✂️ 6. 流式卡片等待收尾 10min 定时轮询</strong>
+            <span>直接入站；若对方卡片仍在流式输出，Agent 按需 <code>feishu_im_read(get)</code> 复查。</span>
+          </div>
+        </div>
+        <div class="cut-item">
+          <div>
+            <strong>✂️ 7. 三套并行流式降级 + 每秒双刷工具/Token 面板</strong>
+            <span>只留 CardKit 2.0 主流式（SDK 原生 30K 自动翻卡）+ 失败单级纯文本兜底。</span>
+          </div>
+        </div>
+        <div class="cut-item">
+          <div>
+            <strong>✂️ 8. 全局常驻 <code>FEISHU_POLICY</code> 提示词</strong>
+            <span>停止污染无关的本地开发会话，全部拆分为按需加载的 <code>ctx.skills</code>。</span>
+          </div>
+        </div>
+        <div class="cut-item">
+          <div>
+            <strong>✂️ 9. 群成员 20 页全量拉取 + 6h 本地缓存</strong>
+            <span>直接调用飞书 <code>contact/v3/users/search</code> 与按需单页拉取。</span>
+          </div>
+        </div>
+        <div class="cut-item">
+          <div>
+            <strong>✂️ 10. 每 5s 写盘 <code>status.json</code> + 自造日志轮转 + 文本审批正则</strong>
+            <span>状态留内存按需读取，日志走宿主 <code>ctx.logger</code>，审批只走强类型卡片回调。</span>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- CHAPTER 2 -->
+    <section class="chapter" id="ch2">
+      <div class="chapter-head">
+        <h2><span class="chapter-num">02</span>四位一体总体逻辑架构（极简定稿）</h2>
+        <span class="badge b-teal">Interactive Diagram</span>
+      </div>
+      <p>
+        剥离 10 项冗余与多应用/被动轮询包袱后，v2.0 的四层边界极其干净。<strong>点击下图中任意一层或核心模块</strong>查看职责与负边界详情。
+      </p>
+
+      <div class="diagram-box">
+        <div class="diagram-toolbar">
+          <span>图 2-1 · feishu-im v2.0 单应用极简四层架构全景（点击节点查看详情）</span>
+          <button class="btn zoom-btn" data-target="svg-arch">🔍 放大全图</button>
+        </div>
+        <svg id="svg-arch" viewBox="0 0 980 540" xmlns="http://www.w3.org/2000/svg" role="img" aria-label="feishu-im v2.0 四层架构全景">
+          <defs>
+            <marker id="arr" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+              <path d="M 0 1 L 10 5 L 0 9 z" fill="#64748b"/>
+            </marker>
+            <marker id="arr-blue" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+              <path d="M 0 1 L 10 5 L 0 9 z" fill="#1a56db"/>
+            </marker>
+            <marker id="arr-teal" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+              <path d="M 0 1 L 10 5 L 0 9 z" fill="#0b7a82"/>
+            </marker>
+          </defs>
+
+          <!-- Layer 4: Management Console -->
+          <g class="svg-node selected" data-node="layer-console">
+            <rect class="node-frame" x="20" y="16" width="940" height="84" rx="12" fill="#e8f0fe" stroke="#1a56db" stroke-width="1.6"/>
+            <text x="38" y="40" font-size="12" font-weight="700" fill="#1a56db">LAYER 4 · 管理中控台（DSH Web UI · JSX + 9 个聚合 RPC · 显式保存）</text>
+            <rect x="38" y="50" width="286" height="36" rx="7" fill="#ffffff" stroke="#93b4f5"/>
+            <text x="181" y="72" text-anchor="middle" font-size="12.5" font-weight="600" fill="#132234">① 接入与权限中心（扫码/双身份/深链）</text>
+            <rect x="342" y="50" width="286" height="36" rx="7" fill="#ffffff" stroke="#93b4f5"/>
+            <text x="485" y="72" text-anchor="middle" font-size="12.5" font-weight="600" fill="#132234">② 机器人策略与 Session 路由表</text>
+            <rect x="646" y="50" width="296" height="36" rx="7" fill="#ffffff" stroke="#93b4f5"/>
+            <text x="794" y="72" text-anchor="middle" font-size="12.5" font-weight="600" fill="#132234">③ 技能中心（通用查看 / 自定义覆盖与挂载）</text>
+          </g>
+
+          <line x1="250" y1="100" x2="250" y2="128" stroke="#1a56db" stroke-width="1.6" marker-end="url(#arr-blue)"/>
+          <line x1="730" y1="100" x2="730" y2="128" stroke="#1a56db" stroke-width="1.6" marker-end="url(#arr-blue)"/>
+          <text x="260" y="119" font-size="11" fill="#52657a">配置/绑定/授权 RPC</text>
+          <text x="740" y="119" font-size="11" fill="#52657a">技能编辑/挂载 RPC</text>
+
+          <!-- Layer 1: Skills -->
+          <g class="svg-node" data-node="layer-skills">
+            <rect class="node-frame" x="20" y="132" width="940" height="92" rx="12" fill="#f2ecfe" stroke="#6d3fd4" stroke-width="1.6"/>
+            <text x="38" y="156" font-size="12" font-weight="700" fill="#6d3fd4">LAYER 1 · 技能层（DSH 原生 ctx.skills · 按需加载 · 零全局提示词污染）</text>
+            <rect x="38" y="166" width="540" height="44" rx="8" fill="#ffffff" stroke="#c4b0f5"/>
+            <text x="52" y="184" font-size="12" font-weight="700" fill="#132234">4 个内置通用技能（bundled, rank=600）</text>
+            <text x="52" y="201" font-size="11.5" fill="#52657a">feishu-shared · feishu-im · feishu-docs-wiki · feishu-openapi-explorer</text>
+            <rect x="594" y="166" width="348" height="44" rx="8" fill="#ffffff" stroke="#a78bfa" stroke-dasharray="5 3"/>
+            <text x="608" y="184" font-size="12" font-weight="700" fill="#6d3fd4">可扩展自定义技能（rank 100 / 350 / 400）</text>
+            <text x="608" y="201" font-size="11.5" fill="#52657a">同名覆盖内置 · 零代码扩展业务场景（日报/值班/审批）</text>
+          </g>
+
+          <line x1="490" y1="224" x2="490" y2="252" stroke="#64748b" stroke-width="1.6" marker-end="url(#arr)"/>
+          <text x="500" y="243" font-size="11" fill="#52657a">DSH Agent 按需读取 SKILL.md &amp; references/ → 自主调用工具</text>
+
+          <!-- Layer 2: Tools -->
+          <g class="svg-node" data-node="layer-tools">
+            <rect class="node-frame" x="20" y="256" width="940" height="92" rx="12" fill="#e4f6f7" stroke="#0b7a82" stroke-width="1.6"/>
+            <text x="38" y="280" font-size="12" font-weight="700" fill="#0b7a82">LAYER 2 · DSH 工具层（6 个正交工具 · 统一 identity: auto|bot|user · 结构化错误自愈契约）</text>
+            <rect x="38" y="290" width="142" height="44" rx="7" fill="#ffffff" stroke="#7fd3d9"/>
+            <text x="109" y="309" text-anchor="middle" font-size="12" font-weight="700" fill="#132234">feishu_im_send</text>
+            <text x="109" y="325" text-anchor="middle" font-size="10.5" fill="#52657a">气泡/卡片/媒体/撤回</text>
+
+            <rect x="190" y="290" width="142" height="44" rx="7" fill="#ffffff" stroke="#7fd3d9"/>
+            <text x="261" y="309" text-anchor="middle" font-size="12" font-weight="700" fill="#132234">feishu_im_read</text>
+            <text x="261" y="325" text-anchor="middle" font-size="10.5" fill="#52657a">搜索/历史/群/人</text>
+
+            <rect x="342" y="290" width="142" height="44" rx="7" fill="#ffffff" stroke="#7fd3d9"/>
+            <text x="413" y="309" text-anchor="middle" font-size="12" font-weight="700" fill="#132234">feishu_im_media</text>
+            <text x="413" y="325" text-anchor="middle" font-size="10.5" fill="#52657a">读原图/分片下载</text>
+
+            <rect x="494" y="290" width="142" height="44" rx="7" fill="#ffffff" stroke="#7fd3d9"/>
+            <text x="565" y="309" text-anchor="middle" font-size="12" font-weight="700" fill="#132234">feishu_doc</text>
+            <text x="565" y="325" text-anchor="middle" font-size="10.5" fill="#52657a">docs_ai/v1 读写改</text>
+
+            <rect x="646" y="290" width="142" height="44" rx="7" fill="#ffffff" stroke="#7fd3d9"/>
+            <text x="717" y="309" text-anchor="middle" font-size="12" font-weight="700" fill="#132234">feishu_drive_wiki</text>
+            <text x="717" y="325" text-anchor="middle" font-size="10.5" fill="#52657a">云盘/.md/知识库</text>
+
+            <rect x="798" y="290" width="144" height="44" rx="7" fill="#0b7a82" stroke="#0b7a82"/>
+            <text x="870" y="309" text-anchor="middle" font-size="12" font-weight="700" fill="#ffffff">feishu_api (L3)</text>
+            <text x="870" y="325" text-anchor="middle" font-size="10.5" fill="#d7f6f8">21 域 OpenAPI 逃生舱</text>
+          </g>
+
+          <line x1="490" y1="348" x2="490" y2="376" stroke="#0b7a82" stroke-width="1.6" marker-end="url(#arr-teal)"/>
+
+          <!-- Layer 3 -->
+          <g class="svg-node" data-node="layer-core">
+            <rect class="node-frame" x="20" y="380" width="320" height="94" rx="12" fill="#e6f7f0" stroke="#0f8a5f" stroke-width="1.6"/>
+            <text x="34" y="402" font-size="12" font-weight="700" fill="#0f8a5f">LAYER 3A · 统一飞书内核 (core/)</text>
+            <text x="34" y="422" font-size="11.5" fill="#132234">• 单应用 AppRuntime 驱动 TAT + UAT</text>
+            <text x="34" y="440" font-size="11.5" fill="#132234">• SDK registerApp() + scopes.json 同步</text>
+            <text x="34" y="458" font-size="11.5" fill="#132234">• 不可取消防丢 Token 锁 + 429 退避</text>
+          </g>
+
+          <g class="svg-node" data-node="layer-bot">
+            <rect class="node-frame" x="356" y="380" width="368" height="94" rx="12" fill="#e6f7f0" stroke="#0f8a5f" stroke-width="1.6"/>
+            <text x="370" y="402" font-size="12" font-weight="700" fill="#0f8a5f">LAYER 3B · Bot 通道桥接 (LarkChannel)</text>
+            <text x="370" y="422" font-size="11.5" fill="#132234">• SDK 原生 WS/去重/队列/防抖/归一化/CardKit</text>
+            <text x="370" y="440" font-size="11.5" fill="#132234">• 更优 Card 2.0 同步审批与表单提问交互</text>
+            <text x="370" y="458" font-size="11.5" fill="#132234">• 20 行无状态表情反馈 + 极简 /new,/stop</text>
+          </g>
+
+          <g class="svg-node" data-node="layer-ext">
+            <rect class="node-frame" x="740" y="380" width="220" height="94" rx="12" fill="#f8fafc" stroke="#94a3b8" stroke-width="1.5" stroke-dasharray="6 3"/>
+            <text x="754" y="402" font-size="12" font-weight="700" fill="#475569">EXT · 预留扩展槽 (v2.1+)</text>
+            <text x="754" y="422" font-size="11.2" fill="#64748b">• 分身被动值守模块（后续设计）</text>
+            <text x="754" y="440" font-size="11.2" fill="#64748b">• 多应用实例扩展（AppRuntime[]）</text>
+            <text x="754" y="458" font-size="11.2" fill="#64748b">• 零侵入接入同一 Core &amp; Skills</text>
+          </g>
+
+          <line x1="180" y1="474" x2="180" y2="496" stroke="#64748b" stroke-width="1.5" marker-end="url(#arr)"/>
+          <line x1="540" y1="474" x2="540" y2="496" stroke="#64748b" stroke-width="1.5" marker-end="url(#arr)"/>
+
+          <rect x="20" y="498" width="940" height="32" rx="8" fill="#132234"/>
+          <text x="490" y="518" text-anchor="middle" font-size="12" font-weight="600" fill="#e2e8f0">
+            飞书开放平台 · WebSocket 长连接 · OpenAPI 21 域（IM / CardKit / docs_ai / Drive / Wiki / Base / Calendar / Task …）· OAuth v3
+          </text>
+        </svg>
+
+        <div class="inspector" id="arch-inspector"></div>
+      </div>
+    </section>
+
+    <!-- CHAPTER 3 -->
+    <section class="chapter" id="ch3">
+      <div class="chapter-head">
+        <h2><span class="chapter-num">03</span>技能层设计：通用内置技能 + 可扩展自定义技能</h2>
+        <span class="badge b-violet">Layer 1 · ctx.skills</span>
+      </div>
+      <p>
+        直接接入 DSH 原生 <code>ctx.skills</code> 注册表（带多级目录优先级、Chokidar 文件热监听、按需 <code>skill({ name })</code> 工具加载及 <code>resourceBase</code> 相对资源解析）。v2.0 内置 <strong>4 个极精简的通用飞书技能</strong>，并允许用户通过自定义目录热扩展任意场景技能或同名覆盖默认策略。
+      </p>
+
+      <div class="diagram-box">
+        <div class="diagram-toolbar">
+          <span>图 3-1 · DSH ctx.skills 优先级覆盖链与按需加载机制</span>
+          <button class="btn zoom-btn" data-target="svg-skills">🔍 放大全图</button>
+        </div>
+        <svg id="svg-skills" viewBox="0 0 960 250" xmlns="http://www.w3.org/2000/svg" role="img" aria-label="DSH ctx.skills 优先级覆盖链">
+          <defs>
+            <marker id="arr-v" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto">
+              <path d="M 0 1 L 10 5 L 0 9 z" fill="#6d3fd4"/>
+            </marker>
+          </defs>
+          <text x="20" y="24" font-size="12.5" font-weight="700" fill="#132234">1. 多源技能发现（同名称时 rank 越小优先级越高，自动覆盖）</text>
+
+          <rect x="20" y="38" width="215" height="58" rx="9" fill="#e8f0fe" stroke="#1a56db" stroke-width="1.5"/>
+          <text x="32" y="59" font-size="11.5" font-weight="700" fill="#1a56db">Rank 100 · 项目级技能</text>
+          <text x="32" y="77" font-size="11" fill="#334155">&lt;project&gt;/.dsh/skills/</text>
+          <text x="32" y="90" font-size="10.5" fill="#64748b">仓库专属流程与规范</text>
+
+          <rect x="255" y="38" width="225" height="58" rx="9" fill="#f2ecfe" stroke="#6d3fd4" stroke-width="1.8"/>
+          <text x="267" y="59" font-size="11.5" font-weight="700" fill="#6d3fd4">Rank 350 · 插件自定义目录 ★</text>
+          <text x="267" y="77" font-size="11" fill="#334155">~/.dsh/feishu-skills/</text>
+          <text x="267" y="90" font-size="10.5" fill="#64748b">中控台在线编辑 · 热生效</text>
+
+          <rect x="500" y="38" width="205" height="58" rx="9" fill="#e4f6f7" stroke="#0b7a82" stroke-width="1.5"/>
+          <text x="512" y="59" font-size="11.5" font-weight="700" fill="#0b7a82">Rank 400 · 用户全局技能</text>
+          <text x="512" y="77" font-size="11" fill="#334155">~/.dsh/skills/</text>
+          <text x="512" y="90" font-size="10.5" fill="#64748b">DSH 原生个人技能库</text>
+
+          <rect x="725" y="38" width="215" height="58" rx="9" fill="#f1f5f9" stroke="#64748b" stroke-width="1.5"/>
+          <text x="737" y="59" font-size="11.5" font-weight="700" fill="#334155">Rank 600 · 插件内置通用</text>
+          <text x="737" y="77" font-size="11" fill="#334155">feishu-im/skills/</text>
+          <text x="737" y="90" font-size="10.5" fill="#64748b">bundled SkillProvider</text>
+
+          <path d="M 127 96 L 127 122 L 480 122 L 480 142" fill="none" stroke="#6d3fd4" stroke-width="1.4" marker-end="url(#arr-v)"/>
+          <path d="M 367 96 L 367 122" fill="none" stroke="#6d3fd4" stroke-width="1.4"/>
+          <path d="M 602 96 L 602 122" fill="none" stroke="#6d3fd4" stroke-width="1.4"/>
+          <path d="M 832 96 L 832 122 L 480 122" fill="none" stroke="#6d3fd4" stroke-width="1.4"/>
+
+          <rect x="20" y="148" width="275" height="82" rx="10" fill="#ffffff" stroke="#cbd5e1" stroke-width="1.5"/>
+          <text x="34" y="170" font-size="12" font-weight="700" fill="#132234">2. 会话目录注入（极轻量）</text>
+          <text x="34" y="190" font-size="11.2" fill="#52657a">仅注入排序后的 name + 简短</text>
+          <text x="34" y="206" font-size="11.2" fill="#52657a">description；无关会话不读正文，</text>
+          <text x="34" y="222" font-size="11.2" fill="#52657a">Token 占用接近 0。</text>
+
+          <line x1="295" y1="189" x2="340" y2="189" stroke="#6d3fd4" stroke-width="1.6" marker-end="url(#arr-v)"/>
+
+          <rect x="344" y="148" width="280" height="82" rx="10" fill="#ffffff" stroke="#6d3fd4" stroke-width="1.6"/>
+          <text x="358" y="170" font-size="12" font-weight="700" fill="#6d3fd4">3. 按需激活 skill({ name })</text>
+          <text x="358" y="190" font-size="11.2" fill="#52657a">命中飞书意图或会话绑定技能时，</text>
+          <text x="358" y="206" font-size="11.2" fill="#52657a">实时读取最新 SKILL.md 正文，</text>
+          <text x="358" y="222" font-size="11.2" fill="#52657a">并挂载 resourceBase 目录。</text>
+
+          <line x1="624" y1="189" x2="669" y2="189" stroke="#6d3fd4" stroke-width="1.6" marker-end="url(#arr-v)"/>
+
+          <rect x="673" y="148" width="267" height="82" rx="10" fill="#e6f7f0" stroke="#0f8a5f" stroke-width="1.5"/>
+          <text x="687" y="170" font-size="12" font-weight="700" fill="#0f8a5f">4. 条件加载 references/</text>
+          <text x="687" y="190" font-size="11.2" fill="#132234">仅当画 Card 2.0 或写复杂 Docx</text>
+          <text x="687" y="206" font-size="11.2" fill="#132234">时再读对应参考文档，</text>
+          <text x="687" y="222" font-size="11.2" fill="#132234">或读 open.feishu.cn/llms.txt。</text>
+        </svg>
+      </div>
+
+      <h3>技能清单与结构预览（切换查看）</h3>
+      <div class="tabs" id="skill-tabs"></div>
+      <div id="skill-detail"></div>
+    </section>
+
+    <!-- CHAPTER 4 -->
+    <section class="chapter" id="ch4">
+      <div class="chapter-head">
+        <h2><span class="chapter-num">04</span>DSH 工具层设计：6 个正交原语 + 错误自愈契约</h2>
+        <span class="badge b-teal">Layer 2 · Tools</span>
+      </div>
+      <p>
+        单应用模式下，工具契约更加干净：<strong>不需要传 <code>bot</code> 选择器</strong>，仅用统一的 <code>identity?: "auto" | "bot" | "user"</code> 在应用机器人与个人用户身份间无缝切换；共 <strong>5 个高频编排工具（L1）+ 1 个 OpenAPI 逃生舱（L3）</strong>。
+      </p>
+
+      <div class="tool-grid" id="tool-grid"></div>
+      <div class="inspector" id="tool-inspector"></div>
+
+      <h3>统一结构化错误“责任人分流”自愈流程</h3>
+      <div class="diagram-box">
+        <div class="diagram-toolbar">
+          <span>图 4-1 · 飞书 API 错误分类与责任人分流自愈闭环</span>
+          <button class="btn zoom-btn" data-target="svg-error">🔍 放大全图</button>
+        </div>
+        <svg id="svg-error" viewBox="0 0 960 310" xmlns="http://www.w3.org/2000/svg" role="img" aria-label="错误分类与责任人分流自愈闭环">
+          <defs>
+            <marker id="arr-e" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto">
+              <path d="M 0 1 L 10 5 L 0 9 z" fill="#475569"/>
+            </marker>
+          </defs>
+          <rect x="20" y="116" width="165" height="76" rx="10" fill="#132234"/>
+          <text x="102" y="148" text-anchor="middle" font-size="12.5" font-weight="700" fill="#fff">工具 / API 调用异常</text>
+          <text x="102" y="168" text-anchor="middle" font-size="11" fill="#94a3b8">解析 code + headers +</text>
+          <text x="102" y="182" text-anchor="middle" font-size="11" fill="#94a3b8">permission_violations</text>
+
+          <path d="M 185 154 L 235 154 M 235 44 L 235 266" fill="none" stroke="#475569" stroke-width="1.6"/>
+          <line x1="235" y1="44" x2="275" y2="44" stroke="#475569" stroke-width="1.6" marker-end="url(#arr-e)"/>
+          <line x1="235" y1="118" x2="275" y2="118" stroke="#475569" stroke-width="1.6" marker-end="url(#arr-e)"/>
+          <line x1="235" y1="192" x2="275" y2="192" stroke="#475569" stroke-width="1.6" marker-end="url(#arr-e)"/>
+          <line x1="235" y1="266" x2="275" y2="266" stroke="#475569" stroke-width="1.6" marker-end="url(#arr-e)"/>
+
+          <rect x="280" y="16" width="230" height="56" rx="8" fill="#fdecef" stroke="#c8324b" stroke-width="1.5"/>
+          <text x="292" y="38" font-size="12" font-weight="700" fill="#c8324b">99991672 · 应用未开通权限</text>
+          <text x="292" y="56" font-size="11" fill="#52657a">责任人：应用开发者 / 管理员</text>
+          <line x1="510" y1="44" x2="550" y2="44" stroke="#475569" stroke-width="1.5" marker-end="url(#arr-e)"/>
+          <rect x="554" y="16" width="386" height="56" rx="8" fill="#ffffff" stroke="#cbd5e1"/>
+          <text x="566" y="38" font-size="11.5" font-weight="600" fill="#132234">返回 missingScopes + consoleUrl 一键深链</text>
+          <text x="566" y="56" font-size="10.8" font-family="monospace" fill="#0b7a82">/page/launcher?clientID=cli_x&amp;addons=&lt;gzip+b64&gt;</text>
+
+          <rect x="280" y="90" width="230" height="56" rx="8" fill="#fef3dc" stroke="#b4690e" stroke-width="1.5"/>
+          <text x="292" y="112" font-size="12" font-weight="700" fill="#b4690e">99991679 · 用户 UAT 未授权</text>
+          <text x="292" y="130" font-size="11" fill="#52657a">责任人：当前飞书用户本人</text>
+          <line x1="510" y1="118" x2="550" y2="118" stroke="#475569" stroke-width="1.5" marker-end="url(#arr-e)"/>
+          <rect x="554" y="90" width="386" height="56" rx="8" fill="#ffffff" stroke="#cbd5e1"/>
+          <text x="566" y="112" font-size="11.5" font-weight="600" fill="#132234">不暴露后台链接 → 引导增量 Device Flow 补签</text>
+          <text x="566" y="130" font-size="11" fill="#52657a">飞书同用户 OAuth 权限天然累积叠加，不丢失已有授权</text>
+
+          <rect x="280" y="164" width="230" height="56" rx="8" fill="#e8f0fe" stroke="#1a56db" stroke-width="1.5"/>
+          <text x="292" y="186" font-size="12" font-weight="700" fill="#1a56db">429 限流 / 99991663 过期</text>
+          <text x="292" y="204" font-size="11" fill="#52657a">责任人：运行时内核自动处理</text>
+          <line x1="510" y1="192" x2="550" y2="192" stroke="#475569" stroke-width="1.5" marker-end="url(#arr-e)"/>
+          <rect x="554" y="164" width="386" height="56" rx="8" fill="#ffffff" stroke="#cbd5e1"/>
+          <text x="566" y="186" font-size="11.5" font-weight="600" fill="#132234">内核自动退避 / 单次强刷重试（对 Agent 透明）</text>
+          <text x="566" y="204" font-size="11" fill="#52657a">精确读取 x-ogw-ratelimit-reset 返回 retryAfterSeconds</text>
+
+          <rect x="280" y="238" width="230" height="56" rx="8" fill="#e6f7f0" stroke="#0f8a5f" stroke-width="1.5"/>
+          <text x="292" y="260" font-size="12" font-weight="700" fill="#0f8a5f">高风险写 / 不可重试业务错</text>
+          <text x="292" y="278" font-size="11" fill="#52657a">删除/群发/无权访问目标资源</text>
+          <line x1="510" y1="266" x2="550" y2="266" stroke="#475569" stroke-width="1.5" marker-end="url(#arr-e)"/>
+          <rect x="554" y="238" width="386" height="56" rx="8" fill="#ffffff" stroke="#cbd5e1"/>
+          <text x="566" y="260" font-size="11.5" font-weight="600" fill="#132234">高风险返回 confirmation_required；业务错 retryable=false</text>
+          <text x="566" y="278" font-size="11" fill="#52657a">阻止模型盲目重试循环，明确向用户说明原因与下一步</text>
+        </svg>
+      </div>
+    </section>
+
+    <!-- CHAPTER 5 -->
+    <section class="chapter" id="ch5">
+      <div class="chapter-head">
+        <h2><span class="chapter-num">05</span>对接程序、更优审批交互与无状态表情反馈</h2>
+        <span class="badge b-green">Layer 3 · Sequences</span>
+      </div>
+      <p>
+        通过标签页切换查看 3 条核心链路时序图：<strong>① Bot 实时对话与无状态表情反馈</strong>、<strong>② 更优 Card 2.0 同步审批与表单提问</strong>、<strong>③ 扫码一键建应用与 UAT 防丢刷新</strong>。
+      </p>
+
+      <div class="tabs" id="seq-tabs">
+        <button class="tab-btn active" data-seq="seq-bot">时序 A · Bot 入站、CardKit 流式与表情反馈</button>
+        <button class="tab-btn" data-seq="seq-approval">时序 B · 更优 Card 2.0 审批与表单提问</button>
+        <button class="tab-btn" data-seq="seq-auth">时序 C · 扫码建应用与 UAT 防丢刷新</button>
+      </div>
+
+      <!-- Sequence A -->
+      <div class="tab-panel active" id="seq-bot">
+        <div class="diagram-box">
+          <div class="diagram-toolbar">
+            <span>图 5-1 · Bot 实时入站 → LarkChannel → 无状态表情反馈 → DSH Session → CardKit 2.0 流式</span>
+            <button class="btn zoom-btn" data-target="svg-seq-bot">🔍 放大全图</button>
+          </div>
+          <svg id="svg-seq-bot" viewBox="0 0 960 445" xmlns="http://www.w3.org/2000/svg">
+            <defs>
+              <marker id="sa" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto"><path d="M0 1L10 5L0 9z" fill="#1a56db"/></marker>
+              <marker id="sat" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto"><path d="M0 1L10 5L0 9z" fill="#0f8a5f"/></marker>
+              <marker id="saa" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto"><path d="M0 1L10 5L0 9z" fill="#b4690e"/></marker>
+            </defs>
+            <g font-size="12" font-weight="700" text-anchor="middle">
+              <rect x="20" y="14" width="130" height="34" rx="7" fill="#132234"/><text x="85" y="35" fill="#fff">飞书客户端/平台</text>
+              <rect x="200" y="14" width="165" height="34" rx="7" fill="#e8f0fe" stroke="#1a56db"/><text x="282" y="35" fill="#1a56db">SDK LarkChannel</text>
+              <rect x="415" y="14" width="155" height="34" rx="7" fill="#e6f7f0" stroke="#0f8a5f"/><text x="492" y="35" fill="#0f8a5f">Bot Bridge (薄)</text>
+              <rect x="620" y="14" width="145" height="34" rx="7" fill="#f2ecfe" stroke="#6d3fd4"/><text x="692" y="35" fill="#6d3fd4">DSH Session</text>
+              <rect x="810" y="14" width="130" height="34" rx="7" fill="#e4f6f7" stroke="#0b7a82"/><text x="875" y="35" fill="#0b7a82">CardKit v1</text>
+            </g>
+            <g stroke="#cbd5e1" stroke-dasharray="4 4">
+              <line x1="85" y1="48" x2="85" y2="430"/>
+              <line x1="282" y1="48" x2="282" y2="430"/>
+              <line x1="492" y1="48" x2="492" y2="430"/>
+              <line x1="692" y1="48" x2="692" y2="430"/>
+              <line x1="875" y1="48" x2="875" y2="430"/>
+            </g>
+
+            <line x1="85" y1="76" x2="274" y2="76" stroke="#1a56db" stroke-width="1.6" marker-end="url(#sa)"/>
+            <text x="180" y="70" text-anchor="middle" font-size="11" fill="#132234">1. WS 推送 im.message.receive_v1</text>
+
+            <rect x="210" y="88" width="144" height="44" rx="6" fill="#ffffff" stroke="#93b4f5"/>
+            <text x="282" y="106" text-anchor="middle" font-size="10.8" font-weight="600" fill="#1a56db">SDK 原生预处理</text>
+            <text x="282" y="122" text-anchor="middle" font-size="10.2" fill="#52657a">去重·串行·防抖·归一化</text>
+
+            <line x1="282" y1="150" x2="484" y2="150" stroke="#1a56db" stroke-width="1.6" marker-end="url(#sa)"/>
+            <text x="383" y="144" text-anchor="middle" font-size="11" fill="#132234">2. emit('message', NormalizedMessage)</text>
+
+            <!-- Reaction enter -->
+            <line x1="492" y1="178" x2="290" y2="178" stroke="#b4690e" stroke-width="1.5" marker-end="url(#saa)"/>
+            <text x="391" y="172" text-anchor="middle" font-size="10.8" font-weight="600" fill="#b4690e">3. 异步打处理中表情 addReaction(msgId, 'Typing')</text>
+
+            <rect x="424" y="192" width="136" height="40" rx="6" fill="#ffffff" stroke="#6ee7b7"/>
+            <text x="492" y="209" text-anchor="middle" font-size="10.5" fill="#132234">拦截 /new, /stop</text>
+            <text x="492" y="224" text-anchor="middle" font-size="10.2" fill="#52657a">定位或自动建 Session</text>
+
+            <line x1="492" y1="252" x2="684" y2="252" stroke="#0f8a5f" stroke-width="1.6" marker-end="url(#sat)"/>
+            <text x="588" y="246" text-anchor="middle" font-size="11" fill="#132234">4. session.prompt({ mode: queue|steer })</text>
+            <text x="588" y="266" text-anchor="middle" font-size="10" fill="#64748b">附 1 行来源头 + 引用内容 + 原生图片（无旁听噪音）</text>
+
+            <line x1="692" y1="296" x2="500" y2="296" stroke="#1a56db" stroke-width="1.6" marker-end="url(#sa)"/>
+            <text x="596" y="290" text-anchor="middle" font-size="11" fill="#132234">5. agent/assistant-stream (增量 token)</text>
+
+            <line x1="492" y1="324" x2="867" y2="324" stroke="#0f8a5f" stroke-width="1.6" marker-end="url(#sat)"/>
+            <text x="680" y="318" text-anchor="middle" font-size="11" fill="#132234">6. LarkChannel.stream() → 节流推送 + 30K 溢出自动翻卡</text>
+
+            <line x1="875" y1="354" x2="93" y2="354" stroke="#0f8a5f" stroke-width="1.6" marker-end="url(#sat)"/>
+            <text x="480" y="348" text-anchor="middle" font-size="11" fill="#0f8a5f">7. 飞书客户端实时打字机渲染（异常单级降级纯文本）</text>
+
+            <line x1="492" y1="388" x2="867" y2="388" stroke="#0f8a5f" stroke-width="1.5" marker-end="url(#sat)"/>
+            <text x="680" y="382" text-anchor="middle" font-size="11" fill="#132234">8. turn/end → 关闭 streaming_mode</text>
+
+            <line x1="492" y1="416" x2="290" y2="416" stroke="#b4690e" stroke-width="1.5" marker-end="url(#saa)"/>
+            <text x="391" y="410" text-anchor="middle" font-size="10.8" font-weight="600" fill="#b4690e">9. finally: removeReaction(rid)（仅失败时标 DIZZY）</text>
+          </svg>
+        </div>
+
+        <div class="grid-2" style="margin-top:12px;">
+          <div class="card">
+            <h4>为什么新的表情反馈更优？（~20 行无状态）</h4>
+            <p>旧版用 3 个全局 Map 追踪 queue/steer/batch/retry 并在每条消息下留满 <code>DONE</code> 贴纸。新版利用 <strong>Per-Turn 局部 <code>withReaction(channel, msgId, fn)</code></strong>：开始时挂 <code>Typing</code>（或 <code>OnIt</code>）拿到局部 <code>reactionId</code>，<code>finally</code> 自动摘除（成功时保持聊天清爽，仅失败/取消时补 <code>DIZZY</code>），零全局队列、绝不泄漏、fire-and-forget 不阻塞主链路。</p>
+          </div>
+          <div class="card">
+            <h4>代码骨架示意（零状态机）</h4>
+            <pre style="margin:6px 0 0;padding:10px 12px;"><code>async function withReaction(ch, msgId, fn) {
+  const rid = await ch.addReaction(msgId, 'Typing').catch(() => null);
+  try { return await fn(); }
+  catch (e) { ch.addReaction(msgId, 'DIZZY').catch(() => {}); throw e; }
+  finally { if (rid) ch.removeReaction(msgId, rid).catch(() => {}); }
+}</code></pre>
+          </div>
+        </div>
+      </div>
+
+      <!-- Sequence B: Better Approval & Question -->
+      <div class="tab-panel" id="seq-approval">
+        <div class="diagram-box">
+          <div class="diagram-toolbar">
+            <span>图 5-2 · 更优 Card 2.0 审批与表单提问（3s 同步回写 Toast + 锁定终态 + 双向竞速）</span>
+            <button class="btn zoom-btn" data-target="svg-seq-approval">🔍 放大全图</button>
+          </div>
+          <svg id="svg-seq-approval" viewBox="0 0 960 400" xmlns="http://www.w3.org/2000/svg">
+            <defs>
+              <marker id="sp" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto"><path d="M0 1L10 5L0 9z" fill="#6d3fd4"/></marker>
+              <marker id="spg" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto"><path d="M0 1L10 5L0 9z" fill="#0f8a5f"/></marker>
+              <marker id="spb" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto"><path d="M0 1L10 5L0 9z" fill="#1a56db"/></marker>
+            </defs>
+            <g font-size="12" font-weight="700" text-anchor="middle">
+              <rect x="20" y="14" width="145" height="34" rx="7" fill="#f2ecfe" stroke="#6d3fd4"/><text x="92" y="35" fill="#6d3fd4">DSH Host / Web UI</text>
+              <rect x="225" y="14" width="180" height="34" rx="7" fill="#e6f7f0" stroke="#0f8a5f"/><text x="315" y="35" fill="#0f8a5f">Interaction Gate (薄)</text>
+              <rect x="470" y="14" width="185" height="34" rx="7" fill="#e8f0fe" stroke="#1a56db"/><text x="562" y="35" fill="#1a56db">飞书 Card 2.0 回调</text>
+              <rect x="720" y="14" width="220" height="34" rx="7" fill="#132234"/><text x="830" y="35" fill="#fff">飞书聊天用户（管理员）</text>
+            </g>
+            <g stroke="#cbd5e1" stroke-dasharray="4 4">
+              <line x1="92" y1="48" x2="92" y2="385"/>
+              <line x1="315" y1="48" x2="315" y2="385"/>
+              <line x1="562" y1="48" x2="562" y2="385"/>
+              <line x1="830" y1="48" x2="830" y2="385"/>
+            </g>
+
+            <line x1="92" y1="78" x2="307" y2="78" stroke="#6d3fd4" stroke-width="1.6" marker-end="url(#sp)"/>
+            <text x="200" y="72" text-anchor="middle" font-size="11" fill="#132234">1. approval / user-questions 事件 (带 reqId)</text>
+
+            <line x1="315" y1="112" x2="822" y2="112" stroke="#1a56db" stroke-width="1.6" marker-end="url(#spb)"/>
+            <text x="568" y="106" text-anchor="middle" font-size="11" fill="#132234">2. 发 Card 2.0 卡片（高亮风险参数 + 按钮 / 多选下拉 / 输入表单）</text>
+
+            <!-- Path A: Feishu clicks -->
+            <rect x="24" y="132" width="912" height="142" rx="8" fill="rgba(15,138,95,.05)" stroke="#6ee7b7" stroke-dasharray="5 3"/>
+            <text x="36" y="150" font-size="11.5" font-weight="700" fill="#0f8a5f">路径 A · 用户在飞书点击按钮或提交表单（零额外 patchCard 延迟）</text>
+
+            <line x1="830" y1="172" x2="570" y2="172" stroke="#1a56db" stroke-width="1.5" marker-end="url(#spb)"/>
+            <text x="700" y="166" text-anchor="middle" font-size="11" fill="#132234">3a. 点击「批准 / 始终允许 / 拒绝」或提交表单</text>
+
+            <line x1="562" y1="202" x2="323" y2="202" stroke="#0f8a5f" stroke-width="1.5" marker-end="url(#spg)"/>
+            <text x="442" y="196" text-anchor="middle" font-size="11" fill="#132234">4a. card.action.trigger → 校验操作人权限 + 幂等消费 reqId</text>
+
+            <line x1="315" y1="232" x2="100" y2="232" stroke="#6d3fd4" stroke-width="1.6" marker-end="url(#sp)"/>
+            <text x="207" y="226" text-anchor="middle" font-size="11" fill="#132234">5a. 立刻 resolve 宿主审批 / 提问请求</text>
+
+            <line x1="315" y1="260" x2="822" y2="260" stroke="#0f8a5f" stroke-width="1.8" marker-end="url(#spg)"/>
+            <text x="568" y="254" text-anchor="middle" font-size="11" font-weight="600" fill="#0f8a5f">6a. 3s 内同步返回 { toast, card(终态锁定) } → 原位秒变已处理状态</text>
+
+            <!-- Path B: Web UI wins -->
+            <rect x="24" y="290" width="912" height="82" rx="8" fill="rgba(109,63,212,.04)" stroke="#c4b0f5" stroke-dasharray="5 3"/>
+            <text x="36" y="308" font-size="11.5" font-weight="700" fill="#6d3fd4">路径 B · 用户在 DSH Web 端先处理了该请求（或超时取消）</text>
+
+            <line x1="92" y1="334" x2="307" y2="334" stroke="#6d3fd4" stroke-width="1.5" marker-end="url(#sp)"/>
+            <text x="200" y="328" text-anchor="middle" font-size="11" fill="#132234">3b. Host 决策完成信号通知</text>
+
+            <line x1="315" y1="358" x2="822" y2="358" stroke="#1a56db" stroke-width="1.5" marker-end="url(#spb)"/>
+            <text x="568" y="352" text-anchor="middle" font-size="11" fill="#132234">4b. 异步单次 updateCard → 卡片更新为「已在桌面端处理」，置灰按钮防重复点</text>
+          </svg>
+        </div>
+
+        <div class="callout green">
+          <strong>相比旧版审批的 4 项实质升级：</strong>
+          ① <strong>3 秒同步返回 <code>{ toast, card }</code></strong>，点按钮零闪动秒锁终态；
+          ② <strong>支持 Card 2.0 表单组件</strong>，彻底突破旧版“提问仅支持单选 ≤8 按钮”的限制（多选、自由文本回答均可原生呈现）；
+          ③ <strong>去掉易误触发的纯文本正则“批准/拒绝”拦截</strong>，杜绝正常聊天误批准；
+          ④ <strong>直接基于宿主请求事件句柄关联</strong>，告别旧版逆序翻找 <code>session.snapshotEvents()</code> 的脆弱 hack。
+        </div>
+      </div>
+
+      <!-- Sequence C: Auth & Register -->
+      <div class="tab-panel" id="seq-auth">
+        <div class="diagram-box">
+          <div class="diagram-toolbar">
+            <span>图 5-3 · 扫码一键建应用（对齐 lark-cli 权限）&amp; UAT 不可取消防丢刷新时序</span>
+            <button class="btn zoom-btn" data-target="svg-seq-auth">🔍 放大全图</button>
+          </div>
+          <svg id="svg-seq-auth" viewBox="0 0 960 395" xmlns="http://www.w3.org/2000/svg">
+            <defs>
+              <marker id="sb" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto"><path d="M0 1L10 5L0 9z" fill="#1a56db"/></marker>
+              <marker id="sbt" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto"><path d="M0 1L10 5L0 9z" fill="#0b7a82"/></marker>
+              <marker id="sbg" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto"><path d="M0 1L10 5L0 9z" fill="#0f8a5f"/></marker>
+            </defs>
+            <g font-size="12" font-weight="700" text-anchor="middle">
+              <rect x="20" y="14" width="140" height="34" rx="7" fill="#e8f0fe" stroke="#1a56db"/><text x="90" y="35" fill="#1a56db">中控台 / 用户</text>
+              <rect x="220" y="14" width="175" height="34" rx="7" fill="#e6f7f0" stroke="#0f8a5f"/><text x="307" y="35" fill="#0f8a5f">Core Auth &amp; Register</text>
+              <rect x="465" y="14" width="175" height="34" rx="7" fill="#e4f6f7" stroke="#0b7a82"/><text x="552" y="35" fill="#0b7a82">DSH Credentials + 锁</text>
+              <rect x="710" y="14" width="230" height="34" rx="7" fill="#132234"/><text x="825" y="35" fill="#fff">飞书开放平台 / OAuth v3</text>
+            </g>
+            <g stroke="#cbd5e1" stroke-dasharray="4 4">
+              <line x1="90" y1="48" x2="90" y2="380"/>
+              <line x1="307" y1="48" x2="307" y2="380"/>
+              <line x1="552" y1="48" x2="552" y2="380"/>
+              <line x1="825" y1="48" x2="825" y2="380"/>
+            </g>
+
+            <rect x="24" y="60" width="912" height="145" rx="8" fill="rgba(26,86,219,.04)" stroke="#93b4f5" stroke-dasharray="5 3"/>
+            <text x="36" y="78" font-size="11.5" font-weight="700" fill="#1a56db">A. 扫码一键创建应用 / 补齐权限（基于 SDK 原生 registerApp）</text>
+
+            <line x1="307" y1="98" x2="817" y2="98" stroke="#1a56db" stroke-width="1.5" marker-end="url(#sb)"/>
+            <text x="562" y="92" text-anchor="middle" font-size="11" fill="#132234">1. GET /lark-cli/apis/scopes.json（2s 超时回退内置离线快照）</text>
+
+            <line x1="307" y1="126" x2="817" y2="126" stroke="#1a56db" stroke-width="1.5" marker-end="url(#sb)"/>
+            <text x="562" y="120" text-anchor="middle" font-size="11" fill="#132234">2. registerApp({ addons: { scopes: {tenant, user}, events, callbacks }, appId? })</text>
+
+            <line x1="307" y1="154" x2="98" y2="154" stroke="#0f8a5f" stroke-width="1.5" marker-end="url(#sbg)"/>
+            <text x="198" y="148" text-anchor="middle" font-size="11" fill="#0f8a5f">3. 展示二维码 → 手机扫码一键确认</text>
+
+            <line x1="825" y1="184" x2="315" y2="184" stroke="#0f8a5f" stroke-width="1.5" marker-end="url(#sbg)"/>
+            <text x="570" y="178" text-anchor="middle" font-size="11" fill="#132234">4. 返回 client_id + client_secret（自动识别 Feishu/Lark 切域）→ 加密存入 Credentials</text>
+
+            <rect x="24" y="218" width="912" height="152" rx="8" fill="rgba(11,122,130,.05)" stroke="#7fd3d9" stroke-dasharray="5 3"/>
+            <text x="36" y="236" font-size="11.5" font-weight="700" fill="#0b7a82">B. 同应用用户 UAT 续期（借鉴 lark-cli uat_client.go：单次有效 refresh_token 防丢保护）</text>
+
+            <line x1="307" y1="262" x2="544" y2="262" stroke="#0b7a82" stroke-width="1.5" marker-end="url(#sbt)"/>
+            <text x="425" y="256" text-anchor="middle" font-size="11" fill="#132234">1. 获取账号级互斥锁 + 二次读盘检查是否已刷新</text>
+
+            <line x1="307" y1="298" x2="817" y2="298" stroke="#0b7a82" stroke-width="1.8" marker-end="url(#sbt)"/>
+            <text x="562" y="292" text-anchor="middle" font-size="11" font-weight="600" fill="#0b7a82">2. POST /oauth/v3/token（脱离上游 AbortSignal，独立 60s 超时！）</text>
+
+            <line x1="825" y1="328" x2="560" y2="328" stroke="#0f8a5f" stroke-width="1.5" marker-end="url(#sbg)"/>
+            <text x="692" y="322" text-anchor="middle" font-size="11" fill="#132234">3. 新 access_token + 新 refresh_token 原子落盘</text>
+
+            <text x="562" y="356" text-anchor="middle" font-size="10.8" fill="#52657a">即使调用方回合被 /stop 中断，刷新也会完成写入，彻底杜绝 refresh_token 轮换丢失导致掉线</text>
+          </svg>
+        </div>
+      </div>
+    </section>
+
+    <!-- CHAPTER 6 -->
+    <section class="chapter" id="ch6">
+      <div class="chapter-head">
+        <h2><span class="chapter-num">06</span>权限基线设计（实时对齐官方 <code>lark-cli</code>）</h2>
+        <span class="badge b-amber">scopes.json v1.0.99</span>
+      </div>
+      <p>
+        直接对齐飞书官方 <code>https://open.feishu.cn/lark-cli/apis/scopes.json (v1.0.99)</code>，并固定追加插件必备的 <code>cardkit:card:write</code> / <code>cardkit:card:read</code>、<code>offline_access</code> 与 4 项事件回调（<code>im.message.receive_v1</code>、<code>im.message.reaction.created_v1</code>、<code>application.bot.menu_v6</code>、<code>card.action.trigger</code>）。
+      </p>
+
+      <div class="callout amber">
+        <strong>来自官方 <code>lark-cli</code> 的避坑提醒：</strong> 部分企业租户中 <code>im:message.send_as_user</code> 会触发管理员审批。应用注册时默认包含，用户 OAuth 授权时可独立勾选开关，避免单一项卡住其余 200+ 权限。
+      </div>
+
+      <div class="filter-bar">
+        <div style="display:flex;flex-wrap:wrap;gap:8px;">
+          <button class="btn active" id="preset-all">一键全量对齐 lark-cli（21 域）</button>
+          <button class="btn" id="preset-core">高频办公核心包（11 域）</button>
+          <button class="btn" id="preset-min">极简 IM + 文档包（6 域）</button>
+        </div>
+        <label style="display:inline-flex;align-items:center;gap:6px;font-size:13px;cursor:pointer;">
+          <input type="checkbox" id="toggle-send-as-user" checked style="accent-color:var(--primary);">
+          包含 <code>im:message.send_as_user</code>（用户代发）
+        </label>
+      </div>
+
+      <div class="scope-stats">
+        <div style="display:flex;flex-wrap:wrap;gap:14px;font-size:13px;">
+          <span>已选域：<strong id="stat-domains">0</strong> / 21</span>
+          <span>去重 <code>tenant_scopes</code>：<strong id="stat-tenant" style="color:var(--primary)">0</strong></span>
+          <span>去重 <code>user_scopes</code>：<strong id="stat-user" style="color:var(--teal)">0</strong></span>
+          <span>事件/回调：<strong>3 事件 + 1 回调</strong></span>
+        </div>
+        <div style="display:flex;gap:8px;">
+          <button class="btn" id="toggle-json-btn">查看 addons JSON</button>
+          <button class="btn btn-primary" id="copy-addons-btn">复制 registerApp addons</button>
+        </div>
+      </div>
+
+      <div class="scope-domains" id="scope-domains"></div>
+      <div id="addons-preview" style="display:none;">
+        <pre><code id="addons-json"></code></pre>
+      </div>
+    </section>
+
+    <!-- CHAPTER 7 -->
+    <section class="chapter" id="ch7">
+      <div class="chapter-head">
+        <h2><span class="chapter-num">07</span>管理中控台与 9 个极简 RPC</h2>
+        <span class="badge b-blue">Layer 4 · Console</span>
+      </div>
+      <p>
+        单应用模型 + 砍掉旁听与被动轮询后，中控台结构无比清爽：<strong>JSX 重写（零新增依赖）+ 9 个资源化 RPC + 3 大核心视图 + 显式保存</strong>，彻底告别 46 个碎片接口与 3 路高频轮询对抗草稿的沉重框架。
+      </p>
+
+      <div class="console-frame">
+        <div class="console-topbar">
+          <div style="display:flex;align-items:center;gap:8px;">
+            <span class="badge b-green">● 长连接已就绪</span>
+            <strong style="font-size:13px;">飞书管理中控台 · v2.0（单应用）</strong>
+          </div>
+          <div style="display:flex;gap:6px;flex-wrap:wrap;" id="console-tabs">
+            <button class="tab-btn active" data-ctab="c-access">① 接入与权限中心</button>
+            <button class="tab-btn" data-ctab="c-bot">② 机器人与会话路由</button>
+            <button class="tab-btn" data-ctab="c-skills">③ 技能中心</button>
+          </div>
+        </div>
+        <div class="console-body" id="console-body"></div>
+      </div>
+
+      <h3>RPC 收敛对照（46 → 9）</h3>
+      <div class="table-wrap">
+        <table>
+          <thead>
+            <tr><th>资源域</th><th>v2.0 RPC 方法（共 9 组）</th><th>职责说明</th></tr>
+          </thead>
+          <tbody>
+            <tr><td><strong>总览快照</strong></td><td><code>console.snapshot</code></td><td>一次返回应用状态、长连接状态、用户授权态、策略配置与技能摘要</td></tr>
+            <tr><td><strong>扫码建应用 / 补权</strong></td><td><code>app.register</code> (<code>action: begin|poll|cancel</code>)</td><td>底层直调 SDK 原生 <code>registerApp()</code>，自动同步 <code>scopes.json</code></td></tr>
+            <tr><td><strong>应用配置与运维</strong></td><td><code>app.update</code> · <code>app.reconnect</code> · <code>app.health</code></td><td>单次 <code>patch</code> 保存全部机器人策略（合并原 11 个 <code>bot.*.set</code>）；<code>health</code> 输出缺权补齐深链</td></tr>
+            <tr><td><strong>个人身份授权</strong></td><td><code>user.auth</code> (<code>begin|poll|revoke</code>)</td><td>同应用 OAuth v3 Device Flow 授权、独立 <code>send_as_user</code> 开关与按需增量补权</td></tr>
+            <tr><td><strong>会话绑定路由</strong></td><td><code>binding.list</code> · <code>binding.set</code></td><td>搜索并绑定/解绑 Chat ↔ DSH Session，支持下次新建工作区覆盖</td></tr>
+            <tr><td><strong>技能中心（新增）</strong></td><td><code>skill.manage</code> (<code>list|read|save|delete|bind</code>)</td><td>浏览内置通用技能、在线派生覆盖自定义技能、按会话/群挂载业务技能</td></tr>
+          </tbody>
+        </table>
+      </div>
+    </section>
+
+    <!-- CHAPTER 8 -->
+    <section class="chapter" id="ch8">
+      <div class="chapter-head">
+        <h2><span class="chapter-num">08</span>减法台账、目录拓扑 SVG 与实施路线</h2>
+        <span class="badge b-green">Delivery Blueprint</span>
+      </div>
+      <p>
+        完整记录原 21 项功能（F1–F21）在 v2.0 中的最终去向（<strong>直接砍掉 / SDK 原生替代 / 合并升级 / 上收 Skill / 延后设计 / 全新扩展</strong>），支持按标签筛选核对。
+      </p>
+
+      <div class="filter-bar">
+        <div style="display:flex;flex-wrap:wrap;gap:6px;" id="matrix-filters">
+          <button class="btn active" data-cat="all">全部 (22)</button>
+          <button class="btn" data-cat="cut">✂️ 已砍掉</button>
+          <button class="btn" data-cat="sdk">SDK 替代</button>
+          <button class="btn" data-cat="merge">合并/升级</button>
+          <button class="btn" data-cat="skill">上收 Skill</button>
+          <button class="btn" data-cat="defer">延后设计</button>
+          <button class="btn" data-cat="new">v2 新增</button>
+        </div>
+        <input class="search-input" id="matrix-search" type="search" placeholder="搜索编号、功能点或模块…">
+      </div>
+
+      <div class="table-wrap">
+        <table>
+          <thead>
+            <tr>
+              <th style="width:68px;">编号</th>
+              <th style="width:210px;">原功能点</th>
+              <th style="width:118px;">最终决策</th>
+              <th style="width:185px;">v2.0 归属</th>
+              <th>具体说明</th>
+            </tr>
+          </thead>
+          <tbody id="matrix-tbody"></tbody>
+        </table>
+      </div>
+
+      <h3>全新项目目录结构（干净、扁平、按四层对齐）</h3>
+      <div class="diagram-box">
+        <div class="diagram-toolbar">
+          <span>图 8-1 · feishu-im v2.0 极简目录拓扑（单应用 + 预留扩展槽）</span>
+          <button class="btn zoom-btn" data-target="svg-dir-tree">🔍 放大全图</button>
+        </div>
+        <svg id="svg-dir-tree" viewBox="0 0 960 546" xmlns="http://www.w3.org/2000/svg" role="img" aria-label="feishu-im v2.0 目录结构拓扑">
+          <defs>
+            <marker id="arr-dir" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto">
+              <path d="M 0 1 L 10 5 L 0 9 z" fill="#64748b"/>
+            </marker>
+          </defs>
+
+          <!-- Root banner -->
+          <rect x="20" y="14" width="920" height="58" rx="10" fill="#132234"/>
+          <text x="38" y="38" font-size="13.5" font-weight="700" font-family="ui-monospace,SFMono-Regular,Menlo,monospace" fill="#7dd3fc">feishu-im/</text>
+          <text x="172" y="38" font-size="12" fill="#cbd5e1">v2.0 单应用极简骨架 · 约 20 个核心文件，目标 ~3,200 行代码</text>
+          <rect x="38" y="45" width="440" height="20" rx="4" fill="#1e293b"/>
+          <text x="48" y="59" font-size="11" font-family="ui-monospace,SFMono-Regular,Menlo,monospace" fill="#f8fafc">index.js</text>
+          <text x="122" y="59" font-size="11" fill="#94a3b8">Cordis 入口：仅做 4 层装配，不写业务逻辑</text>
+          <rect x="494" y="45" width="430" height="20" rx="4" fill="#1e293b"/>
+          <text x="504" y="59" font-size="11" font-family="ui-monospace,SFMono-Regular,Menlo,monospace" fill="#f8fafc">package.json · cordis.patch.yml · locale/</text>
+          <text x="795" y="59" font-size="11" fill="#94a3b8">元信息与多语言</text>
+
+          <line x1="245" y1="72" x2="245" y2="96" stroke="#64748b" stroke-width="1.5" marker-end="url(#arr-dir)"/>
+          <line x1="715" y1="72" x2="715" y2="96" stroke="#64748b" stroke-width="1.5" marker-end="url(#arr-dir)"/>
+
+          <!-- Row 1 Left: Layer 1 Skills -->
+          <rect x="20" y="100" width="450" height="194" rx="11" fill="#f2ecfe" stroke="#6d3fd4" stroke-width="1.5"/>
+          <rect x="20" y="100" width="450" height="30" rx="11" fill="#6d3fd4"/>
+          <rect x="20" y="118" width="450" height="12" fill="#6d3fd4"/>
+          <text x="34" y="120" font-size="12" font-weight="700" fill="#ffffff">LAYER 1 · 技能层（4 通用内置 + 可扩展自定义）</text>
+
+          <text x="34" y="150" font-size="12" font-weight="700" font-family="ui-monospace,SFMono-Regular,Menlo,monospace" fill="#5b21b6">skills/</text>
+          <text x="96" y="150" font-size="11" fill="#64748b">随包通用技能（bundled SkillProvider, rank=600）</text>
+
+          <g font-size="11.2" font-family="ui-monospace,SFMono-Regular,Menlo,monospace" fill="#1e293b">
+            <text x="44" y="174">├─ feishu-shared/SKILL.md</text>
+            <text x="275" y="174" font-family="sans-serif" font-size="11" fill="#52657a">身份/错误/确认总控</text>
+
+            <text x="44" y="196">├─ feishu-im/</text>
+            <text x="155" y="196" font-family="sans-serif" font-size="11" fill="#52657a">SKILL.md + references/card-2.0.md</text>
+
+            <text x="44" y="218">├─ feishu-docs-wiki/</text>
+            <text x="200" y="218" font-family="sans-serif" font-size="11" fill="#52657a">SKILL.md + references/docs-ai.md</text>
+
+            <text x="44" y="240">└─ feishu-openapi-explorer/</text>
+            <text x="255" y="240" font-family="sans-serif" font-size="11" fill="#52657a">21 域 OpenAPI 探索</text>
+          </g>
+          <line x1="34" y1="256" x2="456" y2="256" stroke="#d8c8fb" stroke-dasharray="4 3"/>
+          <text x="34" y="278" font-size="11.5" font-weight="700" font-family="ui-monospace,SFMono-Regular,Menlo,monospace" fill="#5b21b6">src/skills/provider.js</text>
+          <text x="205" y="278" font-size="11" fill="#52657a">ctx.skills 桥接 + 自定义目录热监听</text>
+
+          <!-- Row 1 Right: Layer 2 Tools -->
+          <rect x="490" y="100" width="450" height="194" rx="11" fill="#e4f6f7" stroke="#0b7a82" stroke-width="1.5"/>
+          <rect x="490" y="100" width="450" height="30" rx="11" fill="#0b7a82"/>
+          <rect x="490" y="118" width="450" height="12" fill="#0b7a82"/>
+          <text x="504" y="120" font-size="12" font-weight="700" fill="#ffffff">LAYER 2 · DSH 工具层（6 个正交原语，统一 identity）</text>
+
+          <text x="504" y="148" font-size="12" font-weight="700" font-family="ui-monospace,SFMono-Regular,Menlo,monospace" fill="#0b7a82">src/tools/</text>
+          <text x="586" y="148" font-size="11" fill="#64748b">L1 高阶原语 + L3 原始逃生舱</text>
+
+          <g font-size="11.2" font-family="ui-monospace,SFMono-Regular,Menlo,monospace" fill="#1e293b">
+            <text x="514" y="170">├─ im-send.js</text>
+            <text x="646" y="170" font-family="sans-serif" font-size="11" fill="#52657a">post md 气泡 / card / 媒体 / 撤回</text>
+
+            <text x="514" y="191">├─ im-read.js</text>
+            <text x="646" y="191" font-family="sans-serif" font-size="11" fill="#52657a">search→mget / 历史 / 搜群 / P2P / 找人</text>
+
+            <text x="514" y="212">├─ im-media.js</text>
+            <text x="646" y="212" font-family="sans-serif" font-size="11" fill="#52657a">历史原图多模态读取 + Range 分片下载</text>
+
+            <text x="514" y="233">├─ doc.js</text>
+            <text x="646" y="233" font-family="sans-serif" font-size="11" fill="#52657a">docs_ai/v1 大纲/局部读 + 8 种原子编辑</text>
+
+            <text x="514" y="254">├─ drive-wiki.js</text>
+            <text x="646" y="254" font-family="sans-serif" font-size="11" fill="#52657a">Drive + 原生 .md + Wiki + 导入导出</text>
+
+            <text x="514" y="277" font-weight="700" fill="#0b7a82">└─ raw-api.js</text>
+            <text x="646" y="277" font-family="sans-serif" font-size="11" font-weight="600" fill="#0b7a82">L3 feishu_api · 21 域 OpenAPI 逃生舱</text>
+          </g>
+
+          <line x1="180" y1="294" x2="180" y2="318" stroke="#64748b" stroke-width="1.4" marker-end="url(#arr-dir)"/>
+          <line x1="504" y1="294" x2="504" y2="318" stroke="#64748b" stroke-width="1.4" marker-end="url(#arr-dir)"/>
+          <line x1="804" y1="294" x2="804" y2="318" stroke="#64748b" stroke-width="1.4" marker-end="url(#arr-dir)"/>
+
+          <!-- Row 2 Left: Layer 3A Core -->
+          <rect x="20" y="322" width="322" height="210" rx="11" fill="#e6f7f0" stroke="#0f8a5f" stroke-width="1.5"/>
+          <rect x="20" y="322" width="322" height="30" rx="11" fill="#0f8a5f"/>
+          <rect x="20" y="340" width="322" height="12" fill="#0f8a5f"/>
+          <text x="34" y="342" font-size="12" font-weight="700" fill="#ffffff">LAYER 3A · 统一内核（src/core/）</text>
+
+          <g font-size="11" font-family="ui-monospace,SFMono-Regular,Menlo,monospace" fill="#1e293b">
+            <text x="34" y="372" font-weight="700" fill="#0f8a5f">├─ client.js</text>
+            <text x="34" y="387" font-family="sans-serif" font-size="10.5" fill="#52657a">   单应用 SDK Client (TAT+UAT) + 429</text>
+
+            <text x="34" y="408" font-weight="700" fill="#0f8a5f">├─ auth-user.js</text>
+            <text x="34" y="423" font-family="sans-serif" font-size="10.5" fill="#52657a">   OAuth v3 Device Flow + 防丢刷新锁</text>
+
+            <text x="34" y="444" font-weight="700" fill="#0f8a5f">├─ app-register.js</text>
+            <text x="34" y="459" font-family="sans-serif" font-size="10.5" fill="#52657a">   SDK registerApp() + scopes.json 同步</text>
+
+            <text x="34" y="480" font-weight="700" fill="#0f8a5f">├─ errors.js · scopes-snapshot.json</text>
+            <text x="34" y="495" font-family="sans-serif" font-size="10.5" fill="#52657a">   责任人分流 + /page/launcher 补权深链</text>
+
+            <text x="34" y="517" font-weight="700" fill="#0f8a5f">└─ sandbox.js</text>
+            <text x="132" y="517" font-family="sans-serif" font-size="10.5" fill="#52657a">工作区 + 敏感目录路径防护</text>
+          </g>
+
+          <!-- Row 2 Middle: Layer 3B Bot Connector -->
+          <rect x="358" y="322" width="292" height="210" rx="11" fill="#e6f7f0" stroke="#0f8a5f" stroke-width="1.5"/>
+          <rect x="358" y="322" width="292" height="30" rx="11" fill="#0f8a5f"/>
+          <rect x="358" y="340" width="292" height="12" fill="#0f8a5f"/>
+          <text x="372" y="342" font-size="12" font-weight="700" fill="#ffffff">LAYER 3B · 对接（src/connectors/）</text>
+
+          <g font-size="11" font-family="ui-monospace,SFMono-Regular,Menlo,monospace" fill="#1e293b">
+            <text x="372" y="374" font-weight="700" fill="#0f8a5f">├─ bot-channel.js</text>
+            <text x="372" y="390" font-family="sans-serif" font-size="10.5" fill="#52657a">   LarkChannel + CardKit 流式 + 极简命令</text>
+
+            <text x="372" y="413" font-weight="700" fill="#0f8a5f">├─ session-router.js</text>
+            <text x="372" y="429" font-family="sans-serif" font-size="10.5" fill="#52657a">   Chat↔Session 绑定 + 1 行来源头</text>
+
+            <text x="372" y="452" font-weight="700" fill="#0f8a5f">├─ interactions.js</text>
+            <text x="372" y="468" font-family="sans-serif" font-size="10.5" fill="#52657a">   Card 2.0 同步审批/表单提问 + 双向竞速</text>
+
+            <text x="372" y="491" font-weight="700" fill="#0f8a5f">└─ reaction.js</text>
+            <text x="484" y="491" font-family="sans-serif" font-size="10.5" fill="#52657a">~20 行无状态表情反馈</text>
+          </g>
+          <rect x="370" y="501" width="268" height="22" rx="5" fill="#f8fafc" stroke="#94a3b8" stroke-dasharray="4 2"/>
+          <text x="504" y="516" text-anchor="middle" font-size="10.2" fill="#64748b">预留位：v2.1+ 被动值守模块独立挂载</text>
+
+          <!-- Row 2 Right: Layer 4 Console -->
+          <rect x="666" y="322" width="274" height="210" rx="11" fill="#e8f0fe" stroke="#1a56db" stroke-width="1.5"/>
+          <rect x="666" y="322" width="274" height="30" rx="11" fill="#1a56db"/>
+          <rect x="666" y="340" width="274" height="12" fill="#1a56db"/>
+          <text x="680" y="342" font-size="12" font-weight="700" fill="#ffffff">LAYER 4 · 管理中控台（RPC + JSX）</text>
+
+          <g font-size="11" font-family="ui-monospace,SFMono-Regular,Menlo,monospace" fill="#1e293b">
+            <text x="680" y="374" font-weight="700" fill="#1a56db">src/console/rpc.js</text>
+            <text x="680" y="389" font-family="sans-serif" font-size="10.5" fill="#52657a">9 个聚合 RPC（替代原 46 个接口）</text>
+          </g>
+          <line x1="680" y1="402" x2="926" y2="402" stroke="#bfdbfe" stroke-dasharray="4 3"/>
+          <text x="680" y="422" font-size="11.5" font-weight="700" font-family="ui-monospace,SFMono-Regular,Menlo,monospace" fill="#1a56db">client/</text>
+          <text x="738" y="422" font-size="10.5" fill="#64748b">JSX + esbuild 打包</text>
+
+          <g font-size="11" font-family="ui-monospace,SFMono-Regular,Menlo,monospace" fill="#1e293b">
+            <text x="686" y="446">├─ App.jsx</text>
+            <text x="790" y="446" font-family="sans-serif" font-size="10.5" fill="#52657a">连接状态栏与 3 视图框架</text>
+
+            <text x="686" y="469">├─ AccessView.jsx</text>
+            <text x="815" y="469" font-family="sans-serif" font-size="10.5" fill="#52657a">扫码/双身份/补权</text>
+
+            <text x="686" y="492">├─ BotView.jsx</text>
+            <text x="815" y="492" font-family="sans-serif" font-size="10.5" fill="#52657a">策略与会话绑定表</text>
+
+            <text x="686" y="515">└─ SkillsView.jsx</text>
+            <text x="815" y="515" font-family="sans-serif" font-size="10.5" fill="#52657a">内置/自定义技能</text>
+          </g>
+        </svg>
+      </div>
+
+      <h3>分阶段实施路线图</h3>
+      <div class="grid-4" style="margin-top:12px;">
+        <div class="card">
+          <span class="badge b-blue">Phase 1 · 内核与权限</span>
+          <h4 style="margin-top:8px;">Core + 权限对齐</h4>
+          <p>落地 <code>src/core/</code>（单应用双身份客户端、防丢刷新锁、SDK <code>registerApp</code>、<code>scopes.json</code> 同步与深链）。</p>
+        </div>
+        <div class="card">
+          <span class="badge b-teal">Phase 2 · 工具与技能</span>
+          <h4 style="margin-top:8px;">6 工具 + 4 通用技能</h4>
+          <p>落地 6 个正交工具（<code>docs_ai/v1</code>、<code>post md</code>、<code>feishu_api</code>）与 <code>ctx.skills</code> 随包 + 自定义目录提供方。</p>
+        </div>
+        <div class="card">
+          <span class="badge b-green">Phase 3 · 通道与交互</span>
+          <h4 style="margin-top:8px;">LarkChannel + 审批/表情</h4>
+          <p>接入 <code>createLarkChannel</code>、CardKit 流式、更优 Card 2.0 同步审批/表单提问与 20 行无状态表情反馈。</p>
+        </div>
+        <div class="card">
+          <span class="badge b-violet">Phase 4 · 中控台 &amp; 演进</span>
+          <h4 style="margin-top:8px;">JSX 中控台 → v2.1 扩展</h4>
+          <p>落地 9 个 RPC + 3 视图 JSX 中控台并全链路验收；v2.1+ 按需扩展「分身被动值守」与「多应用」。</p>
+        </div>
+      </div>
+    </section>
+  </main>
+</div>
+
+<!-- Lightbox Modal -->
+<div class="modal" id="svg-modal" role="dialog" aria-modal="true">
+  <div class="modal-inner">
+    <div class="modal-head">
+      <strong id="modal-title" style="font-size:14px;">图表放大预览</strong>
+      <button class="btn" id="modal-close">✕ 关闭 (ESC)</button>
+    </div>
+    <div id="modal-content"></div>
+  </div>
+</div>
+
+<script>
+const SCOPES_DATA = {"version":"1.0.99","domains":{"application":{"zh":"应用管理","desc":"开放平台应用自管理：当前绑定应用的斜杠指令管理","t":["application:app_slash_command:read","application:app_slash_command:write"],"u":["application:app_slash_command:read","application:app_slash_command:write"]},"approval":{"zh":"审批","desc":"审批实例、审批任务管理","t":[],"u":["approval:approval:read","approval:instance:read","approval:instance:write","approval:task:read","approval:task:write"]},"apps":{"zh":"应用","desc":"开发、部署 HTML、Web 页面和应用","t":["spark:directory.user.id_convert:read"],"u":["spark:app:read","spark:app:write","spark:directory.user.id_convert:read"]},"attendance":{"zh":"考勤打卡","desc":"考勤打卡结果查询","t":["attendance:task:readonly"],"u":["attendance:task:readonly"]},"base":{"zh":"多维表格","desc":"数据表、字段、记录、视图、仪表盘、自动化流程、表单、角色权限管理","t":["base:app:copy","base:app:create","base:app:read","base:app:update","base:appmode:create","base:appmode:read","base:appmode_block:create","base:appmode_block:read","base:appmode_block:update","base:appmode_page:create","base:appmode_page:delete","base:appmode_page:read","base:appmode_page:update","base:block:create","base:block:delete","base:block:read","base:block:update","base:dashboard:create","base:dashboard:delete","base:dashboard:read","base:dashboard:update","base:field:create","base:field:delete","base:field:read","base:field:update","base:form:create","base:form:delete","base:form:read","base:form:update","base:history:read","base:record:create","base:record:delete","base:record:read","base:record:update","base:role:create","base:role:delete","base:role:read","base:role:update","base:table:create","base:table:delete","base:table:read","base:table:update","base:template:read","base:view:read","base:view:write_only","base:workflow:create","base:workflow:read","base:workflow:update","base:workspace:create","base:workspace:read","base:workspace:update","docs:document.media:download","docs:document.media:upload","docs:permission.member:create","wiki:node:retrieve"],"u":["base:app:copy","base:app:create","base:app:read","base:app:update","base:appmode:create","base:appmode:read","base:appmode_block:create","base:appmode_block:read","base:appmode_block:update","base:appmode_page:create","base:appmode_page:delete","base:appmode_page:read","base:appmode_page:update","base:block:create","base:block:delete","base:block:read","base:block:update","base:dashboard:create","base:dashboard:delete","base:dashboard:read","base:dashboard:update","base:field:create","base:field:delete","base:field:read","base:field:update","base:form:create","base:form:delete","base:form:read","base:form:update","base:history:read","base:record:create","base:record:delete","base:record:read","base:record:update","base:role:create","base:role:delete","base:role:read","base:role:update","base:table:create","base:table:delete","base:table:read","base:table:update","base:template:read","base:view:read","base:view:write_only","base:workflow:create","base:workflow:read","base:workflow:update","base:workspace:create","base:workspace:read","base:workspace:update","docs:document.media:download","docs:document.media:upload","search:docs:read","wiki:node:retrieve"]},"calendar":{"zh":"日历","desc":"日程、日历、参会人管理","t":["calendar:calendar.event:create","calendar:calendar.event:delete","calendar:calendar.event:join","calendar:calendar.event:read","calendar:calendar.event:reply","calendar:calendar.event:transfer","calendar:calendar.event:update","calendar:calendar.free_busy:read","calendar:calendar:create","calendar:calendar:delete","calendar:calendar:read","calendar:calendar:update"],"u":["calendar:calendar.event:create","calendar:calendar.event:delete","calendar:calendar.event:join","calendar:calendar.event:read","calendar:calendar.event:reply","calendar:calendar.event:transfer","calendar:calendar.event:update","calendar:calendar.free_busy:read","calendar:calendar:create","calendar:calendar:delete","calendar:calendar:read","calendar:calendar:update"]},"contact":{"zh":"通讯录","desc":"用户查询、通讯录搜索","t":["contact:contact.base:readonly","contact:user.base:readonly"],"u":["contact:user.basic_profile:readonly","contact:user:search","profile:user_profile:read","search:bot"]},"docs":{"zh":"文档","desc":"文档创建、编辑、搜索","t":["board:whiteboard:node:create","board:whiteboard:node:read","docs:document.media:download","docs:document.media:upload","docs:permission.member:auth","docx:document:create","docx:document:readonly","docx:document:write_only","wiki:node:retrieve"],"u":["board:whiteboard:node:create","board:whiteboard:node:read","docs:document.media:download","docs:document.media:upload","docs:permission.member:auth","docx:document:create","docx:document:readonly","docx:document:write_only","search:docs:read","wiki:node:retrieve"]},"drive":{"zh":"云空间","desc":"文件管理、文档评论、素材上传下载、文档权限管理","t":["base:app:update","docs:document.comment:create","docs:document.comment:delete","docs:document.comment:read","docs:document.comment:update","docs:document.comment:write_only","docs:document.content:read","docs:document.media:upload","docs:document:copy","docs:document:export","docs:document:import","docs:permission.member:auth","docs:permission.member:create","docs:permission.member:delete","docs:permission.member:retrieve","docs:permission.member:transfer","docs:permission.setting:read","docs:permission.setting:write_only","docx:document:readonly","drive:drive.metadata:readonly","drive:file:download","drive:file:upload","drive:file:view_record:readonly","search:docs:read","space:document:delete","space:document:move","space:document:retrieve","space:document:shortcut","space:folder:create","wiki:node:read","wiki:node:retrieve"],"u":["base:app:update","docs:document.comment:create","docs:document.comment:delete","docs:document.comment:read","docs:document.comment:update","docs:document.comment:write_only","docs:document.content:read","docs:document.media:upload","docs:document:copy","docs:document:export","docs:document:import","docs:permission.member:apply","docs:permission.member:auth","docs:permission.member:create","docs:permission.member:delete","docs:permission.member:retrieve","docs:permission.member:transfer","docs:permission.setting:read","docs:permission.setting:write_only","docs:secure_label:readonly","docs:secure_label:write_only","docx:document:readonly","drive:drive.metadata:readonly","drive:file:download","drive:file:upload","drive:file:view_record:readonly","drive:quota_detail:read_one","search:docs:read","space:document:delete","space:document:move","space:document:retrieve","space:document:shortcut","space:folder:create","wiki:node:read","wiki:node:retrieve"]},"im":{"zh":"消息与群组","desc":"消息发送、群聊管理","t":["im:chat.managers:write_only","im:chat.members:read","im:chat.members:write_only","im:chat.moderation:read","im:chat:create","im:chat:moderation:write_only","im:chat:read","im:chat:update","im:message","im:message.group_msg","im:message.p2p_msg:readonly","im:message.pins:read","im:message.pins:write_only","im:message.reactions:read","im:message.reactions:write_only","im:message.urgent","im:message.urgent:phone","im:message.urgent:sms","im:message:readonly","im:message:recall","im:message:send_as_bot","im:message:update","im:resource","search:message"],"u":["im:chat.managers:write_only","im:chat.members:read","im:chat.members:write_only","im:chat.membership_application:read","im:chat.membership_application:write","im:chat.moderation:read","im:chat.nickname:read","im:chat.nickname:write","im:chat.user_setting:read","im:chat.user_setting:write","im:chat:create_by_user","im:chat:moderation:write_only","im:chat:read","im:chat:update","im:feed.flag:read","im:feed.flag:write","im:feed.shortcut:read","im:feed.shortcut:write","im:feed_group_v1:read","im:feed_group_v1:write","im:message","im:message.group_msg:get_as_user","im:message.p2p_msg:get_as_user","im:message.pins:read","im:message.pins:write_only","im:message.reactions:read","im:message.reactions:write_only","im:message:readonly","im:message:recall","im:message:update","im:resource","search:message"]},"mail":{"zh":"邮箱","desc":"查看和管理用户邮箱数据，包括邮件、草稿、文件夹和联系人","t":["mail:user_mailbox.folder:read","mail:user_mailbox.folder:write","mail:user_mailbox.mail_contact:read","mail:user_mailbox.mail_contact:write","mail:user_mailbox.message.address:read","mail:user_mailbox.message.body:read","mail:user_mailbox.message.subject:read","mail:user_mailbox.message:modify","mail:user_mailbox.message:readonly","mail:user_mailbox.rule:read","mail:user_mailbox.rule:write","mail:user_mailbox:readonly"],"u":["im:message","mail:event","mail:user_mailbox.event.mail_address:read","mail:user_mailbox.folder:read","mail:user_mailbox.folder:write","mail:user_mailbox.mail_contact:read","mail:user_mailbox.mail_contact:write","mail:user_mailbox.message.address:read","mail:user_mailbox.message.body:read","mail:user_mailbox.message.subject:read","mail:user_mailbox.message:modify","mail:user_mailbox.message:readonly","mail:user_mailbox.message:send","mail:user_mailbox.rule:read","mail:user_mailbox.rule:write","mail:user_mailbox:readonly"]},"markdown":{"zh":"Markdown","desc":"Drive 原生 Markdown 文件的创建、读取和覆盖更新","t":["drive:drive.metadata:readonly","drive:file:download","drive:file:upload"],"u":["drive:drive.metadata:readonly","drive:file:download","drive:file:upload"]},"mindnotes":{"zh":"思维笔记","desc":"思维笔记节点查询、创建和更新","t":["mindnote:node:create","mindnote:node:read"],"u":["mindnote:node:create","mindnote:node:read"]},"minutes":{"zh":"妙记","desc":"妙记信息获取、内容查询","t":["minutes:minutes.artifacts:read","minutes:minutes.basic:read","minutes:minutes.media:export","minutes:minutes.search:read","minutes:permission:apply"],"u":["minutes:minutes.artifacts:read","minutes:minutes.basic:read","minutes:minutes.media:export","minutes:minutes.search:read","minutes:minutes.upload:write","minutes:minutes:readonly","minutes:minutes:update","minutes:permission:apply"]},"note":{"zh":"会议纪要","desc":"会议纪要详情与 unified 逐字稿查询","t":["vc:note:read"],"u":["vc:note:read"]},"okr":{"zh":"OKR","desc":"飞书 OKR 目标、关键结果、对齐、量化指标、进展记录","t":["okr:okr.comment.readonly","okr:okr.content:readonly","okr:okr.content:writeonly","okr:okr.period:readonly","okr:okr.progress.file:upload","okr:okr.progress:delete","okr:okr.progress:readonly","okr:okr.progress:writeonly","okr:okr.setting:read"],"u":["okr:okr.comment.delete","okr:okr.comment.readonly","okr:okr.comment.writeonly","okr:okr.content:readonly","okr:okr.content:writeonly","okr:okr.period:readonly","okr:okr.progress.file:upload","okr:okr.progress:delete","okr:okr.progress:readonly","okr:okr.progress:writeonly","okr:okr.setting:read"]},"sheets":{"zh":"电子表格","desc":"电子表格操作","t":["docs:document.media:upload","docs:document:export","docs:document:import","drive:drive.metadata:readonly","drive:file:upload","sheets:spreadsheet.meta:read","sheets:spreadsheet.meta:write_only","sheets:spreadsheet:create","sheets:spreadsheet:read","sheets:spreadsheet:write_only"],"u":["docs:document.media:upload","docs:document:export","docs:document:import","drive:drive.metadata:readonly","drive:file:upload","sheets:spreadsheet.meta:read","sheets:spreadsheet.meta:write_only","sheets:spreadsheet:create","sheets:spreadsheet:read","sheets:spreadsheet:write_only"]},"slides":{"zh":"幻灯片","desc":"创建和管理演示文稿、读取内容，以及新增或删除幻灯片页面","t":["docs:document.media:download","docs:document.media:upload","drive:file:download","slides:presentation:create","slides:presentation:read","slides:presentation:screenshot","slides:presentation:update","slides:presentation:write_only","wiki:node:read"],"u":["docs:document.media:download","docs:document.media:upload","drive:file:download","slides:presentation:create","slides:presentation:read","slides:presentation:screenshot","slides:presentation:update","slides:presentation:write_only","wiki:node:read"]},"task":{"zh":"任务","desc":"任务、清单、子任务管理","t":["task:attachment:write","task:comment:read","task:comment:write","task:custom_field:read","task:custom_field:write","task:section:read","task:section:write","task:task:read","task:task:write","task:tasklist:read","task:tasklist:write"],"u":["task:attachment:write","task:comment:read","task:comment:write","task:custom_field:read","task:custom_field:write","task:section:read","task:section:write","task:task:read","task:task:write","task:tasklist:read","task:tasklist:write"]},"vc":{"zh":"视频会议","desc":"视频会议与会议纪要管理","t":["vc:meeting.bot.join:write","vc:meeting.bot.manage:write","vc:meeting.interaction:write","vc:meeting.meetingevent:read","vc:meeting.message:write","vc:meeting.realtime:read","vc:meeting.search:read","vc:note:read","vc:record:readonly"],"u":["vc:meeting.interaction:write","vc:meeting.meetingevent:read","vc:meeting.message:write","vc:meeting.realtime:read","vc:meeting.search:read","vc:note:read","vc:record:readonly"]},"wiki":{"zh":"知识库","desc":"知识空间、节点管理","t":["space:document:move","wiki:member:create","wiki:member:retrieve","wiki:member:update","wiki:node:copy","wiki:node:create","wiki:node:move","wiki:node:read","wiki:node:retrieve","wiki:space:read","wiki:space:retrieve","wiki:space:write_only"],"u":["space:document:move","wiki:member:create","wiki:member:retrieve","wiki:member:update","wiki:node:copy","wiki:node:create","wiki:node:move","wiki:node:read","wiki:node:retrieve","wiki:space:read","wiki:space:retrieve","wiki:space:write_only"]}}};
+
+// 1. Theme toggle & scroll progress & ScrollSpy
+const htmlEl = document.documentElement;
+document.querySelectorAll('.theme-toggle').forEach(btn => {
+  btn.addEventListener('click', () => {
+    htmlEl.setAttribute('data-theme', htmlEl.getAttribute('data-theme') === 'dark' ? 'light' : 'dark');
+  });
+});
+
+const sidebar = document.getElementById('sidebar');
+document.getElementById('menu-toggle')?.addEventListener('click', () => sidebar.classList.toggle('open'));
+document.querySelectorAll('.toc-link').forEach(a => a.addEventListener('click', () => sidebar.classList.remove('open')));
+
+const progressBar = document.getElementById('progress-bar');
+const chapters = [...document.querySelectorAll('section.chapter')];
+const tocLinks = [...document.querySelectorAll('.toc-link')];
+function onScroll() {
+  const scrollTop = window.scrollY;
+  const maxScroll = Math.max(1, document.documentElement.scrollHeight - window.innerHeight);
+  progressBar.style.width = Math.min(100, (scrollTop / maxScroll) * 100) + '%';
+  let current = chapters[0]?.id;
+  for (const sec of chapters) {
+    if (sec.getBoundingClientRect().top <= 130) current = sec.id;
+  }
+  tocLinks.forEach(l => l.classList.toggle('active', l.getAttribute('href') === '#' + current));
+}
+window.addEventListener('scroll', onScroll, { passive: true });
+onScroll();
+
+// 2. Architecture Inspector
+const ARCH_NODES = {
+  'layer-console': {
+    title: 'Layer 4 · 管理中控台 (JSX + 9 个 RPC)',
+    badge: 'b-blue', badgeText: 'Single App · Clean UI',
+    summary: '面向人类配置、运维与技能管理的唯一控制台，彻底取代飞书聊天内复杂草稿表单与高频轮询框架。',
+    does: [
+      '接入与权限中心：一键扫码建应用（对齐 lark-cli 权限包）、同应用个人身份授权、缺权深链修复',
+      '机器人与路由：单表单显式保存策略（app.update），管理 Chat ↔ DSH Session 绑定',
+      '技能中心：浏览内置通用技能，派生覆盖或新建自定义技能并按群/会话挂载'
+    ],
+    notDoes: [
+      '不做顶部多 Bot 切换与分身归属冲突胶水（v2.0 单应用模型）',
+      '不做 3 路高频轮询对抗自动保存草稿，不手写 React.createElement'
+    ]
+  },
+  'layer-skills': {
+    title: 'Layer 1 · 技能层 (4 通用内置 + 可扩展自定义)',
+    badge: 'b-violet', badgeText: 'DSH ctx.skills',
+    summary: '承载所有非确定性策略知识（身份选择、气泡 vs 卡片、文档编辑流、OpenAPI 探索与自定义业务场景）。',
+    does: [
+      '随包注册 4 个精简通用技能（rank=600）及按需加载的 references/ 参考规范',
+      '监听 ~/.dsh/feishu-skills/（rank=350）并兼容 DSH 标准技能目录',
+      '支持同名高优先级覆盖内置技能，或零代码新增团队/个人业务技能'
+    ],
+    notDoes: [
+      '绝不向无关的本地开发会话常驻注入全局系统提示词',
+      '不在 SKILL.md 重复工具参数 Schema'
+    ]
+  },
+  'layer-tools': {
+    title: 'Layer 2 · DSH 工具层 (6 正交原语 + L3 逃生舱)',
+    badge: 'b-teal', badgeText: '统一 bot | user',
+    summary: '单应用下无需传 bot 参数，用统一 identity 在机器人与个人身份间自由切换，返回机器可读自愈错误。',
+    does: [
+      'IM 发送默认支持 post md 自然气泡，搜索走真服务端 search→mget',
+      '云文档升级至官方 docs_ai/v1（大纲/局部/选区读 + 8 种原子编辑）',
+      '通过 feishu_api 逃生舱零代码覆盖日历/多维表格/审批/任务等全部 21 域'
+    ],
+    notDoes: [
+      '不复制 Bot/分身两套镜像工具，不再强制所有文本包装成灰框卡片',
+      '不再自造 20 页群成员全量 6h 内存缓存'
+    ]
+  },
+  'layer-core': {
+    title: 'Layer 3A · 统一飞书内核 (src/core/)',
+    badge: 'b-green', badgeText: 'Single Auth Engine',
+    summary: '单一 AppRuntime 同时管理应用 TAT 与用户 UAT，封装为独立实例以便未来无痛扩展多应用。',
+    does: [
+      '单一 @larksuiteoapi/node-sdk Client 驱动 TAT 与 UAT（withUserAccessToken）',
+      '直调 SDK 原生 registerApp() 完成扫码建应用与增量补权',
+      '在线同步 open.feishu.cn/lark-cli/apis/scopes.json（2s 超时回退快照）',
+      'UAT 刷新采用互斥锁 + 双检 + 脱离 AbortSignal，杜绝 refresh_token 丢失'
+    ],
+    notDoes: [
+      '不再每 5s 写 status.json 到磁盘，不再自造 events.log 文件轮转'
+    ]
+  },
+  'layer-bot': {
+    title: 'Layer 3B · Bot 通道桥接 (LarkChannel + 审批 + 表情)',
+    badge: 'b-green', badgeText: 'SDK LarkChannel',
+    summary: '基于 SDK 原生 createLarkChannel()，只留确定性桥接、更优 Card 2.0 同步审批与 20 行无状态表情反馈。',
+    does: [
+      '复用 SDK 原生 WS 重连、message_id 去重、chatQueue、连发防抖、10+ 消息归一化与 CardKit 30K 自动翻卡',
+      '直接透传 DSH 原生 session.prompt({ mode: queue|steer }) 与 1 行来源头',
+      '更优审批/提问：Card 2.0 3s 同步返回 Toast + 终态锁定 + 支持表单多选输入',
+      '更优表情反馈：局部 try/finally 挂 Typing / 摘除，零全局队列'
+    ],
+    notDoes: [
+      '不做群聊旁听内存缓冲、不做 /menu 双草稿表单、不做文本正则审批、不做 10min 流式卡片等待轮询'
+    ]
+  },
+  'layer-ext': {
+    title: 'EXT · 预留扩展槽 (v2.1+ 演进)',
+    badge: 'b-amber', badgeText: 'Future Extension',
+    summary: 'v2.0 保持极致克制，以下两项明确延后但已在接口层预留零侵入挂载点。',
+    does: [
+      '分身被动值守：后续单独设计更优形态，复用同一 core/auth-user 与技能层（如 feishu-avatar-reply）',
+      '多应用扩展：AppRuntime 已按实例封装，未来只需将单一配置升为 apps[] 即可扩展'
+    ],
+    notDoes: [
+      'v2.0 不带任何 30s 定时轮询器、不带跨 Bot 冲突检查胶水'
+    ]
+  }
+};
+
+function renderArchInspector(key) {
+  const n = ARCH_NODES[key];
+  if (!n) return;
+  document.querySelectorAll('#svg-arch .svg-node').forEach(el => el.classList.toggle('selected', el.dataset.node === key));
+  document.getElementById('arch-inspector').innerHTML = `
+    <div class="inspector-head">
+      <strong style="font-size:15px;">${n.title}</strong>
+      <span class="badge ${n.badge}">${n.badgeText}</span>
+    </div>
+    <p style="margin:0;font-size:13.8px;color:var(--fg-muted);">${n.summary}</p>
+    <div class="inspector-grid">
+      <div>
+        <strong style="font-size:12.5px;color:var(--green);">✓ 核心职责（做什么）</strong>
+        <ul>${n.does.map(i => `<li>${i}</li>`).join('')}</ul>
+      </div>
+      <div>
+        <strong style="font-size:12.5px;color:var(--rose);">✕ 明确负边界（不做什么）</strong>
+        <ul>${n.notDoes.map(i => `<li>${i}</li>`).join('')}</ul>
+      </div>
+    </div>
+  `;
+}
+document.querySelectorAll('#svg-arch .svg-node').forEach(el => el.addEventListener('click', () => renderArchInspector(el.dataset.node)));
+renderArchInspector('layer-console');
+
+// 3. Skills Tabs (4 Built-in + Custom Example)
+const SKILLS = [
+  {
+    id: 'feishu-shared', kind: '内置通用', badge: 'b-violet',
+    desc: '飞书生态总控路由：身份选择（bot vs user）、错误责任人分流、高风险写确认。',
+    when: '涉及飞书操作不确定身份、遇到权限报错（99991672/99991679）或执行高风险写操作前。',
+    sample: `---
+name: feishu-shared
+description: Feishu identity routing (bot vs user), permission self-healing (99991672/99991679), and high-risk write confirmation rules.
+---
+
+## 身份决策
+- 回复当前机器人所在会话 / 发结构化报告 → identity: "bot"
+- 用户要求“以我本人发消息/查我的私聊/看我的云盘文档” → identity: "user"
+
+## 权限报错分流
+- 99991672 (app_scope_not_applied): 把返回的 consoleUrl 一键深链发给管理员扫码补齐，切勿盲目重试。
+- 99991679 (missing_scope): 引导用户在中控台触发增量 OAuth 补签对应权限。`
+  },
+  {
+    id: 'feishu-im', kind: '内置通用', badge: 'b-violet',
+    desc: 'IM 收发与检索工作流：自然气泡 vs Card 2.0 选型、按需拉群历史替代旁听、服务端搜索编排。',
+    when: '发送飞书消息/卡片、需要群聊历史背景、跨群搜索、找人或读取历史图片附件时。',
+    sample: `---
+name: feishu-im
+description: Send natural markdown bubbles or Card 2.0 interactive cards, fetch chat history on demand, search messages, and read attachments.
+---
+
+## 上下文按需获取（替代旁听）
+- 若群聊 @ 消息依赖前文背景，先调 feishu_im_read(action="history", chatId, limit=20) 获取最新真实历史。
+
+## 发送格式选型
+- 日常回复、本人身份消息 → 默认 format: "markdown" (post md 自然气泡)。
+- 仅在需要交互按钮、多列结构化报告时用 format: "card"，并先读取 references/card-2.0.md。`
+  },
+  {
+    id: 'feishu-docs-wiki', kind: '内置通用', badge: 'b-violet',
+    desc: '基于最新 docs_ai/v1 的云文档大纲→局部读→原子编辑、Drive 云盘与 Wiki 知识库指南。',
+    when: '读写编辑飞书文档、整理云盘原生 .md 或文件、操作知识库与导入导出时。',
+    sample: `---
+name: feishu-docs-wiki
+description: Read, create, and atomically edit Feishu docs via docs_ai/v1, manage Drive files & native .md, and navigate Wiki spaces.
+---
+
+## 长文档读取策略（省 Token）
+1. 先用 feishu_doc(action="fetch", readMode="outline") 获取大纲。
+2. 再按 section / keyword / range（或直接传带 #share-xxx 的 URL）局部读取。
+3. 精确修改时传 detail="with-ids"，使用 str_replace / block_replace 并携带 revisionId。`
+  },
+  {
+    id: 'feishu-openapi-explorer', kind: '内置通用', badge: 'b-teal',
+    desc: '21 域 OpenAPI 探索技能：读 open.feishu.cn/llms.txt + 用 feishu_api 零代码调用全飞书能力。',
+    when: '需求涉及日历、多维表格、电子表格、审批、任务、邮箱、妙记、会议、OKR 时。',
+    sample: `---
+name: feishu-openapi-explorer
+description: Discover any Feishu OpenAPI endpoint via open.feishu.cn/llms.txt and execute it with feishu_api across all 21 aligned domains.
+---
+
+## 探索与执行步骤
+1. 读取 https://open.feishu.cn/llms.txt 定位目标业务域索引，再读具体接口 .md 文档。
+2. 使用 feishu_api({ method, path, params, body, identity }) 直接执行。
+3. 高频工作流可沉淀为 ~/.dsh/feishu-skills/<name>/SKILL.md 自定义技能。`
+  },
+  {
+    id: 'custom-example', kind: '可扩展自定义范例', badge: 'b-green',
+    desc: '在中控台或 ~/.dsh/feishu-skills/ 下零代码新建业务技能（也可预留后续被动值守的人设技能）。',
+    when: '例如：SRE 告警群值班分诊、每周汇总多维表格发群周报等团队专属场景。',
+    sample: `---
+name: feishu-oncall-triage
+description: On-call triage workflow bound to the SRE alert group: search recent incidents, inspect logs, and create a Feishu Task.
+---
+
+## 值班响应流
+1. 收到告警时，用 feishu_im_read(action="search") 检索近 7 天同类报错。
+2. 结合本地代码仓定位根因，在话题下回复精简结论（replyInThread: true）。
+3. 通过 feishu_api 调用 /open-apis/task/v2/tasks 自动建单并 @对应负责人。`
+  }
+];
+
+const skillTabsEl = document.getElementById('skill-tabs');
+const skillDetailEl = document.getElementById('skill-detail');
+function renderSkill(id) {
+  const s = SKILLS.find(x => x.id === id) || SKILLS[0];
+  skillTabsEl.querySelectorAll('.tab-btn').forEach(b => b.classList.toggle('active', b.dataset.skill === s.id));
+  skillDetailEl.innerHTML = `
+    <div class="card" style="background:var(--bg);">
+      <div style="display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap;margin-bottom:8px;">
+        <strong style="font-family:var(--font-mono);font-size:14.5px;">${s.id}</strong>
+        <span class="badge ${s.badge}">${s.kind}</span>
+      </div>
+      <p style="margin:0 0 6px;color:var(--fg);font-size:13.8px;">${s.desc}</p>
+      <p style="margin:0 0 10px;font-size:12.8px;color:var(--fg-muted);"><strong>触发时机：</strong>${s.when}</p>
+      <pre><code>${s.sample.replace(/</g,'&lt;')}</code></pre>
+    </div>
+  `;
+}
+SKILLS.forEach((s, idx) => {
+  const b = document.createElement('button');
+  b.className = 'tab-btn' + (idx === 0 ? ' active' : '');
+  b.dataset.skill = s.id;
+  b.textContent = s.id;
+  b.addEventListener('click', () => renderSkill(s.id));
+  skillTabsEl.appendChild(b);
+});
+renderSkill(SKILLS[0].id);
+
+// 4. Tool Explorer (Single app: no redundant bot param)
+const TOOLS = [
+  {
+    name: 'feishu_im_send', tag: 'L1 · 写/交互', badge: 'b-teal',
+    brief: '发消息、回复/话题回复、发图/文件、撤回、表情',
+    replaces: '合并原 4 个发/撤回工具；新增 post md 自然气泡与 uuid 幂等防重',
+    apis: [
+      'POST /open-apis/im/v1/messages（post 原生 md 气泡 / text / card / image / file）',
+      'POST /open-apis/im/v1/messages/:id/reply（支持 reply_in_thread: true）',
+      'DELETE /open-apis/im/v1/messages/:id（撤回）· POST .../reactions（表情）'
+    ],
+    schema: `{
+  identity?: "auto" | "bot" | "user",
+  action?: "send" | "recall" | "react",   // 默认 send
+  target?: { chatId? | openId? | email? | replyToMessageId? },
+  replyInThread?: boolean,
+  format?: "markdown" | "text" | "card" | "image" | "file", // 默认 markdown (post md)
+  content?: string | object,
+  filePath?: string,                      // 受工作区 + 敏感路径沙箱校验
+  idempotencyKey?: string                 // 自动映射 uuid 防重试重复发送
+}`
+  },
+  {
+    name: 'feishu_im_read', tag: 'L1 · 只读并发', badge: 'b-blue',
+    brief: '服务端全文搜消息、按需拉历史、查单条、搜群找人',
+    replaces: '合并原 6 个读工具；取代群聊旁听与 20 页群成员全量缓存',
+    apis: [
+      'POST /open-apis/im/v1/messages/search → GET .../mget?with_sender_name=true → chats/batch_query',
+      'GET /open-apis/im/v1/messages（only_thread_root_messages + 批量 reactions/batch_query）',
+      'POST /open-apis/im/v2/chats/search · POST /im/v1/chat_p2p/batch_query · contact/v3/users/search'
+    ],
+    schema: `{
+  identity?: "auto" | "bot" | "user",
+  action: "search" | "history" | "get" | "chats" | "people",
+  query?: string,
+  chatId?: string,
+  userId?: string,                        // 自动反查 P2P chat_id
+  messageId?: string,                     // 自动展开 merge_forward 子消息
+  concise?: boolean,                      // 紧凑 Markdown 视图省 Token
+  limit?: number
+}`
+  },
+  {
+    name: 'feishu_im_media', tag: 'L1 · 媒体附件', badge: 'b-blue',
+    brief: '读取历史原图（原生多模态）与分片安全下载',
+    replaces: '延续统一身份设计，升级大文件 32MB Range 分片流式下载',
+    apis: [
+      'GET /open-apis/im/v1/messages/:message_id/resources/:file_key?type=image|file',
+      'Range 32MB 分片流式下载 + Content-Disposition 扩展名补全'
+    ],
+    schema: `{
+  identity?: "auto" | "bot" | "user",
+  action: "read_image" | "download_file",
+  messageId: string,
+  fileKey: string,
+  savePath?: string                       // 不覆盖已有文件 & 沙箱边界校验
+}`
+  },
+  {
+    name: 'feishu_doc', tag: 'L1 · docs_ai/v1', badge: 'b-green',
+    brief: 'AI 原生云文档大纲/局部读、一步创建与原子编辑',
+    replaces: '彻底淘汰 docx/v1 全文重拉伪分页与脆弱单 text_run 编辑',
+    apis: [
+      'POST /open-apis/docs_ai/v1/documents/:id/fetch（xml|markdown · full|outline|section|range|keyword）',
+      'POST /open-apis/docs_ai/v1/documents（一步创建 + 异步轮询 + Bot 自动回授用户权限）',
+      'PUT /open-apis/docs_ai/v1/documents/:id（8 种原子编辑 + revision_id 乐观锁）'
+    ],
+    schema: `{
+  identity?: "auto" | "bot" | "user",
+  action: "fetch" | "create" | "update" | "history",
+  doc?: string,                           // 支持飞书 URL（自动识别 #share-xxx 选区）/ token
+  format?: "markdown" | "xml",
+  readMode?: "full" | "outline" | "section" | "range" | "keyword",
+  detail?: "simple" | "with-ids" | "full",
+  editOp?: "str_replace" | "block_replace" | "block_insert_after" | "block_delete" | "append" | "overwrite",
+  revisionId?: number
+}`
+  },
+  {
+    name: 'feishu_drive_wiki', tag: 'L1 · 云盘/知识库', badge: 'b-green',
+    brief: '统一云空间、原生 .md 文件、知识库与导入导出',
+    replaces: '整合原 Drive/Wiki 读写上传下载，新增原生 .md 预览与导入导出任务',
+    apis: [
+      'POST /open-apis/search/v2/doc_wiki/search · GET /wiki/v2/spaces/node_by_token · my_library',
+      'GET /drive/v1/medias/:token/preview_download（原生 .md）· upload_all/分片（带原 token 原地覆写）',
+      'POST /drive/v1/import_tasks & export_tasks（本地 ↔ 飞书在线对象）'
+    ],
+    schema: `{
+  identity?: "auto" | "bot" | "user",
+  action: "search" | "list" | "inspect" | "mkdir" | "move" | "rename" | "delete"
+        | "upload" | "download" | "replace" | "import" | "export",
+  target?: string,                        // 自动解包 /wiki/ 与 my_library
+  query?: string,
+  localPath?: string,
+  confirm?: boolean                       // 删除类高风险操作强校验
+}`
+  },
+  {
+    name: 'feishu_api', tag: 'L3 · OpenAPI 逃生舱', badge: 'b-violet',
+    brief: '端点无关调用全部 21 域 2500+ OpenAPI，零代码扩展',
+    replaces: 'v2 全新能力（对齐 lark-cli api，配合 feishu-openapi-explorer 技能使用）',
+    apis: [
+      '任意 /open-apis/* 路径（日历 / 多维表格 Base / 电子表格 / 审批 / 任务 / 邮箱 / 妙记 / 会议 / OKR）',
+      '自动复用 TAT/UAT Token、429 限流退避、pageAll 自动翻页与责任人错误分类'
+    ],
+    schema: `{
+  identity?: "auto" | "bot" | "user",
+  method: "GET" | "POST" | "PUT" | "PATCH" | "DELETE",
+  path: string,                           // 自动补全 /open-apis/ 前缀
+  params?: Record<string, any>,
+  body?: unknown,
+  pageAll?: boolean,                      // 自动分页收敛（带最大页数保护）
+  confirm?: boolean                       // DELETE 或高风险路径确认门禁
+}`
+  }
+];
+
+const toolGridEl = document.getElementById('tool-grid');
+const toolInspEl = document.getElementById('tool-inspector');
+function renderTool(name) {
+  const t = TOOLS.find(x => x.name === name) || TOOLS[0];
+  toolGridEl.querySelectorAll('.tool-card').forEach(c => c.classList.toggle('active', c.dataset.tool === t.name));
+  toolInspEl.innerHTML = `
+    <div class="inspector-head">
+      <div>
+        <strong style="font-family:var(--font-mono);font-size:15px;">${t.name}</strong>
+        <span style="margin-left:8px;font-size:13px;color:var(--fg-muted);">${t.brief}</span>
+      </div>
+      <span class="badge ${t.badge}">${t.tag}</span>
+    </div>
+    <p style="font-size:13px;margin:0 0 8px;"><strong>重构对比：</strong><span class="muted">${t.replaces}</span></p>
+    <p style="font-size:13px;margin:0 0 4px;"><strong>底层最新官方 API：</strong></p>
+    <ul style="margin:0 0 10px;">${t.apis.map(a => `<li><code>${a}</code></li>`).join('')}</ul>
+    <pre><code>${t.schema}</code></pre>
+  `;
+}
+TOOLS.forEach((t, idx) => {
+  const btn = document.createElement('button');
+  btn.className = 'tool-card' + (idx === 0 ? ' active' : '');
+  btn.dataset.tool = t.name;
+  btn.innerHTML = `<div style="display:flex;justify-content:space-between;align-items:center;gap:6px;"><span class="tool-name">${t.name}</span><span class="badge ${t.badge}">${t.tag.split(' · ')[0]}</span></div><div class="tool-brief">${t.brief}</div>`;
+  btn.addEventListener('click', () => renderTool(t.name));
+  toolGridEl.appendChild(btn);
+});
+renderTool(TOOLS[0].name);
+
+// 5. Sequence Tabs
+document.querySelectorAll('#seq-tabs .tab-btn').forEach(btn => {
+  btn.addEventListener('click', () => {
+    const target = btn.dataset.seq;
+    document.querySelectorAll('#seq-tabs .tab-btn').forEach(b => b.classList.toggle('active', b === btn));
+    document.querySelectorAll('#ch5 .tab-panel').forEach(p => p.classList.toggle('active', p.id === target));
+  });
+});
+
+// 6. Scope Calculator
+const ALL_DOMAINS = Object.keys(SCOPES_DATA.domains).sort();
+const CORE_DOMAINS = ['im', 'docs', 'drive', 'wiki', 'markdown', 'contact', 'application', 'base', 'sheets', 'calendar', 'task'];
+const MIN_DOMAINS = ['im', 'docs', 'drive', 'wiki', 'markdown', 'contact'];
+const EXTRA_TENANT = ['cardkit:card:write', 'cardkit:card:read'];
+const EXTRA_USER = ['offline_access'];
+const REQUIRED_EVENTS = ['im.message.receive_v1', 'im.message.reaction.created_v1', 'application.bot.menu_v6'];
+const REQUIRED_CALLBACKS = ['card.action.trigger'];
+
+let selectedDomains = new Set(ALL_DOMAINS);
+const domainsBox = document.getElementById('scope-domains');
+const toggleSendAsUser = document.getElementById('toggle-send-as-user');
+
+function computeAddons() {
+  const tSet = new Set(EXTRA_TENANT);
+  const uSet = new Set(EXTRA_USER);
+  for (const dom of selectedDomains) {
+    const d = SCOPES_DATA.domains[dom];
+    if (!d) continue;
+    d.t.forEach(s => tSet.add(s));
+    d.u.forEach(s => uSet.add(s));
+  }
+  if (toggleSendAsUser.checked) uSet.add('im:message.send_as_user');
+  else uSet.delete('im:message.send_as_user');
+  return {
+    preset: true,
+    scopes: { tenant: [...tSet].sort(), user: [...uSet].sort() },
+    events: { items: { tenant: REQUIRED_EVENTS } },
+    callbacks: { items: REQUIRED_CALLBACKS },
+  };
+}
+
+function renderScopes() {
+  domainsBox.innerHTML = '';
+  for (const dom of ALL_DOMAINS) {
+    const d = SCOPES_DATA.domains[dom];
+    const checked = selectedDomains.has(dom);
+    const label = document.createElement('label');
+    label.className = 'domain-chip' + (checked ? ' checked' : '');
+    label.innerHTML = `
+      <input type="checkbox" ${checked ? 'checked' : ''} data-dom="${dom}">
+      <div>
+        <div class="domain-title">${d.zh} <span style="font-weight:400;color:var(--fg-muted);font-family:var(--font-mono);font-size:11.5px;">${dom}</span></div>
+        <div class="domain-meta">T:${d.t.length} · U:${d.u.length}</div>
+      </div>
+    `;
+    label.querySelector('input').addEventListener('change', (e) => {
+      if (e.target.checked) selectedDomains.add(dom);
+      else selectedDomains.delete(dom);
+      setActivePresetBtn(null);
+      renderScopes();
+    });
+    domainsBox.appendChild(label);
+  }
+  const addons = computeAddons();
+  document.getElementById('stat-domains').textContent = String(selectedDomains.size);
+  document.getElementById('stat-tenant').textContent = String(addons.scopes.tenant.length);
+  document.getElementById('stat-user').textContent = String(addons.scopes.user.length);
+  document.getElementById('addons-json').textContent = JSON.stringify(addons, null, 2);
+}
+
+function setActivePresetBtn(id) {
+  ['preset-all', 'preset-core', 'preset-min'].forEach(bid => document.getElementById(bid).classList.toggle('active', bid === id));
+}
+document.getElementById('preset-all').addEventListener('click', () => { selectedDomains = new Set(ALL_DOMAINS); setActivePresetBtn('preset-all'); renderScopes(); });
+document.getElementById('preset-core').addEventListener('click', () => { selectedDomains = new Set(CORE_DOMAINS); setActivePresetBtn('preset-core'); renderScopes(); });
+document.getElementById('preset-min').addEventListener('click', () => { selectedDomains = new Set(MIN_DOMAINS); setActivePresetBtn('preset-min'); renderScopes(); });
+toggleSendAsUser.addEventListener('change', renderScopes);
+
+document.getElementById('toggle-json-btn').addEventListener('click', () => {
+  const el = document.getElementById('addons-preview');
+  const open = el.style.display === 'none';
+  el.style.display = open ? 'block' : 'none';
+  document.getElementById('toggle-json-btn').textContent = open ? '收起 addons JSON' : '查看 addons JSON';
+});
+document.getElementById('copy-addons-btn').addEventListener('click', async () => {
+  try {
+    await navigator.clipboard.writeText(JSON.stringify(computeAddons(), null, 2));
+    const btn = document.getElementById('copy-addons-btn');
+    btn.textContent = '✓ 已复制 JSON';
+    setTimeout(() => { btn.textContent = '复制 registerApp addons'; }, 1600);
+  } catch {
+    document.getElementById('addons-preview').style.display = 'block';
+  }
+});
+renderScopes();
+
+// 7. Management Console Tabs (3 Clean Views)
+const CONSOLE_VIEWS = {
+  'c-access': `
+    <div class="grid-2">
+      <div class="card">
+        <span class="badge b-blue">单应用接入 · registerApp</span>
+        <h4 style="margin-top:8px;">扫码一键创建 / 补齐权限</h4>
+        <p>选择「全量对齐 lark-cli (21 域)」或「高频办公核心包」，扫码一次自动下发全部 Tenant/User Scopes 与事件回调；体检发现差量直接生成 <code>/page/launcher?addons=</code> 补权二维码。</p>
+      </div>
+      <div class="card">
+        <span class="badge b-teal">同应用个人身份 · OAuth v3</span>
+        <h4 style="margin-top:8px;">用户身份扫码授权（主动工具）</h4>
+        <p>直接复用当前应用的 App 凭证，零归属冲突；支持独立开关 <code>im:message.send_as_user</code>、实时查看 Token 状态与已签发权限。（被动值守预留为 v2.1+ 独立标签）</p>
+      </div>
+    </div>
+  `,
+  'c-bot': `
+    <div class="grid-2">
+      <div class="card">
+        <span class="badge b-green">机器人策略（单表单显式保存）</span>
+        <h4 style="margin-top:8px;">一次 <code>app.update(patch)</code> 提交</h4>
+        <p>仅保留真正有价值的设置：默认工作区、模型/预设、权限档位、群聊白名单、管理员列表、忙碌模式（<code>queue|steer</code>）与表情反馈开关。无旁听配置、无 8000 字上下文表单。</p>
+      </div>
+      <div class="card">
+        <span class="badge b-blue">Session 路由表</span>
+        <h4 style="margin-top:8px;">Chat ↔ DSH Session 绑定</h4>
+        <p>按单聊/群聊筛选飞书会话，一键绑定或切换到已有 DSH Session、解绑重建、跳转原对话，或指定下次新建会话的工作区。</p>
+      </div>
+    </div>
+  `,
+  'c-skills': `
+    <div class="grid-2">
+      <div class="card">
+        <span class="badge b-violet">4 通用内置 + 自定义覆盖</span>
+        <h4 style="margin-top:8px;">技能库浏览与在线编辑</h4>
+        <p>直观展示全部生效技能与来源层级（项目 / 插件自定义 / 用户 / 内置）。点击任意内置技能可一键「派生覆盖」到 <code>~/.dsh/feishu-skills/</code>，或新建自定义技能热加载生效。</p>
+      </div>
+      <div class="card">
+        <span class="badge b-green">按会话 / 群挂载场景技能</span>
+        <h4 style="margin-top:8px;">零代码扩展团队工作流</h4>
+        <p>例如为告警群挂载 <code>feishu-oncall-triage</code>，为项目群挂载周报汇总技能——全部纯 Markdown 文本化、可版本管理。</p>
+      </div>
+    </div>
+  `
+};
+const consoleBody = document.getElementById('console-body');
+function renderConsoleTab(key) {
+  document.querySelectorAll('#console-tabs .tab-btn').forEach(b => b.classList.toggle('active', b.dataset.ctab === key));
+  consoleBody.innerHTML = CONSOLE_VIEWS[key];
+}
+document.querySelectorAll('#console-tabs .tab-btn').forEach(b => b.addEventListener('click', () => renderConsoleTab(b.dataset.ctab)));
+renderConsoleTab('c-access');
+
+// 8. Final Matrix (Cut / SDK / Merge / Skill / Defer / New)
+const MATRIX = [
+  { id: 'F1', name: '多机器人配置与 status/events 写盘', cat: 'merge', layer: 'L3 core/client', desc: 'v2.0 简化为单应用 AppRuntime（预留数组扩展位）；砍掉 5s 写盘与自造日志轮转。' },
+  { id: 'F2', name: '扫码建应用 / 补齐权限', cat: 'sdk', layer: 'L3 core/app-register', desc: '直调 SDK 原生 registerApp() + 动态同步 lark-cli scopes.json + 一键补权深链。' },
+  { id: 'F3', name: '入站管线、卡片等待轮询与表情反馈', cat: 'sdk', layer: 'L3 LarkChannel + reaction', desc: '去重/串行/防抖交 SDK；砍掉 10min 流式卡片等待轮询；表情重写为 20 行无状态局部绑定。' },
+  { id: 'F4', name: '群聊门禁与硬编码转人工关键词', cat: 'cut', layer: 'L3 Policy（砍 handoff）', desc: '保留群/私聊/管理员门禁；直接砍掉易误杀的硬编码转人工子串拦截。' },
+  { id: 'F5', name: '插件内存 #batchQueue 攒批队列', cat: 'cut', layer: 'DSH 原生 queue|steer', desc: '直接砍掉易丢内存队列，透传 DSH 原生 session.prompt({ mode: queue|steer })。' },
+  { id: 'F6', name: '入站多媒体与引用消息解析', cat: 'sdk', layer: 'L3 LarkChannel.normalize', desc: '复用 SDK 原生 10+ 消息类型与合并转发展开，仅保留附件落盘与引用图组装。' },
+  { id: 'F7', name: '群聊旁听 + 上下文增强配置器', cat: 'cut', layer: '按需 feishu_im_read', desc: '直接砍掉！需群背景由 Agent 按需查历史；来源固定 1 行极简头，规则全归 Skills。' },
+  { id: 'F8', name: '会话绑定与路由（Chat↔Session）', cat: 'merge', layer: 'L3 session-router', desc: '精简保留 Chat↔Session 绑定、搜索已有 Session、解绑与工作区覆盖。' },
+  { id: 'F9', name: '飞书内 /menu 双草稿表单', cat: 'cut', layer: '极简命令 + 中控台', desc: '砍掉 643 行飞书内双草稿表单；聊天内仅留 /new、/stop，配置全归 Web 中控台。' },
+  { id: 'F10', name: '三级流式降级 + 每秒双刷面板', cat: 'sdk', layer: 'L3 CardKit / stream', desc: '砍掉三套流式与每秒双刷面板；只留 CardKit 2.0（30K 自动翻卡）+ 单级纯文本兜底。' },
+  { id: 'F11', name: '工具审批与单选提问交互', cat: 'merge', layer: 'L3 interactions (升级)', desc: '砍掉易误判文本正则；升级为 Card 2.0 3s 同步回写 Toast+锁态，支持多选/输入表单。' },
+  { id: 'F12', name: 'Bot 侧 5 个 IM 工具 + 20 页群成员缓存', cat: 'merge', layer: 'L2 im_send / im_read', desc: '与分身 IM 工具 10 合 2；砍掉 20 页 6h 缓存，改用真服务端搜索与 contact 搜索。' },
+  { id: 'F13', name: '共享历史消息附件工具', cat: 'merge', layer: 'L2 feishu_im_media', desc: '延续统一身份设计，升级大文件 32MB Range 分片流式下载与沙箱保护。' },
+  { id: 'F14', name: '分身侧 5 个 IM 工具（强制发卡片）', cat: 'merge', layer: 'L2 im_send / im_read', desc: '并入统一 IM 工具，默认发 post md 自然气泡（不再灰框卡片），支持 P2P 反查。' },
+  { id: 'F15', name: '云文档 / 云盘 / Wiki 工具', cat: 'merge', layer: 'L2 doc / drive_wiki', desc: '云文档全面升级官方 docs_ai/v1（大纲/局部读 + 8 原子编辑）；支持原生 .md 与导入导出。' },
+  { id: 'F16', name: '工具契约校验与沙箱路径防护', cat: 'merge', layer: 'L2 + L3 sandbox', desc: '保留沙箱防护，配合单应用 6 工具极简正交 Schema 消除多态字段冲突。' },
+  { id: 'F17', name: '分身 OAuth 与 Token 保活', cat: 'merge', layer: 'L3 core/auth-user', desc: '升级 OAuth v3 + 互斥锁/双检/不可取消防丢刷新锁 + 99991679 增量补权。' },
+  { id: 'F18', name: '分身 30s 消息轮询监听器', cat: 'defer', layer: 'v2.1+ 预留扩展位', desc: '确认有需求，但 v2.0 先不实现，避免重状态机拖慢核心重构；后续专项设计更优方案。' },
+  { id: 'F19', name: '分身自动回复与独立 Worker', cat: 'defer', layer: 'v2.1+ 预留扩展位', desc: '随被动值守一并延后设计；v2.0 分身专注随时可用的全域主动工具。' },
+  { id: 'F20', name: 'Web 管理面板与 46 个 RPC', cat: 'merge', layer: 'L4 Console (9 RPC)', desc: 'JSX 重写 + 46 RPC 收敛为 9 个 + 显式保存 + 新增技能管理中心。' },
+  { id: 'F21', name: '全局飞书系统提示词策略', cat: 'skill', layer: 'L1 ctx.skills', desc: '彻底删除全局常驻污染，拆分为 4 个按需加载的通用内置技能。' },
+  { id: 'NEW', name: '21 域 OpenAPI 逃生舱 + 自定义技能', cat: 'new', layer: 'L2 feishu_api + L1', desc: '一步对齐 lark-cli 21 域权限，零代码扩展日历/多维表格/审批/任务/邮件/妙记/会议。' }
+];
+
+const CAT_BADGE = {
+  cut: ['✂️ 已砍掉', 'b-rose'],
+  sdk: ['SDK 替代', 'b-green'],
+  merge: ['合并 / 升级', 'b-teal'],
+  skill: ['上收 Skill', 'b-violet'],
+  defer: ['延后设计', 'b-amber'],
+  new: ['v2 新增', 'b-blue']
+};
+
+let activeCat = 'all';
+const matrixTbody = document.getElementById('matrix-tbody');
+const matrixSearch = document.getElementById('matrix-search');
+
+function renderMatrix() {
+  const q = matrixSearch.value.trim().toLowerCase();
+  const rows = MATRIX.filter(m => {
+    if (activeCat !== 'all' && m.cat !== activeCat) return false;
+    if (q && !(m.id + ' ' + m.name + ' ' + m.layer + ' ' + m.desc).toLowerCase().includes(q)) return false;
+    return true;
+  });
+  matrixTbody.innerHTML = rows.map(m => {
+    const [label, cls] = CAT_BADGE[m.cat];
+    return `<tr>
+      <td><code>${m.id}</code></td>
+      <td><strong>${m.name}</strong></td>
+      <td><span class="badge ${cls}">${label}</span></td>
+      <td><code>${m.layer}</code></td>
+      <td>${m.desc}</td>
+    </tr>`;
+  }).join('') || '<tr><td colspan="5" class="muted" style="text-align:center;padding:24px;">无匹配项</td></tr>';
+}
+document.querySelectorAll('#matrix-filters .btn').forEach(btn => {
+  btn.addEventListener('click', () => {
+    activeCat = btn.dataset.cat;
+    document.querySelectorAll('#matrix-filters .btn').forEach(b => b.classList.toggle('active', b === btn));
+    renderMatrix();
+  });
+});
+matrixSearch.addEventListener('input', renderMatrix);
+renderMatrix();
+
+// 9. SVG Lightbox Zoom
+const modal = document.getElementById('svg-modal');
+const modalContent = document.getElementById('modal-content');
+const modalTitle = document.getElementById('modal-title');
+document.querySelectorAll('.zoom-btn').forEach(btn => {
+  btn.addEventListener('click', () => {
+    const svg = document.getElementById(btn.dataset.target);
+    if (!svg) return;
+    modalTitle.textContent = btn.parentElement.querySelector('span')?.textContent || '图表预览';
+    modalContent.innerHTML = '';
+    const clone = svg.cloneNode(true);
+    clone.removeAttribute('id');
+    clone.style.width = '100%';
+    clone.style.height = 'auto';
+    modalContent.appendChild(clone);
+    modal.classList.add('open');
+  });
+});
+function closeModal() { modal.classList.remove('open'); }
+document.getElementById('modal-close').addEventListener('click', closeModal);
+modal.addEventListener('click', (e) => { if (e.target === modal) closeModal(); });
+window.addEventListener('keydown', (e) => { if (e.key === 'Escape') closeModal(); });
+</script>
+</body>
+</html>

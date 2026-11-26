@@ -1,0 +1,3 @@
+- insert:
+    - id: feishu-im
+      name: '@czwjss/feishu-im'
