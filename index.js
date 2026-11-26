@@ -3,7 +3,7 @@
  *
  * Entry point wires all four layers:
  *   - Layer 1: Skills (ctx.skills bundled + custom directory provider)
- *   - Layer 2: Tools (6 orthogonal tools with unified bot/user identity)
+ *   - Layer 2: Tools (4 domain tools: feishu_contact, feishu_im, feishu_docs, feishu_api)
  *   - Layer 3: Unified Core + Bot Connector (LarkChannel, Card 2.0 interactions, stateless reactions)
  *   - Layer 4: Management Console RPC (/api/feishu-im)
  */
@@ -66,7 +66,7 @@ export async function apply(ctx, config = {}) {
     });
   });
 
-  // Layer 2 · 6 orthogonal DSH tools
+  // Layer 2 · 4 domain DSH tools
   ctx.inject(['tools'], (toolCtx) => {
     registerFeishuTools(toolCtx.tools, { core, harness: connectors.harness });
   });

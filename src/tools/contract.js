@@ -38,6 +38,39 @@ export async function resolveToolEnv(context, harness = null) {
 }
 
 /**
+ * Block Feishu write/mutation actions when the active DSH session is in `read-only` mode.
+ */
+export function assertWriteAllowed(env, actionDesc = '写操作') {
+  if (env?.sandboxMode === 'read-only') {
+    throw new FeishuError({
+      type: 'permission',
+      subtype: 'session_read_only',
+      message: `当前会话处于只读权限模式，禁止执行飞书写操作（${actionDesc}）。`,
+      retryable: false,
+      hint: '请将当前会话切换到可写权限档位后再重试。',
+    });
+  }
+}
+
+/**
+ * Resolve execution identity with support for user-only endpoints and user-preferred defaults.
+ */
+export function resolveActionIdentity(core, requested = 'auto', { defaultIdentity = 'bot', requireUser = false } = {}) {
+  if (requireUser) {
+    if (requested === 'bot') {
+      throw new FeishuError({
+        type: 'validation',
+        subtype: 'user_identity_required',
+        message: '该飞书接口仅支持以个人用户身份（identity="user"）调用，机器人身份不可用。',
+        retryable: false,
+      });
+    }
+    return 'user';
+  }
+  return core.client.resolveIdentity(requested, { defaultIdentity });
+}
+
+/**
  * Define a DSH tool with strict parameter validation and automatic FeishuError
  * envelope formatting so LLM callers always receive structured, actionable errors.
  */

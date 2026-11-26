@@ -1,28 +1,26 @@
 /**
- * Layer 2 · Orthogonal tool suite assembly & DSH `ctx.tools` registration.
+ * Layer 2 · 4 Domain Tools assembly & DSH `ctx.tools` registration:
+ *   - feishu_contact: 通讯录查人 / 查自己 / 查部门
+ *   - feishu_im:      聊天收发 / 查群 / 查成员 / 搜消息 / 拉历史 / 看图与附件
+ *   - feishu_docs:    云文档读写 / 知识库 / 云盘文件管理
+ *   - feishu_api:     其余 21 域 OpenAPI 通用调用
  */
-import { createImSendTool } from './im-send.js';
-import { createImReadTool } from './im-read.js';
-import { createImMediaTool } from './im-media.js';
-import { createDocTool } from './doc.js';
-import { createDriveWikiTool } from './drive-wiki.js';
+import { createContactTool } from './contact.js';
+import { createImTool } from './im.js';
+import { createDocsTool } from './docs.js';
 import { createRawApiTool } from './raw-api.js';
 
 export * from './contract.js';
-export { createImSendTool, normalizeMentions, sanitizeCardMarkdown } from './im-send.js';
-export { createImReadTool } from './im-read.js';
-export { createImMediaTool, sniffImageMediaType } from './im-media.js';
-export { createDocTool } from './doc.js';
-export { createDriveWikiTool } from './drive-wiki.js';
+export { createContactTool, normalizeSearchUserItem } from './contact.js';
+export { createImTool, normalizeMentions, sanitizeCardMarkdown, sniffImageMediaType } from './im.js';
+export { createDocsTool } from './docs.js';
 export { createRawApiTool } from './raw-api.js';
 
 export function createFeishuTools({ core, harness = null }) {
   return [
-    createImSendTool({ core, harness }),
-    createImReadTool({ core, harness }),
-    createImMediaTool({ core, harness }),
-    createDocTool({ core, harness }),
-    createDriveWikiTool({ core, harness }),
+    createContactTool({ core, harness }),
+    createImTool({ core, harness }),
+    createDocsTool({ core, harness }),
     createRawApiTool({ core, harness }),
   ];
 }

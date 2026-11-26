@@ -1,6 +1,6 @@
 # `docs_ai/v1` 原子编辑速查表
 
-`feishu_doc({ action: "update", doc, command, ... })` 直接对应飞书 `PUT /open-apis/docs_ai/v1/documents/:document_id`：
+`feishu_docs({ action: "update", doc, command, ... })` 直接对应飞书 `PUT /open-apis/docs_ai/v1/documents/:document_id`：
 
 | `command` | 必填参数 | 作用说明 |
 | --- | --- | --- |

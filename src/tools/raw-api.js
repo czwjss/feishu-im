@@ -1,16 +1,17 @@
 /**
- * Layer 2 · `feishu_api` — L3 OpenAPI escape hatch aligned with `lark-cli api`.
+ * Layer 2 · `feishu_api` — Universal OpenAPI tool aligned with `lark-cli api`.
  *
  * Unlocks all 21 aligned Feishu domains (Calendar, Bitable/Base, Sheets, Task,
- * Approval, Mail, Minutes, VC, OKR, Slides, Attendance, etc.) with zero new tool code.
+ * Approval, Mail, Minutes, VC, OKR, Slides, Attendance, etc.) with automatic
+ * session read-only guard on non-GET mutations and confirmation gate on DELETE.
  */
 import { FeishuError } from '../core/errors.js';
-import { defineFeishuTool, renderToolResult, resolveToolEnv } from './contract.js';
+import { assertWriteAllowed, defineFeishuTool, renderToolResult, resolveToolEnv } from './contract.js';
 
 export function createRawApiTool({ core, harness = null }) {
   return defineFeishuTool({
     name: 'feishu_api',
-    description: 'L3 飞书 OpenAPI 通用逃生舱：调用全部 21 个已对齐权限域的任意 /open-apis/* 接口（日历、多维表格、表格、任务、审批、邮箱、妙记、会议等），自动注入 bot/user Token、处理 429 退避与分页。',
+    description: '飞书 OpenAPI 通用工具：调用全部 21 域的任意 /open-apis/* 接口（日历、多维表格、表格、任务、审批、邮箱、妙记、会议等），自动注入 bot/user Token、处理 429 退避与分页。只读会话仅允许 GET。',
     timeoutMs: 60_000,
     isConcurrencySafe: (args) => String(args?.method ?? 'GET').toUpperCase() === 'GET',
     errorContext: (args) => ({
@@ -35,7 +36,11 @@ export function createRawApiTool({ core, harness = null }) {
     async execute(args, context) {
       const method = (args.method ?? 'GET').toUpperCase();
       const identity = core.client.resolveIdentity(args.identity);
-      const { signal } = await resolveToolEnv(context, harness);
+      const env = await resolveToolEnv(context, harness);
+
+      if (method !== 'GET') {
+        assertWriteAllowed(env, `feishu_api ${method} ${args.path}`);
+      }
 
       if (method === 'DELETE' && args.confirm !== true) {
         throw new FeishuError({
@@ -56,7 +61,7 @@ export function createRawApiTool({ core, harness = null }) {
           data: args.body,
           identity,
           maxPages,
-          signal,
+          signal: env.signal,
         });
         return renderToolResult({ ok: true, identity, method, path: args.path, ...paged });
       }
@@ -67,7 +72,7 @@ export function createRawApiTool({ core, harness = null }) {
         params: args.params,
         data: args.body,
         identity,
-        signal,
+        signal: env.signal,
       });
       return renderToolResult({ ok: true, identity, method, path: args.path, data: res?.data ?? res });
     },

@@ -8,7 +8,7 @@ DeepSeek Harness（DSH）新一代飞书插件（npm `@czwjss/feishu-im`）。�
    - 接入 DSH 原生 `ctx.skills`，随包提供 4 个精简通用技能（`feishu-shared`, `feishu-im`, `feishu-docs-wiki`, `feishu-openapi-explorer`，`rank=600`），并监听 `~/.dsh/feishu-skills/`（`rank=350`）支持自定义扩展与同名覆盖。
    - 严禁向无关 DSH 会话常驻注入全局 System Prompt。
 2. **Layer 2 · 工具层（`src/tools/`）**
-   - 仅暴露 6 个正交工具：`feishu_im_send`、`feishu_im_read`、`feishu_im_media`、`feishu_doc`、`feishu_drive_wiki`、`feishu_api`（L3 OpenAPI 逃生舱）。
+   - 仅暴露 4 个业务域工具：`feishu_contact`、`feishu_im`、`feishu_docs`、`feishu_api`（全 21 域 OpenAPI 通用入口），并在工具层按当前会话权限（`read-only`）统一拦截写操作。
    - 统一通过 `identity?: 'auto' | 'bot' | 'user'` 切换应用与用户身份，禁止复制 Bot/User 镜像工具。
    - 错误统一结构化分类并按责任人分流（`99991672` 输出 `/page/launcher` 一键深链，`99991679` 引导增量 Device Flow，`429` 读取 `x-ogw-ratelimit-reset`）。
 3. **Layer 3 · 统一内核与对接程序（`src/core/` + `src/connectors/`）**
@@ -19,7 +19,7 @@ DeepSeek Harness（DSH）新一代飞书插件（npm `@czwjss/feishu-im`）。�
 
 ## 禁止回归的 10 项旧版冗余
 
-- 不做群聊旁听内存滚动缓冲（Agent 按需调 `feishu_im_read(history)`）
+- 不做群聊旁听内存滚动缓冲（Agent 按需调 `feishu_im(action="history")`）
 - 不做 5 字段开关 + 8000 字上下文增强配置表单（固定 1 行来源头，规则归 Skills）
 - 不做飞书聊天内 `/menu` 双草稿表单（聊天内仅留极简 `/new`, `/stop`）
 - 不做插件内存 `#batchQueue` 攒批队列（直接透传 DSH 原生 `session.prompt({ mode: 'queue' | 'steer' })`）

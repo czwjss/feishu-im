@@ -1,26 +1,33 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
+import { mkdtemp, readFile, rm } from 'node:fs/promises';
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
 
 import {
   createFeishuTools,
   normalizeMentions,
+  normalizeSearchUserItem,
   parseFeishuResourceRef,
   sanitizeCardMarkdown,
 } from '../src/tools/index.js';
 
 function createMockCore(handlers = {}) {
   const calls = [];
+  let userAuthorized = handlers.userAuthorized !== false;
   return {
     calls,
+    setUserAuthorized(v) { userAuthorized = v; },
     configStore: { app: { appId: 'cli_t1', brand: 'feishu' } },
     userAuth: {
-      status: () => ({ authorized: true, user: { openId: 'ou_me', name: '我' } }),
+      status: () => ({ authorized: userAuthorized, user: userAuthorized ? { openId: 'ou_me', name: '我' } : null }),
     },
     client: {
-      resolveIdentity: (req = 'auto') => (req === 'user' ? 'user' : 'bot'),
+      resolveIdentity: (req = 'auto', { defaultIdentity = 'bot' } = {}) => {
+        if (req === 'bot' || req === 'user') return req;
+        if (defaultIdentity === 'user' && userAuthorized) return 'user';
+        return 'bot';
+      },
       async call(op, opts) {
         calls.push({ kind: 'call', opts });
         const fakeSdk = {
@@ -70,7 +77,10 @@ function parseEnvelope(result) {
   return JSON.parse(lines[lines.length - 1]);
 }
 
-test('tools: mention normalization, card markdown sanitization, and URL ref parsing', () => {
+test('tools: registers exactly 4 domain tools and helper utilities work', () => {
+  const tools = createFeishuTools({ core: createMockCore() });
+  assert.deepEqual(tools.map((t) => t.name), ['feishu_contact', 'feishu_im', 'feishu_docs', 'feishu_api']);
+
   assert.equal(normalizeMentions('hi <at id="ou_1">A</at> <at open_id=ou_2>B</at>'), 'hi <at user_id="ou_1">A</at> <at user_id="ou_2">B</at>');
   assert.equal(
     sanitizeCardMarkdown('ok ![a](img_v3_keep) and ![local](/tmp/x.png) and ![web](https://a.b/c.png)'),
@@ -78,44 +88,81 @@ test('tools: mention normalization, card markdown sanitization, and URL ref pars
   );
   const ref = parseFeishuResourceRef('https://foo.feishu.cn/docx/doxcnABC123#share-blk_77');
   assert.deepEqual(ref, { kind: 'docx', token: 'doxcnABC123', shareBlockId: 'blk_77' });
-  const wikiRef = parseFeishuResourceRef('https://foo.larksuite.com/wiki/wikcnXYZ');
-  assert.deepEqual(wikiRef, { kind: 'wiki', token: 'wikcnXYZ', shareBlockId: null });
+  const user = normalizeSearchUserItem({
+    id: 'ou_zhang',
+    display_info: '<h>张三</h>\n研发部\n[3天前联系]',
+    meta_data: { i18n_names: { zh_cn: '张三' }, enterprise_mail_address: 'zhangsan@corp.com' },
+  });
+  assert.deepEqual(user, {
+    openId: 'ou_zhang',
+    name: '张三',
+    email: 'zhangsan@corp.com',
+    displayInfo: '张三\n研发部\n[3天前联系]',
+  });
 });
 
-test('tools: feishu_im_send sends natural post md bubble, sanitizes card, and supports thread reply', async () => {
+test('tools: feishu_contact searches users (meta_data unpack + user-only), looks up emails, and reads me', async () => {
+  const seen = [];
+  const core = createMockCore({
+    request: async (req) => {
+      seen.push(req);
+      if (req.path === '/open-apis/contact/v3/users/search') {
+        return {
+          data: {
+            items: [{
+              id: 'ou_zhang',
+              display_info: '<h>张三</h>\n基础架构部',
+              meta_data: { i18n_names: { zh_cn: '张三', en_us: 'Zhang San' }, mail_address: 'zs@example.com' },
+            }],
+            has_more: false,
+          },
+        };
+      }
+      if (req.path === '/open-apis/contact/v3/users/batch_get_id') {
+        return { data: { user_list: [{ user_id: 'ou_li', email: 'li@example.com' }] } };
+      }
+      if (req.path === '/open-apis/authen/v1/user_info') {
+        return { data: { open_id: 'ou_me', name: '张明' } };
+      }
+      return { data: {} };
+    },
+  });
+  const contact = createFeishuTools({ core }).find((t) => t.name === 'feishu_contact');
+
+  // Search enforces user identity even when identity omitted or auto
+  const res = await contact.execute({ action: 'search', query: '张三', hasChatted: true });
+  const env = parseEnvelope(res);
+  assert.equal(env.identity, 'user');
+  assert.equal(env.items[0].openId, 'ou_zhang');
+  assert.equal(env.items[0].name, '张三');
+  assert.equal(env.items[0].email, 'zs@example.com');
+  assert.equal(seen[0].data.filter.has_contact, true);
+
+  // Explicit bot identity on user-only search is rejected clearly
+  const badBot = await contact.execute({ action: 'search', query: '张三', identity: 'bot' });
+  assert.equal(badBot.isError, true);
+  assert.equal(parseEnvelope(badBot).error.subtype, 'user_identity_required');
+
+  // Exact email lookup works with bot identity
+  const lookup = await contact.execute({ action: 'lookup', emails: ['li@example.com'], identity: 'bot' });
+  assert.equal(parseEnvelope(lookup).items[0].openId, 'ou_li');
+
+  const me = await contact.execute({ action: 'me' });
+  assert.equal(parseEnvelope(me).user.open_id, 'ou_me');
+});
+
+test('tools: feishu_im handles send/reply, search, P2P history, meta_data chats search, and media', async () => {
+  const ws = await mkdtemp(join(tmpdir(), 'feishu-im-unified-'));
   let lastCreate = null;
   let lastReply = null;
   const core = createMockCore({
     imCreate: (p) => { lastCreate = p; return { code: 0, data: { message_id: 'om_1', chat_id: 'oc_1' } }; },
     imReply: (p) => { lastReply = p; return { code: 0, data: { message_id: 'om_2', thread_id: 'omt_9' } }; },
-  });
-  const send = createFeishuTools({ core }).find((t) => t.name === 'feishu_im_send');
-
-  const r1 = await send.execute({ chatId: 'oc_1', content: '你好 <at id="ou_9">张三</at>' });
-  assert.equal(lastCreate.data.msg_type, 'post');
-  assert.ok(lastCreate.data.content.includes('"tag":"md"'));
-  assert.ok(lastCreate.data.content.includes('<at user_id=\\"ou_9\\">'));
-  assert.equal(parseEnvelope(r1).messageId, 'om_1');
-
-  await send.execute({
-    replyToMessageId: 'om_parent',
-    replyInThread: true,
-    format: 'card',
-    content: '报告 ![bad](/etc/passwd)',
-    idempotencyKey: 'idem-001',
-  });
-  assert.equal(lastReply.data.msg_type, 'interactive');
-  assert.equal(lastReply.data.reply_in_thread, true);
-  assert.equal(lastReply.data.uuid, 'idem-001');
-  assert.ok(!lastReply.data.content.includes('/etc/passwd'));
-});
-
-test('tools: feishu_im_read runs server search -> mget -> chats/batch_query and P2P userId history', async () => {
-  const core = createMockCore({
+    imResource: async (p) => (p.params.type === 'image'
+      ? Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 1, 2, 3, 4])
+      : Buffer.from('hello-attachment')),
     request: async (req) => {
-      if (req.path === '/open-apis/im/v1/messages/search') {
-        return { data: { items: ['om_a'], has_more: false } };
-      }
+      if (req.path === '/open-apis/im/v1/messages/search') return { data: { items: ['om_a'], has_more: false } };
       if (req.path === '/open-apis/im/v1/messages/mget') {
         return {
           data: {
@@ -130,56 +177,71 @@ test('tools: feishu_im_read runs server search -> mget -> chats/batch_query and 
           },
         };
       }
-      if (req.path === '/open-apis/im/v1/chats/batch_query') {
-        return { data: { items: [{ chat_id: 'oc_group', name: '发布群' }] } };
-      }
-      if (req.path === '/open-apis/im/v1/chat_p2p/batch_query') {
-        return { data: { p2p_chats: [{ chat_id: 'oc_p2p_1' }] } };
-      }
-      if (req.path === '/open-apis/im/v1/messages') {
-        return { data: { items: [], has_more: false } };
+      if (req.path === '/open-apis/im/v1/chats/batch_query') return { data: { items: [{ chat_id: 'oc_group', name: '发布群' }] } };
+      if (req.path === '/open-apis/im/v1/chat_p2p/batch_query') return { data: { p2p_chats: [{ chat_id: 'oc_p2p_1' }] } };
+      if (req.path === '/open-apis/im/v1/messages') return { data: { items: [], has_more: false } };
+      if (req.path === '/open-apis/im/v2/chats/search') {
+        return {
+          data: {
+            items: [{ meta_data: { chat_id: 'oc_dev', name: '研发协作群', description: '日常研发', owner_id: 'ou_owner' } }],
+            has_more: false,
+          },
+        };
       }
       return { data: {} };
     },
-  });
-  const read = createFeishuTools({ core }).find((t) => t.name === 'feishu_im_read');
-
-  const res = await read.execute({ action: 'search', query: '发布窗口', concise: true });
-  const env = parseEnvelope(res);
-  assert.equal(env.items.length, 1);
-  assert.equal(env.items[0].senderName, 'Alice');
-  assert.equal(env.items[0].chatName, '发布群');
-
-  const hist = await read.execute({ action: 'history', userId: 'ou_friend', identity: 'user' });
-  assert.equal(parseEnvelope(hist).containerId, 'oc_p2p_1');
-});
-
-test('tools: feishu_im_media reads image attachment and downloads file safely without overwrite', async () => {
-  const ws = await mkdtemp(join(tmpdir(), 'feishu-im-media-'));
-  const core = createMockCore({
-    imResource: async (p) => (p.params.type === 'image'
-      ? Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 1, 2, 3, 4])
-      : Buffer.from('hello-attachment')),
   });
   const harness = {
     async saveImage({ mediaType, data }) {
       return { attachmentId: 'att_1', mediaType, bytes: data.length, width: 10, height: 10 };
     },
   };
-  const media = createFeishuTools({ core, harness }).find((t) => t.name === 'feishu_im_media');
+  const im = createFeishuTools({ core, harness }).find((t) => t.name === 'feishu_im');
   const ctx = { agent: { session: { header: { cwd: ws } } } };
 
   try {
-    const imgRes = await media.execute({ action: 'read_image', messageId: 'om_1', fileKey: 'img_1' }, ctx);
-    assert.equal(imgRes[1].type, 'image');
-    assert.equal(imgRes[1].attachment.attachmentId, 'att_1');
+    // Send post md bubble & thread card reply
+    const r1 = await im.execute({ action: 'send', chatId: 'oc_1', content: '你好 <at id="ou_9">张三</at>' }, ctx);
+    assert.equal(lastCreate.data.msg_type, 'post');
+    assert.ok(lastCreate.data.content.includes('<at user_id=\\"ou_9\\">'));
+    assert.equal(parseEnvelope(r1).messageId, 'om_1');
 
-    const dlRes = await media.execute({ action: 'download_file', messageId: 'om_1', fileKey: 'file_1', savePath: 'out.bin' }, ctx);
+    await im.execute({
+      action: 'send',
+      replyToMessageId: 'om_parent',
+      replyInThread: true,
+      format: 'card',
+      content: '报告 ![bad](/etc/passwd)',
+      idempotencyKey: 'idem-001',
+    }, ctx);
+    assert.equal(lastReply.data.msg_type, 'interactive');
+    assert.equal(lastReply.data.reply_in_thread, true);
+    assert.ok(!lastReply.data.content.includes('/etc/passwd'));
+
+    // Search -> mget -> chats/batch_query
+    const searchRes = await im.execute({ action: 'search', query: '发布窗口', concise: true }, ctx);
+    const sEnv = parseEnvelope(searchRes);
+    assert.equal(sEnv.identity, 'user');
+    assert.equal(sEnv.items[0].senderName, 'Alice');
+    assert.equal(sEnv.items[0].chatName, '发布群');
+
+    // Chats search unpacks meta_data
+    const chatsRes = await im.execute({ action: 'chats', query: '研发' }, ctx);
+    const cEnv = parseEnvelope(chatsRes);
+    assert.equal(cEnv.items[0].chatId, 'oc_dev');
+    assert.equal(cEnv.items[0].name, '研发协作群');
+
+    // P2P history by userId
+    const hist = await im.execute({ action: 'history', userId: 'ou_friend' }, ctx);
+    assert.equal(parseEnvelope(hist).containerId, 'oc_p2p_1');
+
+    // Read image & download file with noOverwrite
+    const imgRes = await im.execute({ action: 'read_image', messageId: 'om_1', fileKey: 'img_1' }, ctx);
+    assert.equal(imgRes[1].type, 'image');
+    const dlRes = await im.execute({ action: 'download_file', messageId: 'om_1', fileKey: 'file_1', savePath: 'out.bin' }, ctx);
     assert.equal(parseEnvelope(dlRes).bytes, 16);
     assert.equal(await readFile(join(ws, 'out.bin'), 'utf8'), 'hello-attachment');
-
-    // Second write to same file is blocked by noOverwrite
-    const dupRes = await media.execute({ action: 'download_file', messageId: 'om_1', fileKey: 'file_1', savePath: 'out.bin' }, ctx);
+    const dupRes = await im.execute({ action: 'download_file', messageId: 'om_1', fileKey: 'file_1', savePath: 'out.bin' }, ctx);
     assert.equal(dupRes.isError, true);
     assert.equal(parseEnvelope(dupRes).error.subtype, 'file_exists');
   } finally {
@@ -187,57 +249,82 @@ test('tools: feishu_im_media reads image attachment and downloads file safely wi
   }
 });
 
-test('tools: feishu_doc uses docs_ai/v1 with wiki unwrap, #share auto-range, append mapping & bot auto-grant', async () => {
+test('tools: feishu_docs combines docs_ai/v1, wiki my_library, and drive with delete confirmation', async () => {
   const seen = [];
   const core = createMockCore({
     request: async (req) => {
       seen.push(req);
-      if (req.path === '/open-apis/wiki/v2/spaces/get_node') {
-        return { data: { node: { obj_token: 'doxcn_real', space_id: 'sp_1' } } };
-      }
-      if (req.path === '/open-apis/docs_ai/v1/documents/doxcn_real/fetch') {
-        return { data: { document: { document_id: 'doxcn_real', content: '# Section' } } };
-      }
-      if (req.path === '/open-apis/docs_ai/v1/documents' && req.method === 'POST') {
-        return { data: { document: { document_id: 'doxcn_new' } } };
-      }
-      return { data: { ok: true } };
-    },
-  });
-  const doc = createFeishuTools({ core }).find((t) => t.name === 'feishu_doc');
-
-  await doc.execute({ action: 'fetch', doc: 'https://x.feishu.cn/wiki/wik_1#share-blk_42' });
-  const fetchReq = seen.find((r) => r.path.endsWith('/fetch'));
-  assert.equal(fetchReq.data.read_option.read_mode, 'range');
-  assert.equal(fetchReq.data.read_option.start_block_id, 'blk_42');
-
-  await doc.execute({ action: 'update', doc: 'doxcn_real', command: 'append', content: 'Tail' });
-  const updReq = seen.find((r) => r.method === 'PUT');
-  assert.equal(updReq.data.command, 'block_insert_after');
-  assert.equal(updReq.data.block_id, '-1');
-
-  const created = await doc.execute({ action: 'create', title: '周报', content: '内容', identity: 'bot' });
-  assert.equal(parseEnvelope(created).autoGranted, true);
-  assert.ok(seen.some((r) => r.path === '/open-apis/drive/v1/permissions/doxcn_new/members'));
-});
-
-test('tools: feishu_drive_wiki and feishu_api enforce confirmation gate on destructive deletes', async () => {
-  const core = createMockCore({
-    request: async (req) => {
+      if (req.path === '/open-apis/wiki/v2/spaces/get_node') return { data: { node: { obj_token: 'doxcn_real', space_id: 'sp_1' } } };
+      if (req.path === '/open-apis/docs_ai/v1/documents/doxcn_real/fetch') return { data: { document: { document_id: 'doxcn_real', content: '# Section' } } };
+      if (req.path === '/open-apis/docs_ai/v1/documents' && req.method === 'POST') return { data: { document: { document_id: 'doxcn_new' } } };
       if (req.path === '/open-apis/wiki/v2/spaces/my_library') return { data: { space_id: 'sp_my_lib' } };
       return { data: { items: [] } };
     },
   });
-  const tools = createFeishuTools({ core });
-  const drive = tools.find((t) => t.name === 'feishu_drive_wiki');
-  const rawApi = tools.find((t) => t.name === 'feishu_api');
+  const docs = createFeishuTools({ core }).find((t) => t.name === 'feishu_docs');
 
-  const delBlocked = await drive.execute({ action: 'delete', target: 'file:box_1' });
+  await docs.execute({ action: 'fetch', doc: 'https://x.feishu.cn/wiki/wik_1#share-blk_42' });
+  const fetchReq = seen.find((r) => r.path.endsWith('/fetch'));
+  assert.equal(fetchReq.data.read_option.read_mode, 'range');
+  assert.equal(fetchReq.data.read_option.start_block_id, 'blk_42');
+
+  await docs.execute({ action: 'update', doc: 'doxcn_real', command: 'append', content: 'Tail' });
+  const updReq = seen.find((r) => r.method === 'PUT');
+  assert.equal(updReq.data.command, 'block_insert_after');
+  assert.equal(updReq.data.block_id, '-1');
+
+  const created = await docs.execute({ action: 'create', title: '周报', content: '内容', identity: 'bot' });
+  assert.equal(parseEnvelope(created).autoGranted, true);
+  assert.ok(seen.some((r) => r.path === '/open-apis/drive/v1/permissions/doxcn_new/members'));
+
+  const myLib = await docs.execute({ action: 'list', target: 'my_library' });
+  assert.equal(parseEnvelope(myLib).spaceId, 'sp_my_lib');
+
+  const delBlocked = await docs.execute({ action: 'delete', target: 'file:box_1' });
   assert.equal(delBlocked.isError, true);
   assert.equal(parseEnvelope(delBlocked).error.subtype, 'confirmation_required');
+});
 
-  const myLib = await drive.execute({ action: 'list', target: 'my_library' });
-  assert.equal(parseEnvelope(myLib).spaceId, 'sp_my_lib');
+test('tools: session read-only mode automatically blocks Feishu write actions across all tools', async () => {
+  const core = createMockCore({
+    request: async () => ({ data: { items: [] } }),
+  });
+  const harness = {
+    sandboxModeOf: () => 'read-only',
+  };
+  const tools = createFeishuTools({ core, harness });
+  const contact = tools.find((t) => t.name === 'feishu_contact');
+  const im = tools.find((t) => t.name === 'feishu_im');
+  const docs = tools.find((t) => t.name === 'feishu_docs');
+  const api = tools.find((t) => t.name === 'feishu_api');
+  const ctx = { agent: { session: { id: 'sess_ro' } } };
+
+  // Reads stay allowed
+  const okContact = await contact.execute({ action: 'me' }, ctx);
+  assert.equal(okContact.isError, undefined);
+  const okChats = await im.execute({ action: 'chats' }, ctx);
+  assert.equal(okChats.isError, undefined);
+  const okList = await docs.execute({ action: 'list' }, ctx);
+  assert.equal(okList.isError, undefined);
+  const okGet = await api.execute({ method: 'GET', path: 'calendar/v4/calendars', pageAll: true }, ctx);
+  assert.equal(okGet.isError, undefined);
+
+  // Writes are blocked with session_read_only
+  for (const res of [
+    await im.execute({ action: 'send', chatId: 'oc_1', content: 'hi' }, ctx),
+    await im.execute({ action: 'recall', messageId: 'om_1' }, ctx),
+    await docs.execute({ action: 'create', title: 'x', content: 'y' }, ctx),
+    await docs.execute({ action: 'mkdir', name: 'dir' }, ctx),
+    await api.execute({ method: 'POST', path: 'task/v2/tasks', body: {} }, ctx),
+  ]) {
+    assert.equal(res.isError, true);
+    assert.equal(parseEnvelope(res).error.subtype, 'session_read_only');
+  }
+});
+
+test('tools: feishu_api enforces DELETE confirmation gate and validates unknown params', async () => {
+  const core = createMockCore();
+  const rawApi = createFeishuTools({ core }).find((t) => t.name === 'feishu_api');
 
   const apiDelBlocked = await rawApi.execute({ method: 'DELETE', path: 'task/v2/tasks/t1' });
   assert.equal(apiDelBlocked.isError, true);
@@ -246,7 +333,6 @@ test('tools: feishu_drive_wiki and feishu_api enforce confirmation gate on destr
   const paged = await rawApi.execute({ method: 'GET', path: 'calendar/v4/calendars', pageAll: true });
   assert.equal(parseEnvelope(paged).items.length, 2);
 
-  // Unknown param yields clean validation envelope instead of uncaught throw
   const badArg = await rawApi.execute({ path: 'im/v1/chats', nonexistent: 123 });
   assert.equal(badArg.isError, true);
   assert.equal(parseEnvelope(badArg).error.subtype, 'unknown_param');

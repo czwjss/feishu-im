@@ -9,8 +9,7 @@ import * as lark from '@larksuiteoapi/node-sdk';
 import { mkdir, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { ACCESS_MODES, BRANDS } from '../core/store.js';
-import { sanitizeCardMarkdown } from '../tools/im-send.js';
-import { sniffImageMediaType } from '../tools/im-media.js';
+import { sanitizeCardMarkdown, sniffImageMediaType } from '../tools/im.js';
 import { withTurnReaction } from './reaction.js';
 
 const MAX_INBOUND_IMAGE_BYTES = 10 * 1024 * 1024;
