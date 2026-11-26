@@ -1,0 +1,184 @@
+/**
+ * Shared DSH tool contract helpers, parameter validation, and URL/token parsing.
+ */
+import { FeishuError, toToolErrorEnvelope } from '../core/errors.js';
+
+export const MAX_SEND_TEXT_LENGTH = 8_000;
+
+export function renderToolResult(value, summary = '') {
+  const parts = [];
+  if (summary) parts.push(summary);
+  parts.push(JSON.stringify(value));
+  return [{ type: 'text', text: parts.join('\n') }];
+}
+
+export async function resolveToolEnv(context, harness = null) {
+  const agent = context?.agent;
+  let cwd = '';
+  if (agent) {
+    if (typeof harness?.workingDirectoryOf === 'function') {
+      const resolved = await harness.workingDirectoryOf(agent, context?.signal);
+      if (typeof resolved === 'string' && resolved.trim()) cwd = resolved.trim();
+    }
+    if (!cwd) {
+      const fromHeader = agent.session?.header?.cwd ?? agent.session?.cwd;
+      if (typeof fromHeader === 'string' && fromHeader.trim()) cwd = fromHeader.trim();
+    }
+  }
+  let sandboxMode = 'workspace-write';
+  try {
+    const mode = harness?.sandboxModeOf?.(agent?.session);
+    if (typeof mode === 'string' && mode) sandboxMode = mode;
+  } catch {}
+  return {
+    cwd,
+    sandboxMode,
+    signal: context?.signal,
+  };
+}
+
+/**
+ * Define a DSH tool with strict parameter validation and automatic FeishuError
+ * envelope formatting so LLM callers always receive structured, actionable errors.
+ */
+export function defineFeishuTool(def) {
+  const { properties = {}, required = [] } = def.parameters ?? {};
+
+  return Object.freeze({
+    ...def,
+    async execute(args = {}, context) {
+      try {
+        if (!args || typeof args !== 'object' || Array.isArray(args)) {
+          throw new FeishuError({
+            type: 'validation',
+            subtype: 'invalid_args',
+            message: `${def.name} 需要传入 JSON 对象参数`,
+          });
+        }
+        for (const key of Object.keys(args)) {
+          if (!Object.hasOwn(properties, key)) {
+            throw new FeishuError({
+              type: 'validation',
+              subtype: 'unknown_param',
+              message: `${def.name} 不支持参数 "${key}"；可用参数: ${Object.keys(properties).join(', ')}`,
+            });
+          }
+          const val = args[key];
+          if (val === undefined) continue;
+          const rule = properties[key];
+          if (rule.type === 'integer' && !Number.isInteger(val)) {
+            throw new FeishuError({ type: 'validation', subtype: 'invalid_type', message: `参数 ${key} 必须为整数` });
+          }
+          if (rule.type === 'number' && (typeof val !== 'number' || !Number.isFinite(val))) {
+            throw new FeishuError({ type: 'validation', subtype: 'invalid_type', message: `参数 ${key} 必须为数字` });
+          }
+          if (rule.type === 'array' && !Array.isArray(val)) {
+            throw new FeishuError({ type: 'validation', subtype: 'invalid_type', message: `参数 ${key} 必须为数组` });
+          }
+          if (rule.type === 'object' && (!val || typeof val !== 'object' || Array.isArray(val))) {
+            throw new FeishuError({ type: 'validation', subtype: 'invalid_type', message: `参数 ${key} 必须为对象` });
+          }
+          if (['string', 'boolean'].includes(rule.type) && typeof val !== rule.type) {
+            throw new FeishuError({ type: 'validation', subtype: 'invalid_type', message: `参数 ${key} 必须为 ${rule.type}` });
+          }
+          if (rule.enum && !rule.enum.includes(val)) {
+            throw new FeishuError({
+              type: 'validation',
+              subtype: 'invalid_enum',
+              message: `参数 ${key} 必须为 ${rule.enum.join(' | ')}`,
+            });
+          }
+        }
+        for (const reqKey of required) {
+          if (!Object.hasOwn(args, reqKey) || args[reqKey] === undefined || args[reqKey] === '') {
+            throw new FeishuError({
+              type: 'validation',
+              subtype: 'missing_param',
+              message: `${def.name} 缺少必填参数 "${reqKey}"`,
+            });
+          }
+        }
+
+        return await def.execute(args, context);
+      } catch (err) {
+        const envelope = toToolErrorEnvelope(err, def.errorContext?.(args) ?? {});
+        return {
+          isError: true,
+          content: [{ type: 'text', text: JSON.stringify(envelope) }],
+        };
+      }
+    },
+  });
+}
+
+/**
+ * Parse a Feishu document / wiki / drive URL or typed token reference.
+ * Supports:
+ * - Full URLs: https://xxx.feishu.cn/docx/<token>#share-<blockId>
+ *              https://xxx.larksuite.com/wiki/<token>
+ *              https://xxx.feishu.cn/drive/folder/<token>
+ *              https://xxx.feishu.cn/file/<token>
+ * - Prefixed tokens: `docx:<token>`, `wiki:<token>`, `folder:<token>`, `file:<token>`, `wiki_space:<id>`
+ * - Raw tokens: `doxcn...` or plain token
+ */
+export function parseFeishuResourceRef(input) {
+  if (typeof input !== 'string' || !input.trim()) {
+    throw new FeishuError({
+      type: 'validation',
+      subtype: 'invalid_ref',
+      message: '请提供有效的飞书链接或资源 token',
+    });
+  }
+  const raw = input.trim();
+
+  // Handle prefixed shorthand: `wiki:xxx`, `docx:xxx`, `folder:xxx`, `file:xxx`, `wiki_space:xxx`
+  const prefixMatch = raw.match(/^(docx|doc|wiki|folder|file|wiki_space|sheet|bitable):([^\s#?]+)(?:#(.+))?$/i);
+  if (prefixMatch) {
+    const shareBlockId = extractShareBlockId(prefixMatch[3]);
+    return { kind: prefixMatch[1].toLowerCase(), token: prefixMatch[2], shareBlockId };
+  }
+
+  // Handle URLs (feishu.cn, larksuite.com, larkoffice.com, doubao.com, custom enterprise domains)
+  if (/^https?:\/\//i.test(raw)) {
+    let url;
+    try {
+      url = new URL(raw);
+    } catch {
+      throw new FeishuError({ type: 'validation', subtype: 'invalid_url', message: `无法解析链接: ${raw}` });
+    }
+    const shareBlockId = extractShareBlockId(url.hash.replace(/^#/, ''));
+    const path = url.pathname;
+    const patterns = [
+      [/\/docx\/([A-Za-z0-9_-]+)/, 'docx'],
+      [/\/docs\/([A-Za-z0-9_-]+)/, 'doc'],
+      [/\/wiki\/space\/([A-Za-z0-9_-]+)/, 'wiki_space'],
+      [/\/wiki\/([A-Za-z0-9_-]+)/, 'wiki'],
+      [/\/drive\/folder\/([A-Za-z0-9_-]+)/, 'folder'],
+      [/\/file\/([A-Za-z0-9_-]+)/, 'file'],
+      [/\/sheets\/([A-Za-z0-9_-]+)/, 'sheet'],
+      [/\/base\/([A-Za-z0-9_-]+)/, 'bitable'],
+    ];
+    for (const [re, kind] of patterns) {
+      const m = path.match(re);
+      if (m) return { kind, token: m[1], shareBlockId };
+    }
+    throw new FeishuError({
+      type: 'validation',
+      subtype: 'unsupported_url',
+      message: `无法从链接识别飞书资源类型: ${raw}`,
+    });
+  }
+
+  if (raw === 'my_library') {
+    return { kind: 'wiki_space', token: 'my_library', shareBlockId: null };
+  }
+
+  return { kind: 'auto', token: raw, shareBlockId: null };
+}
+
+function extractShareBlockId(fragment) {
+  if (!fragment) return null;
+  // Feishu share-selection fragments look like `#share-doxcnXXXX` or `#doxcnXXXX`
+  const m = fragment.match(/(?:^|&)share-([A-Za-z0-9_-]+)/) || fragment.match(/^(dox[A-Za-z0-9_-]+)$/);
+  return m ? m[1] : null;
+}
