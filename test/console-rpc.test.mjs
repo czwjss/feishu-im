@@ -171,7 +171,7 @@ test('console RPC handles snapshot, app.register, app.update, app.health, app.re
     assert.equal(snap.ok, true);
     assert.equal(snap.value.app, null);
     assert.equal(snap.value.presets.items.length, 3);
-    assert.equal(snap.value.skills.bundled.length, 4);
+    assert.equal(snap.value.skills.bundled.length, 5);
     assert.equal(snap.value.catalogs.sessions.length, 1);
     assert.equal(snap.value.catalogs.models[0].provider, 'deepseek');
     assert.equal(snap.value.catalogs.models[0].model, 'deepseek-chat');
