@@ -1,0 +1,188 @@
+/**
+ * Thin DSH Host adapter used by tools and connectors.
+ */
+import { randomUUID } from 'node:crypto';
+
+function wrapGatewayError(err) {
+  const val = err?.failure ?? (err?.isDSHRemoteError === true ? err : undefined);
+  if (val && typeof val === 'object' && typeof val.code === 'string') {
+    return Object.assign(new Error(val.message ?? val.code), {
+      code: val.code,
+      details: val.details ?? {},
+    });
+  }
+  const wrapped = err instanceof Error ? err : new Error(String(err));
+  if (!wrapped.code) wrapped.code = wrapped.name === 'AbortError' ? 'cancelled' : 'gateway/internal';
+  return wrapped;
+}
+
+export class HarnessAdapter {
+  #ctx;
+  #gateway;
+  #peer;
+
+  constructor(ctx) {
+    this.#ctx = ctx;
+    this.#gateway = ctx?.typertGateway;
+    const conn = ctx?.connection;
+    this.#peer = conn && typeof conn.createPeer === 'function'
+      ? conn.createPeer({ principal: { kind: 'owner' }, interactions: 'none' })
+      : undefined;
+  }
+
+  get available() {
+    return Boolean(this.#gateway && typeof this.#gateway.invoke === 'function');
+  }
+
+  async invoke(namespace, method, args, signal) {
+    if (!this.available) throw new Error('DSH typertGateway is unavailable');
+    try {
+      const req = { namespace, method, args };
+      if (this.#peer !== undefined) req.peer = this.#peer;
+      if (signal !== undefined) req.signal = signal;
+      return await this.#gateway.invoke(req);
+    } catch (err) {
+      throw wrapGatewayError(err);
+    }
+  }
+
+  async #firstFrame(namespace, method, args, signal) {
+    if (!this.#gateway?.stream) return null;
+    const req = { namespace, method, args };
+    if (this.#peer !== undefined) req.peer = this.#peer;
+    if (signal !== undefined) req.signal = signal;
+    const stream = await this.#gateway.stream(req);
+    const iter = stream[Symbol.asyncIterator]();
+    try {
+      const first = await iter.next();
+      return first.done ? null : first.value;
+    } finally {
+      await Promise.resolve(iter.return?.()).catch(() => undefined);
+    }
+  }
+
+  async createSession({ cwd, workspaceId, agentPreset } = {}) {
+    const request = {};
+    if (workspaceId) request.workspaceId = workspaceId;
+    if (cwd) request.cwd = cwd;
+    if (agentPreset) request.agentPreset = agentPreset;
+    const res = await this.invoke('session', 'create', { request });
+    if (!res?.sessionId) throw new Error('session.create returned no sessionId');
+    return res.sessionId;
+  }
+
+  async renameSession(sessionId, title) {
+    const clean = typeof title === 'string' ? title.trim() : '';
+    if (!sessionId || !clean) return null;
+    const res = await this.invoke('session', 'rename', { request: { sessionId, title: clean } });
+    return res?.title ?? clean;
+  }
+
+  async prompt(sessionId, content, { mode = 'queue', requestId, signal } = {}) {
+    const parts = typeof content === 'string' ? [{ type: 'text', text: content }] : content;
+    return this.invoke('session', 'prompt', {
+      request: {
+        requestId: requestId ?? `feishu-im-${randomUUID()}`,
+        sessionId,
+        mode: mode === 'steer' ? 'steer' : 'queue',
+        content: parts,
+      },
+    }, signal);
+  }
+
+  async cancel(sessionId) {
+    return this.invoke('session', 'cancel', { request: { sessionId } });
+  }
+
+  async selectModel(sessionId, selection) {
+    if (!selection?.provider && !selection?.model) return null;
+    return this.invoke('session', 'selectModel', {
+      request: {
+        sessionId,
+        ...(selection.provider ? { provider: selection.provider } : {}),
+        ...(selection.model ? { model: selection.model } : {}),
+        ...(selection.reasoningEffort ? { reasoningEffort: selection.reasoningEffort } : {}),
+      },
+    });
+  }
+
+  async setPermission(sessionId, preset) {
+    if (typeof preset !== 'string' || !/^[A-Za-z0-9._-]+$/.test(preset)) return null;
+    return this.invoke('commands', 'execute', {
+      agentId: sessionId,
+      line: `/permission ${preset}`,
+      submittedAttachments: [],
+    });
+  }
+
+  async listSessions() {
+    const res = await this.invoke('session', 'list', { _request: {} });
+    return Array.isArray(res?.items) ? res.items : [];
+  }
+
+  async modelCatalog() {
+    return this.invoke('session', 'modelCatalog', {});
+  }
+
+  async workspaceBaseline() {
+    const frame = await this.#firstFrame('workspace', 'follow', {});
+    return frame?.type === 'baseline' && frame.value ? frame.value : { items: [] };
+  }
+
+  async ensureWorkspace(path) {
+    if (!path) return null;
+    const res = await this.invoke('workspace', 'create', { request: { path } });
+    return res?.workspace?.workspaceId ?? null;
+  }
+
+  isSessionArchived(sessionId) {
+    try {
+      return this.#ctx?.get?.('workspaceRegistry')?.archivedSessionIds?.includes(sessionId) === true;
+    } catch {
+      return false;
+    }
+  }
+
+  sandboxModeOf(session) {
+    try {
+      return this.#ctx?.get?.('sandboxPolicy')?.resolve?.({ ...(session ? { session } : {}) })?.mode ?? null;
+    } catch {
+      return null;
+    }
+  }
+
+  async workingDirectoryOf(agent, signal) {
+    if (!agent) return '';
+    try {
+      const wd = this.#ctx?.get?.('workingDirectory');
+      if (wd && typeof wd.ensure === 'function') {
+        const ensured = await wd.ensure(agent, signal);
+        if (typeof ensured === 'string' && ensured.trim()) return ensured.trim();
+      }
+    } catch {}
+    const fromHeader = agent.session?.header?.cwd ?? agent.session?.cwd;
+    return typeof fromHeader === 'string' && fromHeader.trim() ? fromHeader.trim() : '';
+  }
+
+  get imageLimits() {
+    return this.#ctx?.get?.('attachments')?.imageLimits ?? null;
+  }
+
+  async saveImage(input, { agent, signal } = {}) {
+    signal?.throwIfAborted?.();
+    const attachments = this.#ctx?.get?.('attachments');
+    if (!attachments) throw new Error('DSH 图片附件服务不可用');
+    const route = agent?.session?.requestHeader?.()?.config;
+    const provider = route?.provider ?? agent?.options?.provider;
+    const model = route?.model ?? agent?.options?.model;
+    const llm = this.#ctx?.get?.('llm');
+    if (provider && model && llm) {
+      const info = await llm.resolveModelInfo(provider, model, signal);
+      if (info?.inputModalities && !info.inputModalities.includes('image')) {
+        throw new Error(`当前模型 ${model} 不支持图像输入`);
+      }
+    }
+    signal?.throwIfAborted?.();
+    return attachments.saveImage(input);
+  }
+}

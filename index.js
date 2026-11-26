@@ -1,15 +1,16 @@
 /**
- * @czwjss/feishu-im — DeepSeek Harness Feishu plugin (v2 architecture).
+ * @czwjss/feishu-im — DeepSeek Harness Feishu plugin.
  *
- * Entry point only wires the four layers:
+ * Entry point wires the four layers:
  *   - Layer 1: Skills (ctx.skills bundled + custom directory provider)
  *   - Layer 2: Tools (6 orthogonal tools with unified bot/user identity)
- *   - Layer 3: Core + Bot Connector (SDK LarkChannel, registerApp, Card 2.0 interactions, stateless reactions)
- *   - Layer 4: Management Console RPC (9 grouped endpoints)
+ *   - Layer 3: Unified Core + Bot Connector (LarkChannel, Card 2.0 interactions, stateless reactions)
+ *   - Layer 4: Management Console RPC (Phase 4)
  */
 import { createCoreRuntime } from './src/core/index.js';
 import { FeishuSkillManager } from './src/skills/provider.js';
 import { registerFeishuTools } from './src/tools/index.js';
+import { createBotConnectors } from './src/connectors/index.js';
 
 export const name = 'feishu-im';
 export const inject = ['agents', 'connection', 'credentials', 'typertGateway'];
@@ -26,7 +27,11 @@ export async function apply(ctx, config = {}) {
   core.userAuth.startKeepalive();
   ctx.effect(() => () => core.dispose(), 'feishu-im: core runtime');
 
-  // Layer 1 · Built-in generic skills + extensible custom directory
+  // Layer 3B · Bot channel connector, session router & Card 2.0 interactions
+  const connectors = await createBotConnectors({ ctx, core, logger });
+  ctx.effect(() => () => { void connectors.dispose(); }, 'feishu-im: bot connectors');
+
+  // Layer 1 · Built-in generic skills + custom directory provider
   const skills = new FeishuSkillManager({
     customDir: core.paths.customSkillsDir,
     logger,
@@ -36,11 +41,43 @@ export async function apply(ctx, config = {}) {
     skillCtx.effect(() => dispose, 'feishu-im: skills provider');
   });
 
-  // Layer 2 · 6 orthogonal DSH tools (activated when app is configured)
-  ctx.inject(['tools'], (toolCtx) => {
-    registerFeishuTools(toolCtx.tools, { core });
+  // Minimal per-session source header (only active for Feishu-bound sessions)
+  ctx.inject(['systemPrompt'], (promptCtx) => {
+    promptCtx.systemPrompt.context({
+      name: 'feishu-im:source',
+      order: 120,
+      text: (assembly) => connectors.router.contextForSession(assembly?.agent?.session?.id),
+    });
   });
 
-  logger.info?.('[feishu-im] core, skills and 6 orthogonal tools initialized');
-  return { core, skills };
+  // Layer 2 · 6 orthogonal DSH tools
+  ctx.inject(['tools'], (toolCtx) => {
+    registerFeishuTools(toolCtx.tools, { core, harness: connectors.harness });
+  });
+
+  // Host event bindings for streaming replies & Card 2.0 interactive approvals/questions
+  ctx.effect(() => ctx.on('agent/assistant-stream', ({ agent, frame }) => {
+    connectors.bot.dispatchAssistantStream(agent, frame);
+  }, { global: true }), 'feishu-im: assistant stream');
+
+  ctx.effect(() => ctx.on('session/event', (session, event) => {
+    connectors.bot.dispatchSessionEvent(session, event);
+  }, { global: true }), 'feishu-im: session events');
+
+  ctx.effect(() => ctx.on('approval/request', (request, next) => (
+    connectors.bot.handleApproval(request, next)
+  ), { global: true, prepend: true }), 'feishu-im: approvals');
+
+  ctx.effect(() => ctx.on('user-questions/request', (request, next) => (
+    connectors.bot.handleQuestion(request, next)
+  ), { global: true, prepend: true }), 'feishu-im: questions');
+
+  // Start Bot WebSocket connection if already configured
+  if (core.configStore.app) {
+    await connectors.bot.start().catch((err) => {
+      logger.warn?.('[feishu-im] initial bot connect failed:', err?.message);
+    });
+  }
+
+  return { core, skills, connectors };
 }
