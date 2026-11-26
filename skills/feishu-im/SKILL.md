@@ -1,12 +1,12 @@
 ---
 name: feishu-im
-description: 飞书消息与会话工作流：按需拉取群聊历史替代旁听、选择自然气泡（post md）或卡片 2.0 发消息、跨群服务端搜索消息、查人查群及读取历史图片/文件附件。
+description: 飞书消息与会话工作流：拉取会话历史、跨群服务端搜索消息、选择自然气泡（post md）或卡片 2.0 发消息、查人查群及读取历史图片/文件附件。
 ---
 
 # 飞书 IM 消息工作流
 
-## 1. 按需获取上下文（替代旧版“群聊旁听”）
-- 本插件不再在后台默默缓存群聊旁听记录。当群里有人 `@` 机器人并引用前文讨论时，直接按需调用 `feishu_im_read({ action: "history", chatId, limit: 20 })` 获取最新权威历史（自带发送者姓名）。
+## 1. 获取聊天上下文
+- 当群聊或单聊消息依赖前文讨论时，按需调用 `feishu_im_read({ action: "history", chatId, limit: 20 })` 拉取最新消息记录（自带发送者姓名）。
 - 跨群找历史讨论时，优先调用 `feishu_im_read({ action: "search", query })` 走飞书服务端全文搜索，不要手动翻几十页历史。
 - 需要按用户 `open_id` 查与某人的单聊记录时，直接把 `userId` 传给 `feishu_im_read({ action: "history", identity: "user" })`，工具会自动反查单聊 `chatId`。
 

@@ -1,8 +1,6 @@
 /**
  * Scan-to-register / scan-to-upgrade Feishu app built directly on top of
  * `@larksuiteoapi/node-sdk` native `registerApp()`.
- *
- * Replaces the legacy 522-line hand-rolled RFC 8628 state machine.
  */
 import * as lark from '@larksuiteoapi/node-sdk';
 import QRCode from 'qrcode';

@@ -1,7 +1,7 @@
 /**
  * Layer 2 · `feishu_doc` — Feishu online document tool built on official `docs_ai/v1`.
  *
- * Replaces fragile docx/v1 block-tree stitching & full-text fake pagination:
+ * Capabilities:
  * - `fetch`:  POST /open-apis/docs_ai/v1/documents/:id/fetch (markdown|xml, outline/section/range/keyword, #share-xxx auto range)
  * - `create`: POST /open-apis/docs_ai/v1/documents (+ async task polling + bot auto-grant full_access to current user)
  * - `update`: PUT  /open-apis/docs_ai/v1/documents/:id (8 atomic ops + revision_id optimistic lock)

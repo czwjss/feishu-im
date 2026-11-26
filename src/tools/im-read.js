@@ -6,7 +6,7 @@
  * - Uses `with_sender_name=true` + `card_msg_content_type=raw_card_content` (no contact scope needed for sender names).
  * - Resolves P2P `chatId` automatically when `userId` is passed (`POST /im/v1/chat_p2p/batch_query`).
  * - Batch-fetches reactions via `POST /im/v1/messages/reactions/batch_query` when requested.
- * - Replaces legacy 20-page 6h local people cache with direct API queries.
+ * - Queries chat members and contact search directly via Feishu APIs on demand.
  */
 import { FeishuError } from '../core/errors.js';
 import { defineFeishuTool, renderToolResult, resolveToolEnv } from './contract.js';
