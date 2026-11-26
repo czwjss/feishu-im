@@ -1513,79 +1513,44 @@ renderArchInspector('layer-console');
 // 3. Skills Tabs (4 Built-in + Custom Example)
 const SKILLS = [
   {
-    id: 'feishu-shared', kind: '内置通用', badge: 'b-violet',
-    desc: '飞书生态总控路由：身份选择（bot vs user）、错误责任人分流、高风险写确认。',
-    when: '涉及飞书操作不确定身份、遇到权限报错（99991672/99991679）或执行高风险写操作前。',
-    sample: `---
-name: feishu-shared
-description: Feishu identity routing (bot vs user), permission self-healing (99991672/99991679), and high-risk write confirmation rules.
----
-
-## 身份决策
-- 回复当前机器人所在会话 / 发结构化报告 → identity: "bot"
-- 用户要求“以我本人发消息/查我的私聊/看我的云盘文档” → identity: "user"
-
-## 权限报错分流
-- 99991672 (app_scope_not_applied): 把返回的 consoleUrl 一键深链发给管理员扫码补齐，切勿盲目重试。
-- 99991679 (missing_scope): 引导用户在中控台触发增量 OAuth 补签对应权限。`
+    "id": "feishu-shared",
+    "kind": "内置通用",
+    "badge": "b-violet",
+    "desc": "飞书身份选择（bot/user）、权限报错分流（99991672/99991679）与高风险写确认。",
+    "when": "涉及身份选择、权限报错处理或高风险写操作前。",
+    "sample": "---\nname: feishu-shared\ndescription: 飞书身份选择（bot/user）、权限报错分流（99991672/99991679）与高风险写确认。\n---\n\n## 身份决策\n- 回复机器人会话、发通知报告 → `identity: \"bot\"`\n- 代表用户本人发消息、查私聊/群、操作个人文档或日程 → `identity: \"user\"`\n\n## 权限报错处理\n- `99991672`：直接把 `consoleUrl` 发给管理员扫码补权，不要重试。\n- `99991679`：引导用户在中控台补签 `missingScopes`，不要重试。\n\n## 高风险确认\n- 删除云文件/知识库节点、撤回历史消息或执行 `DELETE` 接口前，先列出目标并征得用户确认。"
   },
   {
-    id: 'feishu-im', kind: '内置通用', badge: 'b-violet',
-    desc: 'IM 收发与检索工作流：自然气泡 vs Card 2.0 选型、按需拉群历史替代旁听、服务端搜索编排。',
-    when: '发送飞书消息/卡片、需要群聊历史背景、跨群搜索、找人或读取历史图片附件时。',
-    sample: `---
-name: feishu-im
-description: Send natural markdown bubbles or Card 2.0 interactive cards, fetch chat history on demand, search messages, and read attachments.
----
-
-## 上下文按需获取（替代旁听）
-- 若群聊 @ 消息依赖前文背景，先调 feishu_im_read(action="history", chatId, limit=20) 获取最新真实历史。
-
-## 发送格式选型
-- 日常回复、本人身份消息 → 默认 format: "markdown" (post md 自然气泡)。
-- 仅在需要交互按钮、多列结构化报告时用 format: "card"，并先读取 references/card-2.0.md。`
+    "id": "feishu-im",
+    "kind": "内置通用",
+    "badge": "b-violet",
+    "desc": "飞书消息收发与检索决策：按需拉取历史上下文、自然气泡与卡片 2.0 选型、服务端搜索优先。",
+    "when": "发送消息/卡片、拉取聊天历史、跨群搜索或找人查群时。",
+    "sample": "---\nname: feishu-im\ndescription: 飞书消息收发与检索决策：按需拉取历史上下文、自然气泡与卡片 2.0 选型、服务端搜索优先。\n---\n\n## 上下文与检索\n- 群聊消息缺少前文时，先调 `feishu_im_read(action=\"history\", chatId, limit=20)` 拉取历史。\n- 跨群找消息优先用 `action=\"search\"` 走服务端全文检索，不要逐页翻历史。\n\n## 发送格式选型\n- 日常回复与本人发消息一律用默认 `format=\"markdown\"`（自然气泡），不要包成交互卡片。\n- 仅在需要结构化排版或交互按钮时用 `format=\"card\"`，写复杂卡片前先读 `references/card-2.0.md`。\n- 除非用户明确要求，不要 `@all`。"
   },
   {
-    id: 'feishu-docs-wiki', kind: '内置通用', badge: 'b-violet',
-    desc: '基于最新 docs_ai/v1 的云文档大纲→局部读→原子编辑、Drive 云盘与 Wiki 知识库指南。',
-    when: '读写编辑飞书文档、整理云盘原生 .md 或文件、操作知识库与导入导出时。',
-    sample: `---
-name: feishu-docs-wiki
-description: Read, create, and atomically edit Feishu docs via docs_ai/v1, manage Drive files & native .md, and navigate Wiki spaces.
----
-
-## 长文档读取策略（省 Token）
-1. 先用 feishu_doc(action="fetch", readMode="outline") 获取大纲。
-2. 再按 section / keyword / range（或直接传带 #share-xxx 的 URL）局部读取。
-3. 精确修改时传 detail="with-ids"，使用 str_replace / block_replace 并携带 revisionId。`
+    "id": "feishu-docs-wiki",
+    "kind": "内置通用",
+    "badge": "b-violet",
+    "desc": "飞书云文档、云盘与知识库操作决策：先大纲后局部读、在线文档与云盘 .md 区分、知识库路由。",
+    "when": "读写云文档、管理云盘文件或浏览知识库时。",
+    "sample": "---\nname: feishu-docs-wiki\ndescription: 飞书云文档、云盘与知识库操作决策：先大纲后局部读、在线文档与云盘 .md 区分、知识库路由。\n---\n\n## 长文档读取（省 Token）\n1. 先用 `feishu_doc(action=\"fetch\", readMode=\"outline\")` 看大纲。\n2. 再按 `section` / `keyword` / `range`（或直接传带 `#share-` 的选区链接）局部读取。\n3. 准备修改前用 `detail=\"with-ids\"` 拿 `blockId` 与 `revisionId`，原子编辑参数见 `references/docs-ai.md`。\n\n## 容易混淆的边界\n- 在线云文档用 `feishu_doc`；云盘原始 `.md` 文件用 `feishu_drive_wiki`（`targetType=\"markdown\"`）。\n- “我的文档库”归属 Wiki（`target=\"my_library\"`），不属于云盘根目录。"
   },
   {
-    id: 'feishu-openapi-explorer', kind: '内置通用', badge: 'b-teal',
-    desc: '21 域 OpenAPI 探索技能：读 open.feishu.cn/llms.txt + 用 feishu_api 零代码调用全飞书能力。',
-    when: '需求涉及日历、多维表格、电子表格、审批、任务、邮箱、妙记、会议、OKR 时。',
-    sample: `---
-name: feishu-openapi-explorer
-description: Discover any Feishu OpenAPI endpoint via open.feishu.cn/llms.txt and execute it with feishu_api across all 21 aligned domains.
----
-
-## 探索与执行步骤
-1. 读取 https://open.feishu.cn/llms.txt 定位目标业务域索引，再读具体接口 .md 文档。
-2. 使用 feishu_api({ method, path, params, body, identity }) 直接执行。
-3. 高频工作流可沉淀为 ~/.dsh/feishu-skills/<name>/SKILL.md 自定义技能。`
+    "id": "feishu-openapi-explorer",
+    "kind": "内置通用",
+    "badge": "b-teal",
+    "desc": "通过 open.feishu.cn/llms.txt 与 feishu_api 调用全 21 域 OpenAPI。",
+    "when": "操作日历、多维表格、电子表格、审批、任务、邮箱、妙记、会议、OKR 时。",
+    "sample": "---\nname: feishu-openapi-explorer\ndescription: 通过 open.feishu.cn/llms.txt 与 feishu_api 调用日历、多维表格、审批、任务、邮箱、妙记、会议等全 21 域 OpenAPI。\n---\n\n## 探索与调用\n1. 读 `https://open.feishu.cn/llms.txt` 定位业务域索引；任意开放平台文档链接末尾加 `.md` 可直接拿 Markdown。\n2. 用 `feishu_api` 传入相对路径直接调用（标准列表接口可开 `pageAll: true`）。\n3. 高频跨领域流程可沉淀为 `~/.dsh/feishu-skills/<技能名>/SKILL.md`。"
   },
   {
-    id: 'custom-example', kind: '可扩展自定义范例', badge: 'b-green',
-    desc: '在中控台或 ~/.dsh/feishu-skills/ 下零代码新建业务技能（也可预留后续被动值守的人设技能）。',
-    when: '例如：SRE 告警群值班分诊、每周汇总多维表格发群周报等团队专属场景。',
-    sample: `---
-name: feishu-oncall-triage
-description: On-call triage workflow bound to the SRE alert group: search recent incidents, inspect logs, and create a Feishu Task.
----
-
-## 值班响应流
-1. 收到告警时，用 feishu_im_read(action="search") 检索近 7 天同类报错。
-2. 结合本地代码仓定位根因，在话题下回复精简结论（replyInThread: true）。
-3. 通过 feishu_api 调用 /open-apis/task/v2/tasks 自动建单并 @对应负责人。`
+    "id": "custom-example",
+    "kind": "可扩展自定义范例",
+    "badge": "b-green",
+    "desc": "在 ~/.dsh/feishu-skills/ 或中控台新建自定义业务技能，零代码扩展工作流。",
+    "when": "例如：告警群值班分诊、周报汇总等团队专属场景。",
+    "sample": "---\nname: feishu-oncall-triage\ndescription: 告警群值班分诊：检索近期同类报错、定位根因并在飞书建任务。\n---\n\n## 值班流程\n1. 用 feishu_im_read(action=\"search\") 检索近 7 天同类报错。\n2. 在话题内回复排障结论（replyInThread: true）。\n3. 用 feishu_api 调 task/v2/tasks 自动建单并 @负责人。"
   }
 ];
 
