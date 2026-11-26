@@ -77,9 +77,50 @@ function parseEnvelope(result) {
   return JSON.parse(lines[lines.length - 1]);
 }
 
-test('tools: registers exactly 4 domain tools and helper utilities work', () => {
+async function assertToolError(promise, expectedSubtype) {
+  await assert.rejects(promise, (err) => {
+    assert.ok(err instanceof Error);
+    assert.equal(err.envelope?.ok, false);
+    assert.equal(err.envelope?.error?.subtype, expectedSubtype);
+    assert.equal(err.code, expectedSubtype);
+    assert.ok(err.message.includes(expectedSubtype));
+    return true;
+  });
+}
+
+test('tools: DSH schema & tool definition contract compliance across all 4 tools', () => {
+  const ALLOWED_TOP_KEYS = new Set([
+    'name', 'description', 'timeoutMs', 'isConcurrencySafe', 'presentCall', 'parameters', 'execute', 'output',
+  ]);
   const tools = createFeishuTools({ core: createMockCore() });
   assert.deepEqual(tools.map((t) => t.name), ['feishu_contact', 'feishu_im', 'feishu_docs', 'feishu_api']);
+
+  for (const tool of tools) {
+    // No leaked private fields such as errorContext
+    for (const key of Object.keys(tool)) {
+      assert.ok(ALLOWED_TOP_KEYS.has(key), `${tool.name} has unexpected top-level key: ${key}`);
+    }
+    assert.equal(typeof tool.presentCall, 'function', `${tool.name} missing presentCall`);
+    const card = tool.presentCall({ action: 'search', path: 'calendar/v4/calendars' });
+    assert.equal(card.card, 'generic');
+    assert.ok(['read', 'search', 'edit', 'other'].includes(card.kind));
+    assert.ok(typeof card.title === 'string' && card.title.length > 0);
+
+    // Top-level JSON Schema strictness
+    assert.equal(tool.parameters.type, 'object');
+    assert.equal(tool.parameters.additionalProperties, false, `${tool.name} missing additionalProperties: false`);
+
+    for (const [propName, schema] of Object.entries(tool.parameters.properties)) {
+      assert.equal(schema.minimum, undefined, `${tool.name}.${propName} uses unsupported minimum`);
+      assert.equal(schema.maximum, undefined, `${tool.name}.${propName} uses unsupported maximum`);
+      if (schema.type === 'array') {
+        assert.ok(schema.items && typeof schema.items.type === 'string', `${tool.name}.${propName} array missing items.type`);
+      }
+      if (schema.type === 'object') {
+        assert.equal(typeof schema.additionalProperties, 'boolean', `${tool.name}.${propName} object missing explicit additionalProperties`);
+      }
+    }
+  }
 
   assert.equal(normalizeMentions('hi <at id="ou_1">A</at> <at open_id=ou_2>B</at>'), 'hi <at user_id="ou_1">A</at> <at user_id="ou_2">B</at>');
   assert.equal(
@@ -101,7 +142,7 @@ test('tools: registers exactly 4 domain tools and helper utilities work', () => 
   });
 });
 
-test('tools: feishu_contact searches users (meta_data unpack + user-only), looks up emails, and reads me', async () => {
+test('tools: feishu_contact searches users (meta_data unpack + user-only), validates array items, looks up emails, and reads me', async () => {
   const seen = [];
   const core = createMockCore({
     request: async (req) => {
@@ -129,7 +170,6 @@ test('tools: feishu_contact searches users (meta_data unpack + user-only), looks
   });
   const contact = createFeishuTools({ core }).find((t) => t.name === 'feishu_contact');
 
-  // Search enforces user identity even when identity omitted or auto
   const res = await contact.execute({ action: 'search', query: '张三', hasChatted: true });
   const env = parseEnvelope(res);
   assert.equal(env.identity, 'user');
@@ -138,12 +178,9 @@ test('tools: feishu_contact searches users (meta_data unpack + user-only), looks
   assert.equal(env.items[0].email, 'zs@example.com');
   assert.equal(seen[0].data.filter.has_contact, true);
 
-  // Explicit bot identity on user-only search is rejected clearly
-  const badBot = await contact.execute({ action: 'search', query: '张三', identity: 'bot' });
-  assert.equal(badBot.isError, true);
-  assert.equal(parseEnvelope(badBot).error.subtype, 'user_identity_required');
+  await assertToolError(contact.execute({ action: 'search', query: '张三', identity: 'bot' }), 'user_identity_required');
+  await assertToolError(contact.execute({ action: 'lookup', emails: [123] }), 'invalid_type');
 
-  // Exact email lookup works with bot identity
   const lookup = await contact.execute({ action: 'lookup', emails: ['li@example.com'], identity: 'bot' });
   assert.equal(parseEnvelope(lookup).items[0].openId, 'ou_li');
 
@@ -200,7 +237,6 @@ test('tools: feishu_im handles send/reply, search, P2P history, meta_data chats 
   const ctx = { agent: { session: { header: { cwd: ws } } } };
 
   try {
-    // Send post md bubble & thread card reply
     const r1 = await im.execute({ action: 'send', chatId: 'oc_1', content: '你好 <at id="ou_9">张三</at>' }, ctx);
     assert.equal(lastCreate.data.msg_type, 'post');
     assert.ok(lastCreate.data.content.includes('<at user_id=\\"ou_9\\">'));
@@ -218,32 +254,29 @@ test('tools: feishu_im handles send/reply, search, P2P history, meta_data chats 
     assert.equal(lastReply.data.reply_in_thread, true);
     assert.ok(!lastReply.data.content.includes('/etc/passwd'));
 
-    // Search -> mget -> chats/batch_query
     const searchRes = await im.execute({ action: 'search', query: '发布窗口', concise: true }, ctx);
     const sEnv = parseEnvelope(searchRes);
     assert.equal(sEnv.identity, 'user');
     assert.equal(sEnv.items[0].senderName, 'Alice');
     assert.equal(sEnv.items[0].chatName, '发布群');
 
-    // Chats search unpacks meta_data
     const chatsRes = await im.execute({ action: 'chats', query: '研发' }, ctx);
     const cEnv = parseEnvelope(chatsRes);
     assert.equal(cEnv.items[0].chatId, 'oc_dev');
     assert.equal(cEnv.items[0].name, '研发协作群');
 
-    // P2P history by userId
     const hist = await im.execute({ action: 'history', userId: 'ou_friend' }, ctx);
     assert.equal(parseEnvelope(hist).containerId, 'oc_p2p_1');
 
-    // Read image & download file with noOverwrite
     const imgRes = await im.execute({ action: 'read_image', messageId: 'om_1', fileKey: 'img_1' }, ctx);
     assert.equal(imgRes[1].type, 'image');
     const dlRes = await im.execute({ action: 'download_file', messageId: 'om_1', fileKey: 'file_1', savePath: 'out.bin' }, ctx);
     assert.equal(parseEnvelope(dlRes).bytes, 16);
     assert.equal(await readFile(join(ws, 'out.bin'), 'utf8'), 'hello-attachment');
-    const dupRes = await im.execute({ action: 'download_file', messageId: 'om_1', fileKey: 'file_1', savePath: 'out.bin' }, ctx);
-    assert.equal(dupRes.isError, true);
-    assert.equal(parseEnvelope(dupRes).error.subtype, 'file_exists');
+    await assertToolError(
+      im.execute({ action: 'download_file', messageId: 'om_1', fileKey: 'file_1', savePath: 'out.bin' }, ctx),
+      'file_exists',
+    );
   } finally {
     await rm(ws, { recursive: true, force: true });
   }
@@ -280,9 +313,7 @@ test('tools: feishu_docs combines docs_ai/v1, wiki my_library, and drive with de
   const myLib = await docs.execute({ action: 'list', target: 'my_library' });
   assert.equal(parseEnvelope(myLib).spaceId, 'sp_my_lib');
 
-  const delBlocked = await docs.execute({ action: 'delete', target: 'file:box_1' });
-  assert.equal(delBlocked.isError, true);
-  assert.equal(parseEnvelope(delBlocked).error.subtype, 'confirmation_required');
+  await assertToolError(docs.execute({ action: 'delete', target: 'file:box_1' }), 'confirmation_required');
 });
 
 test('tools: session read-only mode automatically blocks Feishu write actions across all tools', async () => {
@@ -300,40 +331,27 @@ test('tools: session read-only mode automatically blocks Feishu write actions ac
   const ctx = { agent: { session: { id: 'sess_ro' } } };
 
   // Reads stay allowed
-  const okContact = await contact.execute({ action: 'me' }, ctx);
-  assert.equal(okContact.isError, undefined);
-  const okChats = await im.execute({ action: 'chats' }, ctx);
-  assert.equal(okChats.isError, undefined);
-  const okList = await docs.execute({ action: 'list' }, ctx);
-  assert.equal(okList.isError, undefined);
-  const okGet = await api.execute({ method: 'GET', path: 'calendar/v4/calendars', pageAll: true }, ctx);
-  assert.equal(okGet.isError, undefined);
+  assert.ok(Array.isArray(await contact.execute({ action: 'me' }, ctx)));
+  assert.ok(Array.isArray(await im.execute({ action: 'chats' }, ctx)));
+  assert.ok(Array.isArray(await docs.execute({ action: 'list' }, ctx)));
+  assert.ok(Array.isArray(await api.execute({ method: 'GET', path: 'calendar/v4/calendars', pageAll: true }, ctx)));
 
-  // Writes are blocked with session_read_only
-  for (const res of [
-    await im.execute({ action: 'send', chatId: 'oc_1', content: 'hi' }, ctx),
-    await im.execute({ action: 'recall', messageId: 'om_1' }, ctx),
-    await docs.execute({ action: 'create', title: 'x', content: 'y' }, ctx),
-    await docs.execute({ action: 'mkdir', name: 'dir' }, ctx),
-    await api.execute({ method: 'POST', path: 'task/v2/tasks', body: {} }, ctx),
-  ]) {
-    assert.equal(res.isError, true);
-    assert.equal(parseEnvelope(res).error.subtype, 'session_read_only');
-  }
+  // Writes throw DSH-native Error with session_read_only
+  await assertToolError(im.execute({ action: 'send', chatId: 'oc_1', content: 'hi' }, ctx), 'session_read_only');
+  await assertToolError(im.execute({ action: 'recall', messageId: 'om_1' }, ctx), 'session_read_only');
+  await assertToolError(docs.execute({ action: 'create', title: 'x', content: 'y' }, ctx), 'session_read_only');
+  await assertToolError(docs.execute({ action: 'mkdir', name: 'dir' }, ctx), 'session_read_only');
+  await assertToolError(api.execute({ method: 'POST', path: 'task/v2/tasks', body: {} }, ctx), 'session_read_only');
 });
 
 test('tools: feishu_api enforces DELETE confirmation gate and validates unknown params', async () => {
   const core = createMockCore();
   const rawApi = createFeishuTools({ core }).find((t) => t.name === 'feishu_api');
 
-  const apiDelBlocked = await rawApi.execute({ method: 'DELETE', path: 'task/v2/tasks/t1' });
-  assert.equal(apiDelBlocked.isError, true);
-  assert.equal(parseEnvelope(apiDelBlocked).error.subtype, 'confirmation_required');
+  await assertToolError(rawApi.execute({ method: 'DELETE', path: 'task/v2/tasks/t1' }), 'confirmation_required');
 
   const paged = await rawApi.execute({ method: 'GET', path: 'calendar/v4/calendars', pageAll: true });
   assert.equal(parseEnvelope(paged).items.length, 2);
 
-  const badArg = await rawApi.execute({ path: 'im/v1/chats', nonexistent: 123 });
-  assert.equal(badArg.isError, true);
-  assert.equal(parseEnvelope(badArg).error.subtype, 'unknown_param');
+  await assertToolError(rawApi.execute({ path: 'im/v1/chats', nonexistent: 123 }), 'unknown_param');
 });

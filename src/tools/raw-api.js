@@ -14,6 +14,14 @@ export function createRawApiTool({ core, harness = null }) {
     description: '飞书 OpenAPI 通用工具：调用全部 21 域的任意 /open-apis/* 接口（日历、多维表格、表格、任务、审批、邮箱、妙记、会议等），自动注入 bot/user Token、处理 429 退避与分页。只读会话仅允许 GET。',
     timeoutMs: 60_000,
     isConcurrencySafe: (args) => String(args?.method ?? 'GET').toUpperCase() === 'GET',
+    presentCall: (args) => {
+      const method = String(args?.method ?? 'GET').toUpperCase();
+      return {
+        card: 'generic',
+        kind: method === 'GET' ? 'read' : 'other',
+        title: `调用飞书 API（${method} ${args?.path ?? ''}）`,
+      };
+    },
     errorContext: (args) => ({
       brand: core.configStore.app?.brand,
       appId: core.configStore.app?.appId,
@@ -21,14 +29,15 @@ export function createRawApiTool({ core, harness = null }) {
     }),
     parameters: {
       type: 'object',
+      additionalProperties: false,
       properties: {
-        identity: { type: 'string', enum: ['auto', 'bot', 'user'], description: '调用身份：auto / bot / user。' },
-        method: { type: 'string', enum: ['GET', 'POST', 'PUT', 'PATCH', 'DELETE'], description: 'HTTP 方法，默认 GET。' },
+        identity: { type: 'string', enum: ['auto', 'bot', 'user'], default: 'auto', description: '调用身份：auto / bot / user。' },
+        method: { type: 'string', enum: ['GET', 'POST', 'PUT', 'PATCH', 'DELETE'], default: 'GET', description: 'HTTP 方法，默认 GET。' },
         path: { type: 'string', description: '相对 OpenAPI 路径（自动补 /open-apis/ 前缀，如 calendar/v4/calendars）。' },
-        params: { type: 'object', description: '可选 URL 查询参数对象。' },
-        body: { type: 'object', description: '可选 JSON 请求体对象。' },
+        params: { type: 'object', additionalProperties: true, description: '可选 URL 查询参数对象。' },
+        body: { type: 'object', additionalProperties: true, description: '可选 JSON 请求体对象。' },
         pageAll: { type: 'boolean', description: '是否自动按 page_token 翻页收集所有 items（仅标准列表接口）。' },
-        maxPages: { type: 'integer', description: 'pageAll 最大翻页数，1–20，默认 10。' },
+        maxPages: { type: 'integer', default: 10, description: 'pageAll 最大翻页数，1–20，默认 10。' },
         confirm: { type: 'boolean', description: 'DELETE 请求必须经用户确认后显式传 true。' },
       },
       required: ['path'],

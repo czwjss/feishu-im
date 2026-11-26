@@ -257,6 +257,14 @@ export function createImTool({ core, harness = null }) {
     description: '统一飞书消息与群聊工具：支持发消息/回复/撤回/表情（send/recall/react/unreact）、服务端搜消息（search）、拉群/话题/单聊历史（history）、精查单条（get）、搜群与群成员（chats/members）、看消息原图与下载附件（read_image/download_file）。只读会话自动拦截写操作。',
     timeoutMs: 60_000,
     isConcurrencySafe: (args) => READ_ACTIONS.has(args?.action),
+    presentCall: (args) => {
+      const action = args?.action ?? '';
+      const kind = action === 'search' || action === 'chats'
+        ? 'search'
+        : (READ_ACTIONS.has(action) ? 'read' : (action === 'download_file' ? 'edit' : 'other'));
+      const detail = args?.query || args?.chatId || args?.openId || args?.messageId || args?.replyToMessageId || '';
+      return { card: 'generic', kind, title: `飞书消息（${action}${detail ? `：${detail}` : ''}）` };
+    },
     errorContext: (args) => ({
       brand: core.configStore.app?.brand,
       appId: core.configStore.app?.appId,
@@ -266,8 +274,9 @@ export function createImTool({ core, harness = null }) {
     }),
     parameters: {
       type: 'object',
+      additionalProperties: false,
       properties: {
-        identity: { type: 'string', enum: ['auto', 'bot', 'user'], description: '调用身份：auto / bot / user。' },
+        identity: { type: 'string', enum: ['auto', 'bot', 'user'], default: 'auto', description: '调用身份：auto / bot / user。' },
         action: {
           type: 'string',
           enum: ['send', 'recall', 'react', 'unreact', 'search', 'history', 'get', 'chats', 'members', 'read_image', 'download_file'],
@@ -283,10 +292,10 @@ export function createImTool({ core, harness = null }) {
         replyToMessageId: { type: 'string', description: '回复目标消息 message_id（send 时使用）。' },
         replyInThread: { type: 'boolean', description: 'send 时是否以话题形式回复。' },
         // Send options
-        format: { type: 'string', enum: ['markdown', 'text', 'card', 'image', 'file'], description: 'send 格式，默认 markdown（自然气泡 post md）。' },
+        format: { type: 'string', enum: ['markdown', 'text', 'card', 'image', 'file'], default: 'markdown', description: 'send 格式，默认 markdown（自然气泡 post md）。' },
         content: { type: 'string', description: 'send 消息文本/Markdown 内容。' },
         title: { type: 'string', description: '可选消息标题（markdown/card）。' },
-        card: { type: 'object', description: '可选完整 Card 2.0 JSON 对象（format=card 时优先使用）。' },
+        card: { type: 'object', additionalProperties: true, description: '可选完整 Card 2.0 JSON 对象（format=card 时优先使用）。' },
         cardColor: { type: 'string', description: '快捷卡片头部配色（blue/green/orange/red/grey）。' },
         filePath: { type: 'string', description: '本地图片/文件路径（send 且 format=image/file 时必填）。' },
         fileName: { type: 'string', description: '上传文件展示名称。' },
@@ -297,10 +306,10 @@ export function createImTool({ core, harness = null }) {
         query: { type: 'string', description: '搜索关键词（search/chats/members 时使用）。' },
         startTime: { type: 'string', description: '起始时间（ISO 8601 或秒级时间戳）。' },
         endTime: { type: 'string', description: '结束时间（ISO 8601 或秒级时间戳）。' },
-        order: { type: 'string', enum: ['newest', 'oldest'], description: 'history 排序方向，默认 newest。' },
-        limit: { type: 'integer', description: '每页条数，1–50，默认 20。' },
+        order: { type: 'string', enum: ['newest', 'oldest'], default: 'newest', description: 'history 排序方向，默认 newest。' },
+        limit: { type: 'integer', default: 20, description: '每页条数，1–50，默认 20。' },
         pageToken: { type: 'string', description: '分页游标。' },
-        includeReactions: { type: 'boolean', description: '是否附带表情汇总，默认 false。' },
+        includeReactions: { type: 'boolean', default: false, description: '是否附带表情汇总，默认 false。' },
         onlyThreadRoots: { type: 'boolean', description: 'history 时是否仅返回话题根消息。' },
         concise: { type: 'boolean', description: '返回紧凑文本视图以节省上下文 Token。' },
         // Media download options

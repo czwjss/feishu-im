@@ -49,6 +49,12 @@ export function createContactTool({ core, harness = null }) {
     description: '查询飞书通讯录：按姓名/拼音/邮箱模糊搜人（search，需用户身份）、按邮箱/手机号精确反查 open_id（lookup，机器人与用户均可）、查用户详情（get）、查当前授权用户（me）、搜部门（departments）。',
     timeoutMs: 30_000,
     isConcurrencySafe: () => true,
+    presentCall: (args) => {
+      const action = args?.action ?? '';
+      const detail = args?.query || args?.userId || args?.emails?.[0] || args?.mobiles?.[0] || '';
+      const kind = action === 'search' || action === 'departments' ? 'search' : 'read';
+      return { card: 'generic', kind, title: `查询飞书通讯录（${action}${detail ? `：${detail}` : ''}）` };
+    },
     errorContext: (args) => ({
       brand: core.configStore.app?.brand,
       appId: core.configStore.app?.appId,
@@ -58,8 +64,9 @@ export function createContactTool({ core, harness = null }) {
     }),
     parameters: {
       type: 'object',
+      additionalProperties: false,
       properties: {
-        identity: { type: 'string', enum: ['auto', 'bot', 'user'], description: '调用身份，默认 auto。' },
+        identity: { type: 'string', enum: ['auto', 'bot', 'user'], default: 'auto', description: '调用身份，默认 auto。' },
         action: {
           type: 'string',
           enum: ['search', 'lookup', 'get', 'me', 'departments'],
@@ -67,13 +74,13 @@ export function createContactTool({ core, harness = null }) {
         },
         query: { type: 'string', description: '搜索关键词（姓名、拼音、邮箱或部门名；search/departments 使用）。' },
         userId: { type: 'string', description: '用户 open_id（get 时必填）。' },
-        userIds: { type: 'array', description: 'search 时按 open_id 数组批量过滤/查资料。' },
-        emails: { type: 'array', description: 'lookup 时要反查的邮箱列表。' },
-        mobiles: { type: 'array', description: 'lookup 时要反查的手机号列表。' },
+        userIds: { type: 'array', items: { type: 'string' }, description: 'search 时按 open_id 数组批量过滤/查资料。' },
+        emails: { type: 'array', items: { type: 'string' }, description: 'lookup 时要反查的邮箱列表。' },
+        mobiles: { type: 'array', items: { type: 'string' }, description: 'lookup 时要反查的手机号列表。' },
         hasChatted: { type: 'boolean', description: 'search 时优先筛选最近聊过天的联系人。' },
         excludeExternal: { type: 'boolean', description: 'search 时排除外部联系人。' },
         includeResigned: { type: 'boolean', description: 'search 时筛选已离职员工。' },
-        limit: { type: 'integer', description: '每页条数，1–30，默认 20。' },
+        limit: { type: 'integer', default: 20, description: '每页条数，1–30，默认 20。' },
         pageToken: { type: 'string', description: '分页游标。' },
       },
       required: ['action'],

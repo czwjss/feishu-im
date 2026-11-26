@@ -109,6 +109,14 @@ export function createDocsTool({ core, harness = null }) {
     description: '统一飞书云文档（docs_ai/v1）、知识库（Wiki）与云空间（Drive）工具：读/建/原子改文档与查历史（fetch/create/update/history）、搜索文档与知识库（search）、列目录/空间/节点（list）、查元数据（inspect）、建目录/移动/重命名/删除（mkdir/move/rename/delete）、上传/下载/原地覆盖及导入导出任务。只读会话自动拦截写操作。',
     timeoutMs: 60_000,
     isConcurrencySafe: (args) => READ_ACTIONS.has(args?.action),
+    presentCall: (args) => {
+      const action = args?.action ?? '';
+      const kind = action === 'search' || action === 'list'
+        ? 'search'
+        : (READ_ACTIONS.has(action) ? 'read' : 'edit');
+      const detail = args?.title || args?.query || args?.doc || args?.target || args?.name || '';
+      return { card: 'generic', kind, title: `飞书文档与云盘（${action}${detail ? `：${detail}` : ''}）` };
+    },
     errorContext: (args) => ({
       brand: core.configStore.app?.brand,
       appId: core.configStore.app?.appId,
@@ -118,8 +126,9 @@ export function createDocsTool({ core, harness = null }) {
     }),
     parameters: {
       type: 'object',
+      additionalProperties: false,
       properties: {
-        identity: { type: 'string', enum: ['auto', 'bot', 'user'], description: '调用身份，默认 auto（已授权优先 user）。' },
+        identity: { type: 'string', enum: ['auto', 'bot', 'user'], default: 'auto', description: '调用身份，默认 auto（已授权优先 user）。' },
         action: {
           type: 'string',
           enum: [
@@ -133,14 +142,14 @@ export function createDocsTool({ core, harness = null }) {
         },
         // Online doc (docs_ai/v1) params
         doc: { type: 'string', description: '云文档链接（支持 /docx/、/wiki/ 与 #share-xxx 选区）或 token。' },
-        format: { type: 'string', enum: ['markdown', 'xml'], description: '文档内容格式，默认 markdown。' },
-        readMode: { type: 'string', enum: ['full', 'outline', 'section', 'range', 'keyword'], description: 'fetch 读取模式，默认 full（含 #share-xxx 自动 range）。' },
-        detail: { type: 'string', enum: ['simple', 'with-ids', 'full'], description: 'fetch 细节档位：simple / with-ids / full。' },
+        format: { type: 'string', enum: ['markdown', 'xml'], default: 'markdown', description: '文档内容格式，默认 markdown。' },
+        readMode: { type: 'string', enum: ['full', 'outline', 'section', 'range', 'keyword'], default: 'full', description: 'fetch 读取模式，默认 full（含 #share-xxx 自动 range）。' },
+        detail: { type: 'string', enum: ['simple', 'with-ids', 'full'], default: 'simple', description: 'fetch 细节档位：simple / with-ids / full。' },
         startBlockId: { type: 'string', description: 'section/range/block_replace/block_delete 的起始 block_id。' },
         endBlockId: { type: 'string', description: 'range/block_replace/block_delete 的结束 block_id。' },
         keyword: { type: 'string', description: 'readMode=keyword 时的检索关键词。' },
         maxDepth: { type: 'integer', description: 'readMode=outline 时的最大标题深度。' },
-        includeComments: { type: 'boolean', description: 'fetch 时是否附带评论，默认 true。' },
+        includeComments: { type: 'boolean', default: true, description: 'fetch 时是否附带评论，默认 true。' },
         title: { type: 'string', description: 'create 时的文档标题。' },
         content: { type: 'string', description: 'create 或 update 传入的 Markdown/XML 内容。' },
         parentToken: { type: 'string', description: 'create 时的父文件夹或知识库节点 token。' },
@@ -153,7 +162,7 @@ export function createDocsTool({ core, harness = null }) {
         pattern: { type: 'string', description: 'str_replace 要匹配替换的原文本。' },
         replaceAll: { type: 'boolean', description: 'str_replace 是否替换全部匹配项。' },
         blockId: { type: 'string', description: '目标块 ID（"0" 文档头，"-1" 文档尾）。' },
-        srcBlockIds: { type: 'array', description: 'block_move_after / block_copy_insert_after 的源 block_id 数组。' },
+        srcBlockIds: { type: 'array', items: { type: 'string' }, description: 'block_move_after / block_copy_insert_after 的源 block_id 数组。' },
         revisionId: { type: 'integer', description: '乐观锁版本号（可选）。' },
         // Drive & Wiki params
         target: { type: 'string', description: '资源链接或 token（/wiki/、/drive/folder/、/file/、my_library 或 space_id）。' },
@@ -162,12 +171,12 @@ export function createDocsTool({ core, harness = null }) {
         spaceId: { type: 'string', description: 'Wiki 知识空间 ID（含 my_library）。' },
         name: { type: 'string', description: '名称（mkdir/rename/upload/import 时使用）。' },
         query: { type: 'string', description: 'search 搜索关键词。' },
-        docTypes: { type: 'array', description: 'search 过滤文档类型数组（DOCX/SHEET/BITABLE/FILE/WIKI 等）。' },
+        docTypes: { type: 'array', items: { type: 'string' }, description: 'search 过滤文档类型数组（DOCX/SHEET/BITABLE/FILE/WIKI 等）。' },
         localPath: { type: 'string', description: '本地文件路径（upload/download/replace 时使用，受沙箱校验）。' },
         fileExtension: { type: 'string', description: 'export/import 目标扩展名（docx/pdf/xlsx/markdown/csv）。' },
         taskId: { type: 'string', description: '异步任务 ID（task 时必填）。' },
-        taskKind: { type: 'string', enum: ['drive', 'wiki', 'import', 'export'], description: 'task 类别，默认 drive。' },
-        limit: { type: 'integer', description: '返回条数上限，默认 20。' },
+        taskKind: { type: 'string', enum: ['drive', 'wiki', 'import', 'export'], default: 'drive', description: 'task 类别，默认 drive。' },
+        limit: { type: 'integer', default: 20, description: '返回条数上限，默认 20。' },
         pageToken: { type: 'string', description: '分页游标。' },
         confirm: { type: 'boolean', description: '高风险 delete 操作必须显式传 true。' },
       },

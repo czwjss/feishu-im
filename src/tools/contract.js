@@ -70,22 +70,35 @@ export function resolveActionIdentity(core, requested = 'auto', { defaultIdentit
   return core.client.resolveIdentity(requested, { defaultIdentity });
 }
 
+function checkScalarType(type, val) {
+  if (type === 'integer') return Number.isInteger(val);
+  if (type === 'number') return typeof val === 'number' && Number.isFinite(val);
+  if (type === 'array') return Array.isArray(val);
+  if (type === 'object') return Boolean(val && typeof val === 'object' && !Array.isArray(val));
+  if (type === 'string' || type === 'boolean') return typeof val === type;
+  return true;
+}
+
 /**
- * Define a DSH tool with strict parameter validation and automatic FeishuError
- * envelope formatting so LLM callers always receive structured, actionable errors.
+ * Define a DSH tool with strict parameter validation and DSH-native error throwing.
+ *
+ * - Strips internal helper fields (`errorContext`) before exporting to DSH `ctx.tools.register`.
+ * - On failure, throws an Error containing both a readable summary and the structured
+ *   Feishu error envelope JSON (with `err.code` & `err.envelope` attached) per DSH host contract.
  */
 export function defineFeishuTool(def) {
-  const { properties = {}, required = [] } = def.parameters ?? {};
+  const { errorContext, execute: rawExecute, ...publicDef } = def;
+  const { properties = {}, required = [] } = publicDef.parameters ?? {};
 
   return Object.freeze({
-    ...def,
+    ...publicDef,
     async execute(args = {}, context) {
       try {
         if (!args || typeof args !== 'object' || Array.isArray(args)) {
           throw new FeishuError({
             type: 'validation',
             subtype: 'invalid_args',
-            message: `${def.name} 需要传入 JSON 对象参数`,
+            message: `${publicDef.name} 需要传入 JSON 对象参数`,
           });
         }
         for (const key of Object.keys(args)) {
@@ -93,26 +106,29 @@ export function defineFeishuTool(def) {
             throw new FeishuError({
               type: 'validation',
               subtype: 'unknown_param',
-              message: `${def.name} 不支持参数 "${key}"；可用参数: ${Object.keys(properties).join(', ')}`,
+              message: `${publicDef.name} 不支持参数 "${key}"；可用参数: ${Object.keys(properties).join(', ')}`,
             });
           }
           const val = args[key];
           if (val === undefined) continue;
           const rule = properties[key];
-          if (rule.type === 'integer' && !Number.isInteger(val)) {
-            throw new FeishuError({ type: 'validation', subtype: 'invalid_type', message: `参数 ${key} 必须为整数` });
+          if (!checkScalarType(rule.type, val)) {
+            throw new FeishuError({
+              type: 'validation',
+              subtype: 'invalid_type',
+              message: `参数 ${key} 必须为 ${rule.type}`,
+            });
           }
-          if (rule.type === 'number' && (typeof val !== 'number' || !Number.isFinite(val))) {
-            throw new FeishuError({ type: 'validation', subtype: 'invalid_type', message: `参数 ${key} 必须为数字` });
-          }
-          if (rule.type === 'array' && !Array.isArray(val)) {
-            throw new FeishuError({ type: 'validation', subtype: 'invalid_type', message: `参数 ${key} 必须为数组` });
-          }
-          if (rule.type === 'object' && (!val || typeof val !== 'object' || Array.isArray(val))) {
-            throw new FeishuError({ type: 'validation', subtype: 'invalid_type', message: `参数 ${key} 必须为对象` });
-          }
-          if (['string', 'boolean'].includes(rule.type) && typeof val !== rule.type) {
-            throw new FeishuError({ type: 'validation', subtype: 'invalid_type', message: `参数 ${key} 必须为 ${rule.type}` });
+          if (rule.type === 'array' && rule.items?.type) {
+            for (const elem of val) {
+              if (!checkScalarType(rule.items.type, elem)) {
+                throw new FeishuError({
+                  type: 'validation',
+                  subtype: 'invalid_type',
+                  message: `参数 ${key} 的数组元素必须全部为 ${rule.items.type}`,
+                });
+              }
+            }
           }
           if (rule.enum && !rule.enum.includes(val)) {
             throw new FeishuError({
@@ -127,18 +143,19 @@ export function defineFeishuTool(def) {
             throw new FeishuError({
               type: 'validation',
               subtype: 'missing_param',
-              message: `${def.name} 缺少必填参数 "${reqKey}"`,
+              message: `${publicDef.name} 缺少必填参数 "${reqKey}"`,
             });
           }
         }
 
-        return await def.execute(args, context);
+        return await rawExecute(args, context);
       } catch (err) {
-        const envelope = toToolErrorEnvelope(err, def.errorContext?.(args) ?? {});
-        return {
-          isError: true,
-          content: [{ type: 'text', text: JSON.stringify(envelope) }],
-        };
+        const envelope = toToolErrorEnvelope(err, errorContext?.(args) ?? {});
+        const summary = envelope.error?.message || err?.message || '飞书工具调用失败';
+        const wrapped = new Error(`${summary}\n${JSON.stringify(envelope)}`);
+        wrapped.code = envelope.error?.subtype || envelope.error?.type || 'feishu_error';
+        wrapped.envelope = envelope;
+        throw wrapped;
       }
     },
   });
