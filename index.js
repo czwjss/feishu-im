@@ -1,34 +1,50 @@
 /**
  * @czwjss/feishu-im — DeepSeek Harness Feishu plugin.
  *
- * Entry point wires the four layers:
+ * Entry point wires all four layers:
  *   - Layer 1: Skills (ctx.skills bundled + custom directory provider)
  *   - Layer 2: Tools (6 orthogonal tools with unified bot/user identity)
  *   - Layer 3: Unified Core + Bot Connector (LarkChannel, Card 2.0 interactions, stateless reactions)
- *   - Layer 4: Management Console RPC (Phase 4)
+ *   - Layer 4: Management Console RPC (/api/feishu-im)
  */
+import { readFileSync } from 'node:fs';
 import { createCoreRuntime } from './src/core/index.js';
 import { FeishuSkillManager } from './src/skills/provider.js';
 import { registerFeishuTools } from './src/tools/index.js';
 import { createBotConnectors } from './src/connectors/index.js';
+import { createConsoleRpcHandler, installConsoleRpc } from './src/console/index.js';
+
+const PKG_VERSION = (() => {
+  try {
+    return JSON.parse(readFileSync(new URL('./package.json', import.meta.url), 'utf8')).version ?? '0.1.0';
+  } catch {
+    return '0.1.0';
+  }
+})();
 
 export const name = 'feishu-im';
 export const inject = ['agents', 'connection', 'credentials', 'typertGateway'];
 
 export async function apply(ctx, config = {}) {
   const logger = typeof ctx.logger === 'function' ? ctx.logger('feishu-im') : console;
+  let connectors = null;
 
   // Layer 3A · Unified single-app dual-identity core
   const core = await createCoreRuntime({
     config,
     credentials: ctx.credentials,
     logger,
+    onRegistered: async () => {
+      await connectors?.bot?.start?.().catch((err) => {
+        logger.warn?.('[feishu-im] bot connect after registration failed:', err?.message);
+      });
+    },
   });
   core.userAuth.startKeepalive();
   ctx.effect(() => () => core.dispose(), 'feishu-im: core runtime');
 
   // Layer 3B · Bot channel connector, session router & Card 2.0 interactions
-  const connectors = await createBotConnectors({ ctx, core, logger });
+  connectors = await createBotConnectors({ ctx, core, logger });
   ctx.effect(() => () => { void connectors.dispose(); }, 'feishu-im: bot connectors');
 
   // Layer 1 · Built-in generic skills + custom directory provider
@@ -55,6 +71,16 @@ export async function apply(ctx, config = {}) {
     registerFeishuTools(toolCtx.tools, { core, harness: connectors.harness });
   });
 
+  // Layer 4 · Management Console RPC (/api/feishu-im)
+  const rpcHandler = createConsoleRpcHandler({
+    core,
+    skills,
+    connectors,
+    version: PKG_VERSION,
+    logger,
+  });
+  ctx.effect(() => installConsoleRpc(ctx, rpcHandler), 'feishu-im: console rpc');
+
   // Host event bindings for streaming replies & Card 2.0 interactive approvals/questions
   ctx.effect(() => ctx.on('agent/assistant-stream', ({ agent, frame }) => {
     connectors.bot.dispatchAssistantStream(agent, frame);
@@ -79,5 +105,5 @@ export async function apply(ctx, config = {}) {
     });
   }
 
-  return { core, skills, connectors };
+  return { core, skills, connectors, rpcHandler };
 }

@@ -25,6 +25,7 @@ export async function createCoreRuntime({
   registerAppImpl = undefined,
   qrCodeImpl = undefined,
   sdkFactory = undefined,
+  onRegistered = null,
 } = {}) {
   const paths = resolvePaths(config);
   const configStore = await new AppConfigStore({ path: paths.config, credentials }).load();
@@ -49,8 +50,11 @@ export async function createCoreRuntime({
     ...(registerAppImpl ? { registerAppImpl } : {}),
     ...(qrCodeImpl ? { qrCodeImpl } : {}),
     fetchImpl,
-    onRegistered: async () => {
+    onRegistered: async (saved, result) => {
       client.invalidate();
+      if (typeof onRegistered === 'function') {
+        await onRegistered(saved, result);
+      }
     },
     logger,
   });
