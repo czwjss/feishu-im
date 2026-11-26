@@ -71,11 +71,18 @@ export async function apply(ctx, config = {}) {
     registerFeishuTools(toolCtx.tools, { core, harness: connectors.harness });
   });
 
+  // Optional DSH agentPresets service for console catalog
+  let listAgentPresets = () => [];
+  ctx.inject(['agentPresets'], (presetCtx) => {
+    listAgentPresets = () => presetCtx.agentPresets?.list?.() ?? [];
+  });
+
   // Layer 4 · Management Console RPC (/api/feishu-im)
   const rpcHandler = createConsoleRpcHandler({
     core,
     skills,
     connectors,
+    listAgentPresets: () => listAgentPresets(),
     version: PKG_VERSION,
     logger,
   });

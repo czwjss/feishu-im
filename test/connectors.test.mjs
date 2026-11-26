@@ -248,12 +248,16 @@ test('bot-channel: end-to-end inbound -> CardKit stream -> fallback text -> comm
     assert.equal(bot.getStatus().state, 'connected');
     assert.equal(configStore.app.botOpenId, 'ou_bot');
 
-    // 1. Streaming reply with local image path sanitized + Typing reaction cleaned up
-    promptHandler = async (sessionId) => {
+    // 1. Real DSH streaming frames (`start` + `chunk.text-delta`) + inbound base64 image + Typing cleanup
+    fakeChannel.downloadResource = async () => Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 1, 2, 3, 4]);
+    let lastParts = null;
+    promptHandler = async (sessionId, parts) => {
+      lastParts = parts;
       setTimeout(() => {
-        bot.dispatchAssistantStream({ session: { id: sessionId } }, { delta: '你好，' });
-        bot.dispatchAssistantStream({ session: { id: sessionId } }, { delta: '看图 ![local](/etc/passwd)' });
-        bot.dispatchSessionEvent({ id: sessionId }, { type: 'turn/end' });
+        bot.dispatchAssistantStream({ session: { id: sessionId } }, { type: 'start', attemptId: 'att_1' });
+        bot.dispatchAssistantStream({ session: { id: sessionId } }, { type: 'chunk', attemptId: 'att_1', chunk: { type: 'text-delta', text: '你好，' } });
+        bot.dispatchAssistantStream({ session: { id: sessionId } }, { type: 'chunk', attemptId: 'att_1', chunk: { type: 'text-delta', text: '看图 ![local](/etc/passwd)' } });
+        bot.dispatchSessionEvent({ id: sessionId }, { type: 'turn/end', data: { reason: 'end_turn' } });
       }, 5);
     };
     await handlers.message({
@@ -263,19 +267,41 @@ test('bot-channel: end-to-end inbound -> CardKit stream -> fallback text -> comm
       senderId: 'ou_u1',
       senderName: '张三',
       content: 'hi',
-      resources: [],
+      resources: [{ type: 'image', fileKey: 'img_in_1' }],
     });
     await new Promise((r) => setTimeout(r, 15));
     assert.equal(streamed.length, 1);
     assert.equal(streamed[0].text, '你好，看图 [图片: local]');
+    assert.equal(lastParts.some((p) => p.type === 'image' && p.mediaType === 'image/png' && typeof p.data === 'string'), true);
     assert.deepEqual(reactions, [['add', 'om_in_1', 'Typing'], ['rm', 'om_in_1', 'rid_Typing']]);
 
-    // 2. CardKit failure falls back cleanly to plain text send
+    // 2. Non-streaming reply delivered via DSH `assistant/message` + `turn/end`
+    promptHandler = async (sessionId) => {
+      setTimeout(() => {
+        bot.dispatchSessionEvent({ id: sessionId }, {
+          type: 'assistant/message',
+          data: { message: { content: [{ type: 'text', text: '非流式最终回复' }] } },
+        });
+        bot.dispatchSessionEvent({ id: sessionId }, { type: 'turn/end', data: { reason: 'end_turn' } });
+      }, 5);
+    };
+    await handlers.message({
+      messageId: 'om_in_nonstream',
+      chatId: 'oc_chat_1',
+      chatType: 'p2p',
+      senderId: 'ou_u1',
+      content: 'non-stream',
+      resources: [],
+    });
+    await new Promise((r) => setTimeout(r, 15));
+    assert.equal(streamed.at(-1).text, '非流式最终回复');
+
+    // 3. CardKit failure falls back cleanly to plain text send
     failStreamOnce = true;
     promptHandler = async (sessionId) => {
       setTimeout(() => {
-        bot.dispatchAssistantStream({ session: { id: sessionId } }, { delta: '纯文本兜底内容' });
-        bot.dispatchSessionEvent({ id: sessionId }, { type: 'turn/end' });
+        bot.dispatchAssistantStream({ session: { id: sessionId } }, { type: 'chunk', chunk: { type: 'text-delta', text: '纯文本兜底内容' } });
+        bot.dispatchSessionEvent({ id: sessionId }, { type: 'turn/end', data: { reason: 'end_turn' } });
       }, 5);
     };
     await handlers.message({
@@ -289,7 +315,7 @@ test('bot-channel: end-to-end inbound -> CardKit stream -> fallback text -> comm
     await new Promise((r) => setTimeout(r, 15));
     assert.ok(sent.some((s) => s.input.text === '纯文本兜底内容'));
 
-    // 3. Slash commands /status and /new
+    // 4. Slash commands /status and /new
     await handlers.message({ messageId: 'om_cmd_1', chatId: 'oc_chat_1', chatType: 'p2p', senderId: 'ou_u1', content: '/status', resources: [] });
     assert.ok(sent.at(-1).input.text.includes('sess_bot_1'));
 

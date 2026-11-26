@@ -273,13 +273,10 @@ export class BotConnector {
           const buf = await this.#channel.downloadResource(res.fileKey, 'image');
           if (Buffer.isBuffer(buf) && buf.length <= MAX_INBOUND_IMAGE_BYTES) {
             const mediaType = sniffImageMediaType(buf);
-            if (mediaType && typeof this.#harness.saveImage === 'function') {
-              const attachment = await this.#harness.saveImage({
-                data: buf,
-                mediaType,
-                name: `feishu-in-${msg.messageId}-${res.fileKey}`,
-              });
-              parts.push({ type: 'image', attachment });
+            if (mediaType) {
+              const name = `feishu-in-${msg.messageId}-${res.fileKey}`;
+              await this.#harness.validateImage?.({ data: buf, mediaType, name });
+              parts.push({ type: 'image', mediaType, data: buf.toString('base64'), name });
               continue;
             }
           }
@@ -405,10 +402,22 @@ export class BotConnector {
   dispatchAssistantStream(agent, frame) {
     const sessionId = agent?.session?.id;
     const turn = sessionId ? this.#activeTurns.get(sessionId) : null;
-    if (!turn) return;
-    const delta = typeof frame?.delta === 'string'
-      ? frame.delta
-      : (frame?.type === 'text-delta' && typeof frame?.text === 'string' ? frame.text : '');
+    if (!turn || !frame) return;
+
+    // DSH emits `{ type: 'start', attemptId }` followed by `{ type: 'chunk', attemptId, chunk: { type: 'text-delta', text } }`.
+    if (frame.type === 'start') {
+      turn.attemptId = frame.attemptId ?? null;
+      return;
+    }
+
+    let delta = '';
+    if (frame.type === 'chunk' && frame.chunk?.type === 'text-delta' && typeof frame.chunk.text === 'string') {
+      delta = frame.chunk.text;
+    } else if (typeof frame.delta === 'string') {
+      delta = frame.delta;
+    } else if (frame.type === 'text-delta' && typeof frame.text === 'string') {
+      delta = frame.text;
+    }
     if (!delta) return;
     this.#ensureStreamStarted(turn);
     turn.pump.push(delta);
@@ -417,14 +426,29 @@ export class BotConnector {
   /** Called by plugin entry on DSH `session/event`. */
   dispatchSessionEvent(session, event) {
     const sessionId = session?.id;
-    if (!sessionId || !this.#activeTurns.has(sessionId)) return;
-    const type = event?.type;
+    if (!sessionId || !this.#activeTurns.has(sessionId) || !event) return;
+    const turn = this.#activeTurns.get(sessionId);
+    const type = event.type;
+
+    // Capture authoritative final assistant text when model skips streaming frames.
+    if (type === 'assistant/message') {
+      const content = event.data?.message?.content;
+      if (Array.isArray(content)) {
+        const text = content
+          .map((block) => (block?.type === 'text' && typeof block.text === 'string' ? block.text : ''))
+          .filter(Boolean)
+          .join('')
+          .trim();
+        if (text) turn.lastAssistantText = text;
+      }
+      return;
+    }
+
     if (type === 'turn/end' || type === 'turn/error' || type === 'turn/cancelled') {
-      const turn = this.#activeTurns.get(sessionId);
-      // If final text arrived without streaming frames, push it before closing.
-      if (!turn.started && typeof event?.data?.text === 'string' && event.data.text.trim()) {
+      const finalText = turn.lastAssistantText || (typeof event.data?.text === 'string' ? event.data.text.trim() : '');
+      if (!turn.started && finalText) {
         this.#ensureStreamStarted(turn);
-        turn.pump.push(event.data.text);
+        turn.pump.push(finalText);
       }
       this.#finalizeTurn(sessionId);
     }

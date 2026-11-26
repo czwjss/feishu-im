@@ -13,6 +13,28 @@ import { randomUUID } from 'node:crypto';
 
 const DEFAULT_TIMEOUT_MS = 10 * 60_000;
 
+function resolveApprovalHostKey(request) {
+  const session = request?.agent?.session;
+  const sessionId = session?.id;
+  if (!sessionId) return null;
+  const events = typeof session.snapshotEvents === 'function' ? session.snapshotEvents() : session.events;
+  if (!Array.isArray(events)) return null;
+  const decided = new Set();
+  for (let i = events.length - 1; i >= 0; i -= 1) {
+    const evt = events[i];
+    if (evt?.type === 'approval/decided') decided.add(evt.data?.id);
+    if (
+      evt?.type === 'approval/asked'
+      && evt.data?.id
+      && !decided.has(evt.data.id)
+      && (request.callId ?? null) === (evt.data.callId ?? null)
+    ) {
+      return `${sessionId}:${evt.data.id}`;
+    }
+  }
+  return null;
+}
+
 function toastResp(content, type = 'info', card = null) {
   return {
     toast: { type, content },
@@ -187,7 +209,11 @@ export class InteractionController {
   get pendingCount() { return this.#pending.size; }
 
   approve(request, next, { chatId, chatType }) {
-    return this.#runInteraction({ kind: 'approval', chatId, chatType, request }, next);
+    const hostKey = resolveApprovalHostKey(request);
+    if (hostKey && [...this.#pending.values()].some((e) => e.hostKey === hostKey)) {
+      return next();
+    }
+    return this.#runInteraction({ kind: 'approval', chatId, chatType, hostKey, request }, next);
   }
 
   ask(request, next, { chatId, chatType }) {

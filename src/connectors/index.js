@@ -23,6 +23,7 @@ export async function createBotConnectors({
     path: core.paths.bindings,
     configStore: core.configStore,
     harness,
+    dshHome: core.paths.home,
   }).load();
 
   let bot = null;

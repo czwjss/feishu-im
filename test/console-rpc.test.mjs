@@ -77,14 +77,16 @@ function createFakeHarness() {
       return { items: [{ path: '/tmp/ws-a' }] };
     },
     async modelCatalog() {
-      return { models: [{ provider: 'deepseek', model: 'deepseek-chat', label: 'DeepSeek Chat' }] };
+      return {
+        groups: [
+          { id: 'deepseek', name: 'DeepSeek', models: [{ id: 'deepseek-chat', name: 'DeepSeek Chat', reasoning: null }] },
+        ],
+        default: { provider: 'deepseek', model: 'deepseek-chat' },
+      };
     },
     async invoke(ns, method) {
       if (ns === 'permissionPresets' && method === 'catalog') {
         return { options: [{ value: 'auto', label: '自动' }] };
-      }
-      if (ns === 'agentPresets' && method === 'catalog') {
-        return { options: [{ value: 'coder', label: '研发' }] };
       }
       return null;
     },
@@ -141,6 +143,7 @@ async function setupConsoleEnv() {
     core,
     skills,
     connectors,
+    listAgentPresets: () => [{ id: 'coder', name: '研发' }],
     version: '0.1.0-test',
   });
 
@@ -170,6 +173,9 @@ test('console RPC handles snapshot, app.register, app.update, app.health, app.re
     assert.equal(snap.value.presets.items.length, 3);
     assert.equal(snap.value.skills.bundled.length, 4);
     assert.equal(snap.value.catalogs.sessions.length, 1);
+    assert.equal(snap.value.catalogs.models[0].provider, 'deepseek');
+    assert.equal(snap.value.catalogs.models[0].model, 'deepseek-chat');
+    assert.equal(snap.value.catalogs.agentPresets[0].id, 'coder');
 
     // 2. QR app registration begin -> complete -> poll auto-starts bot
     const regBegin = await env.handler(RPC_METHODS.APP_REGISTER, { action: 'begin', preset: 'core' });

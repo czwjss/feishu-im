@@ -71,26 +71,55 @@ function summarizePresets() {
   };
 }
 
-async function fetchCatalogs(harness) {
+function normalizeModelCatalog(modelCatalog) {
+  if (!modelCatalog || typeof modelCatalog !== 'object') return [];
+  // Official DSH `session.modelCatalog` returns `{ groups: [{ id, name, models: [{ id, name, reasoning }] }], default }`
+  if (Array.isArray(modelCatalog.groups)) {
+    const out = [];
+    for (const group of modelCatalog.groups) {
+      const provider = cleanStr(group?.id);
+      const groupName = cleanStr(group?.name) || provider;
+      for (const m of group?.models ?? []) {
+        const model = cleanStr(m?.id ?? m?.model);
+        if (!provider || !model) continue;
+        const name = cleanStr(m?.name) || model;
+        out.push({
+          provider,
+          model,
+          label: `${groupName} / ${name}`,
+          reasoning: m?.reasoning ?? null,
+        });
+      }
+    }
+    return out;
+  }
+  if (Array.isArray(modelCatalog.models)) return modelCatalog.models;
+  if (Array.isArray(modelCatalog.items)) return modelCatalog.items;
+  return [];
+}
+
+async function fetchCatalogs(harness, listAgentPresets = null) {
   if (!harness?.available) {
     return { sessions: [], workspaces: [], models: [], permissionPresets: [], agentPresets: [] };
   }
-  const [sessions, workspaceBaseline, modelCatalog, permCatalog, agentCatalog] = await Promise.all([
+  const [sessions, workspaceBaseline, modelCatalog, permCatalog] = await Promise.all([
     harness.listSessions().catch(() => []),
     harness.workspaceBaseline().catch(() => ({ items: [] })),
     harness.modelCatalog().catch(() => null),
     harness.invoke('permissionPresets', 'catalog', {}).catch(() => null),
-    harness.invoke('agentPresets', 'catalog', {}).catch(() => null),
   ]);
 
+  let agentPresets = [];
+  if (typeof listAgentPresets === 'function') {
+    try {
+      const raw = await listAgentPresets();
+      agentPresets = Array.isArray(raw) ? raw : [];
+    } catch {}
+  }
+
   const workspaces = Array.isArray(workspaceBaseline?.items) ? workspaceBaseline.items : [];
-  const models = Array.isArray(modelCatalog?.models)
-    ? modelCatalog.models
-    : (Array.isArray(modelCatalog?.items) ? modelCatalog.items : []);
+  const models = normalizeModelCatalog(modelCatalog);
   const permissionPresets = Array.isArray(permCatalog?.options) ? permCatalog.options : [];
-  const agentPresets = Array.isArray(agentCatalog?.options)
-    ? agentCatalog.options
-    : (Array.isArray(agentCatalog?.items) ? agentCatalog.items : []);
 
   return { sessions, workspaces, models, permissionPresets, agentPresets };
 }
@@ -117,7 +146,14 @@ function buildLauncherLinks(app, { includeSendAsUser = true } = {}) {
   };
 }
 
-export function createConsoleRpcHandler({ core, skills, connectors, version = '0.1.0', logger = console }) {
+export function createConsoleRpcHandler({
+  core,
+  skills,
+  connectors,
+  listAgentPresets = null,
+  version = '0.1.0',
+  logger = console,
+}) {
   async function ensureBotStartedIfReady() {
     const botStatus = connectors.bot.getStatus();
     if (core.configStore.app && (botStatus.state === 'stopped' || botStatus.state === 'unconfigured')) {
@@ -135,7 +171,7 @@ export function createConsoleRpcHandler({ core, skills, connectors, version = '0
         const [hasSecret, skillList, catalogs] = await Promise.all([
           core.configStore.resolveSecret().then(Boolean).catch(() => false),
           skills.listAll(),
-          fetchCatalogs(connectors.harness),
+          fetchCatalogs(connectors.harness, listAgentPresets),
         ]);
         const app = core.configStore.app;
         return ok({

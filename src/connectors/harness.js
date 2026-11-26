@@ -168,6 +168,12 @@ export class HarnessAdapter {
     return this.#ctx?.get?.('attachments')?.imageLimits ?? null;
   }
 
+  async validateImage(input, signal) {
+    signal?.throwIfAborted?.();
+    await this.#ctx?.get?.('attachments')?.validateImage?.(input);
+    signal?.throwIfAborted?.();
+  }
+
   async saveImage(input, { agent, signal } = {}) {
     signal?.throwIfAborted?.();
     const attachments = this.#ctx?.get?.('attachments');

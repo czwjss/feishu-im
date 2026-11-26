@@ -1,6 +1,8 @@
 /**
  * Chat <-> DSH Session routing, binding persistence, and minimal per-session source context.
  */
+import { readFile } from 'node:fs/promises';
+import { join } from 'node:path';
 import { JsonStore } from '../core/store.js';
 
 function normalizeBindingsDoc(raw) {
@@ -26,12 +28,25 @@ export class SessionRouter {
   #store;
   #configStore;
   #harness;
+  #dshHome;
   #lastSourceBySession = new Map();
 
-  constructor({ path, configStore, harness }) {
+  constructor({ path, configStore, harness, dshHome = null }) {
     this.#store = new JsonStore(path, normalizeBindingsDoc);
     this.#configStore = configStore;
     this.#harness = harness;
+    this.#dshHome = dshHome;
+  }
+
+  async #readDefaultWorkspaceId() {
+    if (!this.#dshHome) return null;
+    try {
+      const raw = JSON.parse(await readFile(join(this.#dshHome, 'storages', 'workspace.json'), 'utf8'));
+      const id = raw?.global?.defaultWorkspaceId;
+      return typeof id === 'string' && id ? id : null;
+    } catch {
+      return null;
+    }
   }
 
   async load() {
@@ -122,7 +137,7 @@ export class SessionRouter {
     const workspacePath = existing?.nextWorkspace ?? app?.workspace ?? null;
     const workspaceId = workspacePath
       ? await this.#harness.ensureWorkspace(workspacePath).catch(() => null)
-      : null;
+      : await this.#readDefaultWorkspaceId();
 
     const sessionId = await this.#harness.createSession({
       ...(workspaceId ? { workspaceId } : {}),
