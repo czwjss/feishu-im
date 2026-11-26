@@ -1,20 +1,20 @@
 ---
 name: feishu-shared
-description: Feishu identity routing (bot vs user), permission self-healing (99991672 vs 99991679), and high-risk write confirmation rules. Load whenever working across Feishu tools or handling Feishu errors.
+description: 飞书通用规则：决定使用机器人（bot）还是个人（user）身份、按责任人处理权限报错（99991672 与 99991679）、以及高风险写操作的确认门禁。执行任何飞书任务或遇到飞书错误时优先加载。
 ---
 
-# Feishu Shared Rules
+# 飞书通用协作规则
 
-## 1. Identity Selection (`identity: "auto" | "bot" | "user"`)
-- **Use `"bot"`** when replying inside a bot-managed chat, posting notifications/reports as the assistant, or reading chats the bot belongs to.
-- **Use `"user"`** when the user asks to act as themselves ("以我本人发", "查我的私聊/群", "看我自己的云盘/文档/知识库/日程").
-- **`"auto"`** defaults to `"bot"` in regular chats and switches automatically when a tool or context explicitly prefers `"user"`.
+## 1. 身份选择（`identity: "auto" | "bot" | "user"`）
+- **使用 `"bot"`（机器人身份）**：回复机器人所在单聊/群聊、以助手身份发送通知或报告、读取机器人所在群的消息。
+- **使用 `"user"`（个人身份）**：用户明确要求代表本人操作（如“以我本人发消息”“查我的私聊/群”“看我自己的云盘、文档、知识库或日程”）。
+- **`"auto"`**：常规对话默认走 `"bot"`，在仅支持个人身份的接口或用户显式指明时自动切换。
 
-## 2. Permission Self-Healing (Do NOT Blindly Retry)
-Every Feishu tool returns a structured error envelope `{ ok: false, error: { type, subtype, code, retryable, missingScopes, consoleUrl, hint } }`:
-- **`99991672` (`app_scope_not_applied`)**: The Feishu app lacks Open Platform scopes. Share the returned `consoleUrl` directly with the user/admin so they can scan once to grant the exact missing scopes. Never retry in a loop.
-- **`99991679` (`user_scope_missing`)**: The app has the scope, but the user's personal OAuth token has not granted it yet. Ask the user to re-authorize / incrementally grant `missingScopes` in the Feishu Management Console.
-- **`retryable: false`**: Stop retrying immediately and explain the concrete reason and next action to the user.
+## 2. 权限报错自愈（切勿盲目重试）
+所有飞书工具报错都会返回统一结构 `{ ok: false, error: { type, subtype, code, retryable, missingScopes, consoleUrl, hint } }`：
+- **`99991672`（`app_scope_not_applied`，应用未开通权限）**：这是飞书应用后台缺权限。直接把返回的 `consoleUrl` 一键扫码链接发给用户/管理员补齐，不要循环重试。
+- **`99991679`（`user_scope_missing`，用户未授权）**：应用已有该权限，但当前用户的个人 OAuth 凭证尚未勾选。请引导用户到「管理中控台」增量补签 `missingScopes`。
+- **`retryable: false`**：立即停止重试，向用户说清具体原因和下一步操作。
 
-## 3. High-Risk Write Confirmation
-- Before deleting cloud files/Wiki nodes (`confirm: true`), recalling messages you did not just send, or executing destructive `DELETE` calls through `feishu_api`, summarize the exact target and ask the user to confirm first.
+## 3. 高风险写操作确认
+- 删除云盘文件/知识库节点（`confirm: true`）、撤回非刚刚发出的消息、或通过 `feishu_api` 执行 `DELETE` 请求前，必须先列出准确目标并征得用户明确同意。
