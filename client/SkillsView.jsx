@@ -1,54 +1,56 @@
 import React from 'react';
 import { callRpc } from './rpc.js';
+import { Tip } from './ui.jsx';
 
-const NEW_SKILL_TEMPLATE = (name = 'my-feishu-skill') => `---
+const NEW_TEMPLATE = (name = 'feishu-custom-skill') => `---
 name: ${name}
-description: 一句话说明该技能解决什么飞书任务
-when-to-use: 描述何时触发此技能
+description: 一句话说明该技能解决什么任务
 ---
 
-## 流程
-1. 调用对应 feishu_* 工具读取数据。
-2. 整理结果并以简洁格式输出。
+## 规则
+- 在这里编写执行步骤或回复模板。
 `;
 
 export function SkillsView({ connection, snapshot, onRefresh, onNotify }) {
   const skillData = snapshot?.skills ?? { bundled: [], custom: [], customDir: '~/.dsh/feishu-skills' };
   const app = snapshot?.app ?? null;
-  const boundDefault = app?.boundSkills?.default ?? [];
+  const bindings = snapshot?.bindings ?? [];
+  const boundSkills = app?.boundSkills ?? { default: [], chats: {} };
 
-  const [selected, setSelected] = React.useState(null); // { name, source, isNew }
+  const [selected, setSelected] = React.useState(null);
   const [skillName, setSkillName] = React.useState('');
   const [content, setContent] = React.useState('');
   const [loadedSource, setLoadedSource] = React.useState('');
-  const [defaultSkills, setDefaultSkills] = React.useState(boundDefault);
   const [confirmDelete, setConfirmDelete] = React.useState(false);
+
+  // Per-scope priority binding selector: 'default' or a specific chatId
+  const [bindScope, setBindScope] = React.useState('default');
+  const [scopeSkills, setScopeSkills] = React.useState(boundSkills.default ?? []);
+  const [bindDirty, setBindDirty] = React.useState(false);
   const [busy, setBusy] = React.useState('');
 
   React.useEffect(() => {
-    setDefaultSkills(app?.boundSkills?.default ?? []);
-  }, [app?.boundSkills?.default]);
+    const next = bindScope === 'default'
+      ? (boundSkills.default ?? [])
+      : (boundSkills.chats?.[bindScope] ?? []);
+    setScopeSkills(next);
+    setBindDirty(false);
+  }, [bindScope, app?.boundSkills]);
 
   const allSkillNames = React.useMemo(() => {
-    const names = new Set([
+    const set = new Set([
       ...(skillData.bundled ?? []).map((s) => s.name),
       ...(skillData.custom ?? []).map((s) => s.name),
     ]);
-    return [...names].sort();
+    return [...set].sort();
   }, [skillData.bundled, skillData.custom]);
 
-  const runAction = async (key, fn) => {
+  const run = async (key, fn) => {
     setBusy(key);
-    try {
-      await fn();
-    } catch (err) {
-      onNotify('err', err?.message || String(err));
-    } finally {
-      setBusy('');
-    }
+    try { await fn(); } catch (err) { onNotify('err', err?.message || String(err)); } finally { setBusy(''); }
   };
 
-  const openSkill = (name, prefer) => runAction('read', async () => {
+  const openSkill = (name, prefer) => run('read', async () => {
     const res = await callRpc(connection, 'skill.manage', { action: 'read', name, prefer });
     setSelected({ name, source: res.skill.source, isNew: false });
     setSkillName(res.skill.name);
@@ -57,231 +59,222 @@ export function SkillsView({ connection, snapshot, onRefresh, onNotify }) {
     setConfirmDelete(false);
   });
 
-  const startCreate = () => {
+  const startNew = () => {
     setSelected({ name: '', source: 'custom', isNew: true });
     setSkillName('feishu-custom-workflow');
-    setContent(NEW_SKILL_TEMPLATE('feishu-custom-workflow'));
+    setContent(NEW_TEMPLATE('feishu-custom-workflow'));
     setLoadedSource('new');
     setConfirmDelete(false);
   };
 
-  const saveSkill = (e) => {
-    e.preventDefault();
-    const cleanName = skillName.trim();
-    if (!cleanName) return;
-    runAction('save', async () => {
-      await callRpc(connection, 'skill.manage', {
-        action: 'save',
-        name: cleanName,
-        content,
-      });
-      setSelected({ name: cleanName, source: 'custom', isNew: false });
-      setLoadedSource('custom');
-      onNotify('ok', `技能 ${cleanName} 已保存到自定义目录并热重载`);
-      await onRefresh();
-    });
+  const toggleScopeSkill = (name) => {
+    setScopeSkills((prev) => (prev.includes(name) ? prev.filter((x) => x !== name) : [...prev, name]));
+    setBindDirty(true);
   };
 
-  const deleteSkill = () => runAction('delete', async () => {
-    const target = selected?.name;
-    if (!target) return;
-    await callRpc(connection, 'skill.manage', { action: 'delete', name: target });
-    setConfirmDelete(false);
-    setSelected(null);
-    setSkillName('');
-    setContent('');
-    onNotify('ok', `已删除自定义技能 ${target}`);
-    await onRefresh();
-  });
-
-  const toggleDefaultSkill = (name) => {
-    setDefaultSkills((prev) => (
-      prev.includes(name) ? prev.filter((x) => x !== name) : [...prev, name]
-    ));
-  };
-
-  const saveDefaultBindings = () => runAction('bind', async () => {
-    await callRpc(connection, 'skill.manage', {
-      action: 'bind',
-      defaultSkills,
-    });
-    onNotify('ok', '默认绑定技能已保存');
+  const saveScopeBindings = () => run('bind', async () => {
+    const payload = bindScope === 'default'
+      ? { action: 'bind', defaultSkills: scopeSkills }
+      : { action: 'bind', chatId: bindScope, chatSkills: scopeSkills };
+    await callRpc(connection, 'skill.manage', payload);
+    setBindDirty(false);
+    onNotify('ok', '优先技能已更新');
     await onRefresh();
   });
 
   return (
-    <div className="fim-skills-grid">
-      {/* Left column: Skill Lists + Default Bindings */}
-      <div className="fim-stack">
-        <section className="fim-card">
-          <div className="fim-card-head">
-            <div>
-              <h2>内置技能</h2>
-              <div className="fim-muted">插件随附，同名自定义技能可覆盖</div>
-            </div>
+    <div className="fim-workbench">
+      {/* Left Rail: Skill Lists + Scope Priority Binding */}
+      <div className="fim-stack" style={{ gap: 14 }}>
+        <section className="fim-card" style={{ padding: 14, gap: 10 }}>
+          <div className="fim-between">
+            <span className="fim-section-label">
+              内置技能
+              <Tip align="left" text="随插件注册到 ctx.skills；同名自定义技能会自动覆盖内置版本" />
+            </span>
           </div>
-          <div className="fim-stack">
+          <div className="fim-stack" style={{ gap: 3 }}>
             {(skillData.bundled ?? []).map((s) => (
-              <button
-                key={s.name}
-                type="button"
-                className="fim-list-item"
-                aria-current={selected?.name === s.name && loadedSource === 'bundled'}
-                onClick={() => openSkill(s.name, 'bundled')}
-              >
-                <div className="fim-row" style={{ justifyContent: 'space-between' }}>
-                  <strong>{s.name}</strong>
-                  {s.overridden && <span className="fim-badge">已被自定义覆盖</span>}
-                </div>
-                <div className="fim-muted">{s.description}</div>
-              </button>
+              <Tip key={s.name} text={s.description} align="left">
+                <button
+                  type="button"
+                  className="fim-skill-item"
+                  aria-current={selected?.name === s.name && loadedSource === 'bundled'}
+                  onClick={() => openSkill(s.name, 'bundled')}
+                >
+                  <span className="fim-skill-name">{s.name}</span>
+                  {s.overridden && <span className="fim-chip" data-tone="brand" style={{ padding: '1px 6px', fontSize: 10.5 }}>已覆盖</span>}
+                </button>
+              </Tip>
             ))}
           </div>
-        </section>
 
-        <section className="fim-card">
-          <div className="fim-card-head">
-            <div>
-              <h2>自定义技能</h2>
-              <div className="fim-muted"><code>{skillData.customDir}</code></div>
-            </div>
-            <button type="button" className="fim-btn fim-btn-primary fim-btn-sm" onClick={startCreate}>
-              新建技能
-            </button>
+          <div className="fim-divider" />
+
+          <div className="fim-between">
+            <span className="fim-section-label">
+              自定义
+              <Tip align="left" text={`保存目录：${skillData.customDir}，修改后自动热重载`} />
+            </span>
+            <button type="button" className="fim-btn fim-btn-primary fim-btn-sm" onClick={startNew}>+ 新建</button>
           </div>
           {(skillData.custom ?? []).length === 0 ? (
-            <div className="fim-muted">暂无自定义技能。可点击“新建技能”或从内置技能派生覆盖。</div>
+            <div className="fim-muted" style={{ padding: '2px 4px' }}>暂无自定义技能</div>
           ) : (
-            <div className="fim-stack">
+            <div className="fim-stack" style={{ gap: 3 }}>
               {(skillData.custom ?? []).map((s) => (
-                <button
-                  key={s.name}
-                  type="button"
-                  className="fim-list-item"
-                  aria-current={selected?.name === s.name && loadedSource === 'custom'}
-                  onClick={() => openSkill(s.name, 'custom')}
-                >
-                  <strong>{s.name}</strong>
-                  <div className="fim-muted">{s.description}</div>
-                </button>
+                <Tip key={s.name} text={s.description} align="left">
+                  <button
+                    type="button"
+                    className="fim-skill-item"
+                    aria-current={selected?.name === s.name && loadedSource === 'custom'}
+                    onClick={() => openSkill(s.name, 'custom')}
+                  >
+                    <span className="fim-skill-name">{s.name}</span>
+                  </button>
+                </Tip>
               ))}
             </div>
           )}
         </section>
 
-        <section className="fim-card">
-          <div className="fim-card-head">
-            <div>
-              <h2>会话默认优先技能</h2>
-              <div className="fim-muted">飞书会话自动提示优先加载这些技能</div>
-            </div>
+        {/* Priority Skill Binding (Global or Per-Chat) */}
+        <section className="fim-card" style={{ padding: 14, gap: 10 }}>
+          <div className="fim-between">
+            <span className="fim-section-label">
+              优先技能
+              <Tip align="left" text="提示 Agent 在对应飞书会话里优先加载选中的技能；支持全局默认或按单群单独配置" />
+            </span>
           </div>
-          <div className="fim-stack">
-            {allSkillNames.map((name) => (
-              <label key={name} className="fim-check">
-                <input
-                  type="checkbox"
-                  checked={defaultSkills.includes(name)}
-                  disabled={!app}
-                  onChange={() => toggleDefaultSkill(name)}
-                />
-                <span><code>{name}</code></span>
-              </label>
+
+          <select
+            className="fim-select"
+            value={bindScope}
+            onChange={(e) => setBindScope(e.target.value)}
+            disabled={!app}
+            aria-label="绑定范围"
+          >
+            <option value="default">全部飞书会话（全局）</option>
+            {bindings.map((b) => (
+              <option key={b.chatId} value={b.chatId}>
+                {b.title || b.chatId} ({b.chatType})
+              </option>
             ))}
+          </select>
+
+          <div className="fim-row" style={{ gap: 6 }}>
+            {allSkillNames.map((name) => {
+              const active = scopeSkills.includes(name);
+              return (
+                <button
+                  key={name}
+                  type="button"
+                  className="fim-tag"
+                  data-active={active}
+                  disabled={!app}
+                  onClick={() => toggleScopeSkill(name)}
+                >
+                  {active ? '✓ ' : ''}{name}
+                </button>
+              );
+            })}
           </div>
-          <div className="fim-row">
+
+          {bindDirty && (
             <button
               type="button"
-              className="fim-btn fim-btn-sm fim-btn-primary"
+              className="fim-btn fim-btn-primary fim-btn-sm"
               disabled={!app || busy === 'bind'}
-              onClick={saveDefaultBindings}
+              onClick={saveScopeBindings}
             >
-              {busy === 'bind' ? '保存中…' : '保存默认绑定'}
+              {busy === 'bind' ? '保存中…' : '保存绑定'}
             </button>
-          </div>
+          )}
         </section>
       </div>
 
-      {/* Right column: Editor */}
+      {/* Right Pane: Skill Editor */}
       <section className="fim-card">
-        <div className="fim-card-head">
-          <div>
-            <h2>
-              {!selected
-                ? '技能编辑器'
-                : (selected.isNew ? '新建自定义技能' : `${selected.name}（${loadedSource === 'bundled' ? '内置原文' : '自定义版本'}）`)}
-            </h2>
-            <div className="fim-muted">
-              编辑并保存后会写入自定义技能目录，DSH 的 <code>ctx.skills</code> 将立即热重载。
-            </div>
-          </div>
-        </div>
-
         {!selected ? (
-          <div className="fim-muted" style={{ padding: '24px 0' }}>
-            从左侧选择一个内置或自定义技能查看与编辑，或点击“新建技能”。
+          <div className="fim-stack" style={{ alignItems: 'center', justifyContent: 'center', minHeight: 360, gap: 10 }}>
+            <span className="fim-muted">选择左侧技能查看或编辑</span>
+            <button type="button" className="fim-btn fim-btn-primary fim-btn-sm" onClick={startNew}>+ 新建技能</button>
           </div>
         ) : (
-          <form className="fim-stack" onSubmit={saveSkill}>
-            <div className="fim-field">
-              <label>技能标识（kebab-case，如 feishu-weekly-report）</label>
-              <input
-                className="fim-input"
-                value={skillName}
-                readOnly={!selected.isNew}
-                onChange={(e) => setSkillName(e.target.value)}
-                pattern="[a-z0-9]+(-[a-z0-9]+)*"
-                required
-              />
-            </div>
+          <form
+            className="fim-stack"
+            style={{ gap: 12 }}
+            onSubmit={(e) => {
+              e.preventDefault();
+              const clean = skillName.trim();
+              if (!clean) return;
+              run('save', async () => {
+                await callRpc(connection, 'skill.manage', { action: 'save', name: clean, content });
+                setSelected({ name: clean, source: 'custom', isNew: false });
+                setLoadedSource('custom');
+                onNotify('ok', `${clean} 已保存并热重载`);
+                await onRefresh();
+              });
+            }}
+          >
+            <div className="fim-between">
+              <div className="fim-row" style={{ flex: 1, minWidth: 0 }}>
+                <input
+                  className="fim-input"
+                  style={{ maxWidth: 260, fontWeight: 600 }}
+                  value={skillName}
+                  readOnly={!selected.isNew}
+                  onChange={(e) => setSkillName(e.target.value)}
+                  pattern="[a-z0-9]+(-[a-z0-9]+)*"
+                  placeholder="kebab-case-name"
+                  required
+                />
+                <span className="fim-chip" data-tone={loadedSource === 'custom' ? 'brand' : 'idle'}>
+                  {loadedSource === 'new' ? '新建' : (loadedSource === 'bundled' ? '内置原文' : '自定义')}
+                </span>
+              </div>
 
-            <div className="fim-field">
-              <label>SKILL.md 内容</label>
-              <textarea
-                className="fim-editor"
-                value={content}
-                onChange={(e) => setContent(e.target.value)}
-                required
-              />
-            </div>
-
-            <div className="fim-row">
-              <button
-                type="submit"
-                className="fim-btn fim-btn-primary"
-                disabled={busy === 'save'}
-              >
-                {busy === 'save'
-                  ? '保存中…'
-                  : (loadedSource === 'bundled' ? '派生并保存为自定义覆盖' : '保存到自定义目录')}
-              </button>
-
-              {loadedSource === 'custom' && !selected.isNew && (
-                !confirmDelete ? (
-                  <button
-                    type="button"
-                    className="fim-btn fim-btn-danger"
-                    onClick={() => setConfirmDelete(true)}
-                  >
-                    删除自定义版本
-                  </button>
-                ) : (
-                  <>
-                    <button
-                      type="button"
-                      className="fim-btn fim-btn-danger"
-                      disabled={busy === 'delete'}
-                      onClick={deleteSkill}
-                    >
-                      确认删除
+              <div className="fim-row">
+                {loadedSource === 'custom' && !selected.isNew && (
+                  !confirmDelete ? (
+                    <button type="button" className="fim-btn fim-btn-sm fim-btn-danger" onClick={() => setConfirmDelete(true)}>
+                      删除
                     </button>
-                    <button type="button" className="fim-btn" onClick={() => setConfirmDelete(false)}>
-                      取消
-                    </button>
-                  </>
-                )
-              )}
+                  ) : (
+                    <>
+                      <button
+                        type="button"
+                        className="fim-btn fim-btn-sm fim-btn-danger"
+                        disabled={busy === 'delete'}
+                        onClick={() => run('delete', async () => {
+                          await callRpc(connection, 'skill.manage', { action: 'delete', name: selected.name });
+                          setConfirmDelete(false);
+                          setSelected(null);
+                          setSkillName('');
+                          setContent('');
+                          onNotify('ok', `已删除 ${selected.name}`);
+                          await onRefresh();
+                        })}
+                      >
+                        确认删除
+                      </button>
+                      <button type="button" className="fim-btn fim-btn-sm fim-btn-ghost" onClick={() => setConfirmDelete(false)}>取消</button>
+                    </>
+                  )
+                )}
+                <button type="submit" className="fim-btn fim-btn-sm fim-btn-primary" disabled={busy === 'save'}>
+                  {busy === 'save' ? '保存中…' : (loadedSource === 'bundled' ? '派生覆盖' : '保存')}
+                </button>
+              </div>
             </div>
+
+            <textarea
+              className="fim-editor"
+              value={content}
+              onChange={(e) => setContent(e.target.value)}
+              spellCheck={false}
+              required
+            />
           </form>
         )}
       </section>
