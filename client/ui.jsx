@@ -286,6 +286,30 @@ export function Select({
   );
 }
 
+export function buildWorkspaceOptions(workspaces = [], currentValue = '', defaultLabel = '跟随 DSH 默认') {
+  const seen = new Set();
+  const list = [{ value: '', label: defaultLabel }];
+  for (const w of workspaces ?? []) {
+    const path = typeof (w?.path ?? w?.rootPath) === 'string' ? (w.path ?? w.rootPath).trim() : '';
+    if (!path || seen.has(path)) continue;
+    seen.add(path);
+    const title = typeof (w?.title ?? w?.name) === 'string' && (w.title ?? w.name).trim()
+      ? (w.title ?? w.name).trim()
+      : path.split('/').filter(Boolean).pop() || path;
+    const shortPath = path.replace(/^\/Users\/[^/]+/, '~').replace(/^\/home\/[^/]+/, '~');
+    list.push({
+      value: path,
+      label: title,
+      meta: shortPath !== title ? shortPath : undefined,
+    });
+  }
+  const cur = typeof currentValue === 'string' ? currentValue.trim() : '';
+  if (cur && !seen.has(cur)) {
+    list.push({ value: cur, label: cur, meta: '自定义' });
+  }
+  return list;
+}
+
 /**
  * Click-to-copy compact inline button for IDs (e.g. App ID).
  */

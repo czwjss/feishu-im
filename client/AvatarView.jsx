@@ -1,6 +1,6 @@
 import React from 'react';
 import { callRpc } from './rpc.js';
-import { Icon, Select, StatusChip, Switch, Tip } from './ui.jsx';
+import { Icon, Select, StatusChip, Switch, Tip, buildWorkspaceOptions } from './ui.jsx';
 
 function shortClock(ms) {
   if (!ms) return '—';
@@ -85,6 +85,11 @@ export function AvatarView({ connection, snapshot, openSession, onRefresh, onNot
       label: p.label || p.value,
     })),
   ], [catalogs.permissionPresets]);
+
+  const workspaceOptions = React.useMemo(
+    () => buildWorkspaceOptions(catalogs.workspaces, form.workspace, '跟随默认工作区'),
+    [catalogs.workspaces, form.workspace],
+  );
 
   const saveAdvanced = (e) => {
     e.preventDefault();
@@ -246,13 +251,13 @@ export function AvatarView({ connection, snapshot, openSession, onRefresh, onNot
               </div>
               <div className="fim-field">
                 <span className="fim-label">Worker 工作目录</span>
-                <input className="fim-input" list="fim-avatar-ws" placeholder="跟随默认工作区" value={form.workspace} onChange={(e) => set('workspace', e.target.value)} />
-                <datalist id="fim-avatar-ws">
-                  {(catalogs.workspaces ?? []).map((w) => {
-                    const p = w?.path ?? w?.rootPath ?? '';
-                    return p ? <option key={p} value={p} /> : null;
-                  })}
-                </datalist>
+                <Select
+                  value={form.workspace}
+                  options={workspaceOptions}
+                  onChange={(val) => set('workspace', val)}
+                  searchable
+                  ariaLabel="Worker 工作目录"
+                />
               </div>
               <div className="fim-field">
                 <span className="fim-label">Worker 模型</span>

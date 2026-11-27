@@ -1,6 +1,6 @@
 import React from 'react';
 import { callRpc } from './rpc.js';
-import { Icon, Segmented, Select, StatusChip, Switch, Tip, botStateLabel } from './ui.jsx';
+import { Icon, Segmented, Select, StatusChip, Switch, Tip, botStateLabel, buildWorkspaceOptions } from './ui.jsx';
 
 function toFormState(app) {
   return {
@@ -56,7 +56,6 @@ export function BotView({ connection, snapshot, openSession, onRefresh, onNotify
   const [newChatId, setNewChatId] = React.useState('');
   const [newSessionId, setNewSessionId] = React.useState('');
   const [newChatType, setNewChatType] = React.useState('group');
-  const [wsDrafts, setWsDrafts] = React.useState({});
   const [busy, setBusy] = React.useState('');
 
   React.useEffect(() => {
@@ -120,6 +119,11 @@ export function BotView({ connection, snapshot, openSession, onRefresh, onNotify
       .filter(Boolean);
     return [{ value: '', label: '默认 Agent' }, ...list];
   }, [catalogs.agentPresets]);
+
+  const workspaceOptions = React.useMemo(
+    () => buildWorkspaceOptions(catalogs.workspaces, form.workspace, '跟随 DSH 默认'),
+    [catalogs.workspaces, form.workspace],
+  );
 
   const savePolicy = (e) => {
     e.preventDefault();
@@ -264,13 +268,12 @@ export function BotView({ connection, snapshot, openSession, onRefresh, onNotify
           <div className="fim-stack" style={{ gap: 8 }}>
             {bindings.map((b) => {
               const sess = b.sessionId ? sessionMap.get(b.sessionId) : null;
-              const wsVal = wsDrafts[b.chatId] ?? b.nextWorkspace ?? '';
-              const wsChanged = wsVal !== (b.nextWorkspace ?? '');
               const rowSessionOptions = [
                 { value: '', label: '未绑定（自动新建）' },
                 ...(b.sessionId && !sess ? [{ value: b.sessionId, label: b.sessionId }] : []),
                 ...sessionBaseOptions,
               ];
+              const rowWsOptions = buildWorkspaceOptions(catalogs.workspaces, b.nextWorkspace ?? '', '/new 跟随默认目录');
               return (
                 <div key={b.chatId} className="fim-binding-row">
                   <div style={{ minWidth: 0 }}>
@@ -298,31 +301,22 @@ export function BotView({ connection, snapshot, openSession, onRefresh, onNotify
                     })}
                   />
 
-                  <div className="fim-row" style={{ gap: 5, flexWrap: 'nowrap' }}>
-                    <input
-                      className="fim-input fim-input-sm"
-                      placeholder="/new 工作目录"
-                      value={wsVal}
-                      onChange={(e) => setWsDrafts((p) => ({ ...p, [b.chatId]: e.target.value }))}
-                    />
-                    {wsChanged && (
-                      <button
-                        type="button"
-                        className="fim-btn fim-btn-primary fim-btn-sm"
-                        onClick={() => run(`ws:${b.chatId}`, async () => {
-                          await callRpc(connection, 'binding.set', {
-                            action: 'workspace',
-                            chatId: b.chatId,
-                            workspace: wsVal.trim() || null,
-                          });
-                          onNotify('ok', '目录已更新');
-                          await onRefresh();
-                        })}
-                      >
-                        存
-                      </button>
-                    )}
-                  </div>
+                  <Select
+                    size="sm"
+                    value={b.nextWorkspace ?? ''}
+                    options={rowWsOptions}
+                    searchable
+                    ariaLabel="/new 工作目录"
+                    onChange={(val) => run(`ws:${b.chatId}`, async () => {
+                      await callRpc(connection, 'binding.set', {
+                        action: 'workspace',
+                        chatId: b.chatId,
+                        workspace: val || null,
+                      });
+                      onNotify('ok', '目录已更新');
+                      await onRefresh();
+                    })}
+                  />
 
                   <div className="fim-row" style={{ justifyContent: 'flex-end' }}>
                     {b.sessionId && typeof openSession === 'function' && (
@@ -366,13 +360,14 @@ export function BotView({ connection, snapshot, openSession, onRefresh, onNotify
           <div className="fim-grid-2">
             <div className="fim-field">
               <span className="fim-label">默认工作目录 <Tip text="飞书新建会话时使用的目录，留空跟随 DSH 默认工作区" /></span>
-              <input className="fim-input" list="fim-ws-list" placeholder="跟随 DSH 默认" value={form.workspace} onChange={(e) => set('workspace', e.target.value)} disabled={!app} />
-              <datalist id="fim-ws-list">
-                {(catalogs.workspaces ?? []).map((w) => {
-                  const p = w?.path ?? w?.rootPath ?? '';
-                  return p ? <option key={p} value={p} /> : null;
-                })}
-              </datalist>
+              <Select
+                value={form.workspace}
+                options={workspaceOptions}
+                onChange={(val) => set('workspace', val)}
+                disabled={!app}
+                searchable
+                ariaLabel="默认工作目录"
+              />
             </div>
 
             <div className="fim-field">

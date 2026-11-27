@@ -1177,6 +1177,27 @@ function Select({
     );
   }))));
 }
+function buildWorkspaceOptions(workspaces = [], currentValue = "", defaultLabel = "\u8DDF\u968F DSH \u9ED8\u8BA4") {
+  const seen = /* @__PURE__ */ new Set();
+  const list = [{ value: "", label: defaultLabel }];
+  for (const w of workspaces ?? []) {
+    const path = typeof (w?.path ?? w?.rootPath) === "string" ? (w.path ?? w.rootPath).trim() : "";
+    if (!path || seen.has(path)) continue;
+    seen.add(path);
+    const title = typeof (w?.title ?? w?.name) === "string" && (w.title ?? w.name).trim() ? (w.title ?? w.name).trim() : path.split("/").filter(Boolean).pop() || path;
+    const shortPath = path.replace(/^\/Users\/[^/]+/, "~").replace(/^\/home\/[^/]+/, "~");
+    list.push({
+      value: path,
+      label: title,
+      meta: shortPath !== title ? shortPath : void 0
+    });
+  }
+  const cur = typeof currentValue === "string" ? currentValue.trim() : "";
+  if (cur && !seen.has(cur)) {
+    list.push({ value: cur, label: cur, meta: "\u81EA\u5B9A\u4E49" });
+  }
+  return list;
+}
 function CopyButton({ text, title = "\u590D\u5236" }) {
   const [copied, setCopied] = import_react.default.useState(false);
   return /* @__PURE__ */ import_react.default.createElement(
@@ -1589,7 +1610,6 @@ function BotView({ connection, snapshot, openSession, onRefresh, onNotify }) {
   const [newChatId, setNewChatId] = import_react3.default.useState("");
   const [newSessionId, setNewSessionId] = import_react3.default.useState("");
   const [newChatType, setNewChatType] = import_react3.default.useState("group");
-  const [wsDrafts, setWsDrafts] = import_react3.default.useState({});
   const [busy, setBusy] = import_react3.default.useState("");
   import_react3.default.useEffect(() => {
     if (!dirty) setForm(toFormState(app));
@@ -1643,6 +1663,10 @@ function BotView({ connection, snapshot, openSession, onRefresh, onNotify }) {
     }).filter(Boolean);
     return [{ value: "", label: "\u9ED8\u8BA4 Agent" }, ...list];
   }, [catalogs.agentPresets]);
+  const workspaceOptions = import_react3.default.useMemo(
+    () => buildWorkspaceOptions(catalogs.workspaces, form.workspace, "\u8DDF\u968F DSH \u9ED8\u8BA4"),
+    [catalogs.workspaces, form.workspace]
+  );
   const savePolicy = (e) => {
     e.preventDefault();
     if (!app) return;
@@ -1759,13 +1783,12 @@ function BotView({ connection, snapshot, openSession, onRefresh, onNotify }) {
     ), /* @__PURE__ */ import_react3.default.createElement("button", { type: "submit", className: "fim-btn fim-btn-primary", disabled: !newChatId.trim() || !newSessionId.trim() }, /* @__PURE__ */ import_react3.default.createElement(Icon, { name: "check", size: 13.5 }), /* @__PURE__ */ import_react3.default.createElement("span", null, "\u7ED1\u5B9A")))
   ), bindings.length === 0 ? /* @__PURE__ */ import_react3.default.createElement("div", { className: "fim-empty" }, /* @__PURE__ */ import_react3.default.createElement("span", { className: "fim-empty-icon" }, /* @__PURE__ */ import_react3.default.createElement(Icon, { name: "chat", size: 16 })), /* @__PURE__ */ import_react3.default.createElement("span", null, "\u6682\u65E0\u98DE\u4E66\u4F1A\u8BDD\u8DEF\u7531\uFF0C\u5728\u98DE\u4E66\u79C1\u804A\u6216 @ \u673A\u5668\u4EBA\u540E\u5C06\u81EA\u52A8\u51FA\u73B0\u5728\u8FD9\u91CC")) : /* @__PURE__ */ import_react3.default.createElement("div", { className: "fim-stack", style: { gap: 8 } }, bindings.map((b) => {
     const sess = b.sessionId ? sessionMap.get(b.sessionId) : null;
-    const wsVal = wsDrafts[b.chatId] ?? b.nextWorkspace ?? "";
-    const wsChanged = wsVal !== (b.nextWorkspace ?? "");
     const rowSessionOptions = [
       { value: "", label: "\u672A\u7ED1\u5B9A\uFF08\u81EA\u52A8\u65B0\u5EFA\uFF09" },
       ...b.sessionId && !sess ? [{ value: b.sessionId, label: b.sessionId }] : [],
       ...sessionBaseOptions
     ];
+    const rowWsOptions = buildWorkspaceOptions(catalogs.workspaces, b.nextWorkspace ?? "", "/new \u8DDF\u968F\u9ED8\u8BA4\u76EE\u5F55");
     return /* @__PURE__ */ import_react3.default.createElement("div", { key: b.chatId, className: "fim-binding-row" }, /* @__PURE__ */ import_react3.default.createElement("div", { style: { minWidth: 0 } }, /* @__PURE__ */ import_react3.default.createElement("div", { className: "fim-row", style: { gap: 6 } }, /* @__PURE__ */ import_react3.default.createElement("strong", { style: { overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" } }, b.title || "\u672A\u547D\u540D\u4F1A\u8BDD"), /* @__PURE__ */ import_react3.default.createElement("span", { className: "fim-chip fim-chip-sm" }, b.chatType === "p2p" ? "\u79C1\u804A" : "\u7FA4\u804A")), /* @__PURE__ */ import_react3.default.createElement("div", { className: "fim-muted", style: { marginTop: 2 } }, /* @__PURE__ */ import_react3.default.createElement("code", null, b.chatId))), /* @__PURE__ */ import_react3.default.createElement(
       Select,
       {
@@ -1780,31 +1803,25 @@ function BotView({ connection, snapshot, openSession, onRefresh, onNotify }) {
           await onRefresh();
         })
       }
-    ), /* @__PURE__ */ import_react3.default.createElement("div", { className: "fim-row", style: { gap: 5, flexWrap: "nowrap" } }, /* @__PURE__ */ import_react3.default.createElement(
-      "input",
+    ), /* @__PURE__ */ import_react3.default.createElement(
+      Select,
       {
-        className: "fim-input fim-input-sm",
-        placeholder: "/new \u5DE5\u4F5C\u76EE\u5F55",
-        value: wsVal,
-        onChange: (e) => setWsDrafts((p) => ({ ...p, [b.chatId]: e.target.value }))
-      }
-    ), wsChanged && /* @__PURE__ */ import_react3.default.createElement(
-      "button",
-      {
-        type: "button",
-        className: "fim-btn fim-btn-primary fim-btn-sm",
-        onClick: () => run(`ws:${b.chatId}`, async () => {
+        size: "sm",
+        value: b.nextWorkspace ?? "",
+        options: rowWsOptions,
+        searchable: true,
+        ariaLabel: "/new \u5DE5\u4F5C\u76EE\u5F55",
+        onChange: (val) => run(`ws:${b.chatId}`, async () => {
           await callRpc(connection, "binding.set", {
             action: "workspace",
             chatId: b.chatId,
-            workspace: wsVal.trim() || null
+            workspace: val || null
           });
           onNotify("ok", "\u76EE\u5F55\u5DF2\u66F4\u65B0");
           await onRefresh();
         })
-      },
-      "\u5B58"
-    )), /* @__PURE__ */ import_react3.default.createElement("div", { className: "fim-row", style: { justifyContent: "flex-end" } }, b.sessionId && typeof openSession === "function" && /* @__PURE__ */ import_react3.default.createElement("button", { type: "button", className: "fim-btn fim-btn-sm", onClick: () => openSession(b.sessionId) }, /* @__PURE__ */ import_react3.default.createElement(Icon, { name: "external", size: 12 }), /* @__PURE__ */ import_react3.default.createElement("span", null, "\u6253\u5F00")), b.sessionId && /* @__PURE__ */ import_react3.default.createElement(
+      }
+    ), /* @__PURE__ */ import_react3.default.createElement("div", { className: "fim-row", style: { justifyContent: "flex-end" } }, b.sessionId && typeof openSession === "function" && /* @__PURE__ */ import_react3.default.createElement("button", { type: "button", className: "fim-btn fim-btn-sm", onClick: () => openSession(b.sessionId) }, /* @__PURE__ */ import_react3.default.createElement(Icon, { name: "external", size: 12 }), /* @__PURE__ */ import_react3.default.createElement("span", null, "\u6253\u5F00")), b.sessionId && /* @__PURE__ */ import_react3.default.createElement(
       "button",
       {
         type: "button",
@@ -1817,10 +1834,17 @@ function BotView({ connection, snapshot, openSession, onRefresh, onNotify }) {
       },
       "\u89E3\u7ED1"
     )));
-  }))), /* @__PURE__ */ import_react3.default.createElement("section", { className: "fim-card" }, /* @__PURE__ */ import_react3.default.createElement("div", { className: "fim-card-head" }, /* @__PURE__ */ import_react3.default.createElement("h2", { className: "fim-card-title" }, /* @__PURE__ */ import_react3.default.createElement("span", { className: "fim-icon-badge", "data-tone": "violet" }, /* @__PURE__ */ import_react3.default.createElement(Icon, { name: "sliders", size: 14.5 })), /* @__PURE__ */ import_react3.default.createElement("span", null, "\u673A\u5668\u4EBA\u7B56\u7565"), /* @__PURE__ */ import_react3.default.createElement(Tip, { align: "left", text: "\u4FEE\u6539\u540E\u70B9\u51FB\u4FDD\u5B58\u7EDF\u4E00\u751F\u6548\uFF0C\u4E0D\u4F1A\u81EA\u52A8\u63D0\u4EA4\u8986\u76D6\u8349\u7A3F" }))), /* @__PURE__ */ import_react3.default.createElement("form", { className: "fim-stack", style: { gap: 14 }, onSubmit: savePolicy }, /* @__PURE__ */ import_react3.default.createElement("div", { className: "fim-grid-2" }, /* @__PURE__ */ import_react3.default.createElement("div", { className: "fim-field" }, /* @__PURE__ */ import_react3.default.createElement("span", { className: "fim-label" }, "\u9ED8\u8BA4\u5DE5\u4F5C\u76EE\u5F55 ", /* @__PURE__ */ import_react3.default.createElement(Tip, { text: "\u98DE\u4E66\u65B0\u5EFA\u4F1A\u8BDD\u65F6\u4F7F\u7528\u7684\u76EE\u5F55\uFF0C\u7559\u7A7A\u8DDF\u968F DSH \u9ED8\u8BA4\u5DE5\u4F5C\u533A" })), /* @__PURE__ */ import_react3.default.createElement("input", { className: "fim-input", list: "fim-ws-list", placeholder: "\u8DDF\u968F DSH \u9ED8\u8BA4", value: form.workspace, onChange: (e) => set("workspace", e.target.value), disabled: !app }), /* @__PURE__ */ import_react3.default.createElement("datalist", { id: "fim-ws-list" }, (catalogs.workspaces ?? []).map((w) => {
-    const p = w?.path ?? w?.rootPath ?? "";
-    return p ? /* @__PURE__ */ import_react3.default.createElement("option", { key: p, value: p }) : null;
-  }))), /* @__PURE__ */ import_react3.default.createElement("div", { className: "fim-field" }, /* @__PURE__ */ import_react3.default.createElement("span", { className: "fim-label" }, "\u9ED8\u8BA4\u6A21\u578B"), /* @__PURE__ */ import_react3.default.createElement(
+  }))), /* @__PURE__ */ import_react3.default.createElement("section", { className: "fim-card" }, /* @__PURE__ */ import_react3.default.createElement("div", { className: "fim-card-head" }, /* @__PURE__ */ import_react3.default.createElement("h2", { className: "fim-card-title" }, /* @__PURE__ */ import_react3.default.createElement("span", { className: "fim-icon-badge", "data-tone": "violet" }, /* @__PURE__ */ import_react3.default.createElement(Icon, { name: "sliders", size: 14.5 })), /* @__PURE__ */ import_react3.default.createElement("span", null, "\u673A\u5668\u4EBA\u7B56\u7565"), /* @__PURE__ */ import_react3.default.createElement(Tip, { align: "left", text: "\u4FEE\u6539\u540E\u70B9\u51FB\u4FDD\u5B58\u7EDF\u4E00\u751F\u6548\uFF0C\u4E0D\u4F1A\u81EA\u52A8\u63D0\u4EA4\u8986\u76D6\u8349\u7A3F" }))), /* @__PURE__ */ import_react3.default.createElement("form", { className: "fim-stack", style: { gap: 14 }, onSubmit: savePolicy }, /* @__PURE__ */ import_react3.default.createElement("div", { className: "fim-grid-2" }, /* @__PURE__ */ import_react3.default.createElement("div", { className: "fim-field" }, /* @__PURE__ */ import_react3.default.createElement("span", { className: "fim-label" }, "\u9ED8\u8BA4\u5DE5\u4F5C\u76EE\u5F55 ", /* @__PURE__ */ import_react3.default.createElement(Tip, { text: "\u98DE\u4E66\u65B0\u5EFA\u4F1A\u8BDD\u65F6\u4F7F\u7528\u7684\u76EE\u5F55\uFF0C\u7559\u7A7A\u8DDF\u968F DSH \u9ED8\u8BA4\u5DE5\u4F5C\u533A" })), /* @__PURE__ */ import_react3.default.createElement(
+    Select,
+    {
+      value: form.workspace,
+      options: workspaceOptions,
+      onChange: (val) => set("workspace", val),
+      disabled: !app,
+      searchable: true,
+      ariaLabel: "\u9ED8\u8BA4\u5DE5\u4F5C\u76EE\u5F55"
+    }
+  )), /* @__PURE__ */ import_react3.default.createElement("div", { className: "fim-field" }, /* @__PURE__ */ import_react3.default.createElement("span", { className: "fim-label" }, "\u9ED8\u8BA4\u6A21\u578B"), /* @__PURE__ */ import_react3.default.createElement(
     Select,
     {
       value: form.modelKey,
@@ -1959,6 +1983,10 @@ function AvatarView({ connection, snapshot, openSession, onRefresh, onNotify }) 
       label: p.label || p.value
     }))
   ], [catalogs.permissionPresets]);
+  const workspaceOptions = import_react4.default.useMemo(
+    () => buildWorkspaceOptions(catalogs.workspaces, form.workspace, "\u8DDF\u968F\u9ED8\u8BA4\u5DE5\u4F5C\u533A"),
+    [catalogs.workspaces, form.workspace]
+  );
   const saveAdvanced = (e) => {
     e.preventDefault();
     run("save-adv", async () => {
@@ -2069,10 +2097,16 @@ function AvatarView({ connection, snapshot, openSession, onRefresh, onNotify }) 
       onChange: (val) => set("permissionPreset", val),
       ariaLabel: "Worker \u6743\u9650\u6863\u4F4D"
     }
-  )), /* @__PURE__ */ import_react4.default.createElement("div", { className: "fim-field" }, /* @__PURE__ */ import_react4.default.createElement("span", { className: "fim-label" }, "Worker \u5DE5\u4F5C\u76EE\u5F55"), /* @__PURE__ */ import_react4.default.createElement("input", { className: "fim-input", list: "fim-avatar-ws", placeholder: "\u8DDF\u968F\u9ED8\u8BA4\u5DE5\u4F5C\u533A", value: form.workspace, onChange: (e) => set("workspace", e.target.value) }), /* @__PURE__ */ import_react4.default.createElement("datalist", { id: "fim-avatar-ws" }, (catalogs.workspaces ?? []).map((w) => {
-    const p = w?.path ?? w?.rootPath ?? "";
-    return p ? /* @__PURE__ */ import_react4.default.createElement("option", { key: p, value: p }) : null;
-  }))), /* @__PURE__ */ import_react4.default.createElement("div", { className: "fim-field" }, /* @__PURE__ */ import_react4.default.createElement("span", { className: "fim-label" }, "Worker \u6A21\u578B"), /* @__PURE__ */ import_react4.default.createElement(
+  )), /* @__PURE__ */ import_react4.default.createElement("div", { className: "fim-field" }, /* @__PURE__ */ import_react4.default.createElement("span", { className: "fim-label" }, "Worker \u5DE5\u4F5C\u76EE\u5F55"), /* @__PURE__ */ import_react4.default.createElement(
+    Select,
+    {
+      value: form.workspace,
+      options: workspaceOptions,
+      onChange: (val) => set("workspace", val),
+      searchable: true,
+      ariaLabel: "Worker \u5DE5\u4F5C\u76EE\u5F55"
+    }
+  )), /* @__PURE__ */ import_react4.default.createElement("div", { className: "fim-field" }, /* @__PURE__ */ import_react4.default.createElement("span", { className: "fim-label" }, "Worker \u6A21\u578B"), /* @__PURE__ */ import_react4.default.createElement(
     Select,
     {
       value: form.modelKey,
