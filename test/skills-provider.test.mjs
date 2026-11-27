@@ -24,7 +24,7 @@ Hello world
   assert.equal(body, '# Heading\nHello world');
 });
 
-test('skills: provider discovers 4 bundled skills and supports custom override + invalidation', async () => {
+test('skills: provider discovers 6 bundled skills and supports custom override + invalidation', async () => {
   const customDir = await mkdtemp(join(tmpdir(), 'feishu-im-skills-'));
   const manager = new FeishuSkillManager({ customDir });
 
@@ -50,7 +50,7 @@ test('skills: provider discovers 4 bundled skills and supports custom override +
     // 1. Bundled skills discovered at rank 600
     const bundledList = await bundledEntry.provider.list({});
     const names = bundledList.map((s) => s.name);
-    assert.deepEqual(names, ['feishu-docs-wiki', 'feishu-im', 'feishu-openapi-explorer', 'feishu-reply-style', 'feishu-shared']);
+    assert.deepEqual(names, ['feishu-avatar-reply', 'feishu-docs-wiki', 'feishu-im', 'feishu-openapi-explorer', 'feishu-reply-style', 'feishu-shared']);
     assert.ok(bundledList.every((s) => s.rank === BUNDLED_RANK && s.source === 'bundled'));
 
     const imDef = await bundledEntry.provider.get(bundledList.find((s) => s.name === 'feishu-im'), {});

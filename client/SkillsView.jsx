@@ -14,7 +14,16 @@ description: 一句话说明该技能解决什么任务
 export function SkillsView({ connection, snapshot, onRefresh, onNotify }) {
   const skillData = snapshot?.skills ?? { bundled: [], custom: [], customDir: '~/.dsh/feishu-skills' };
   const app = snapshot?.app ?? null;
-  const bindings = snapshot?.bindings ?? [];
+  const knownChats = React.useMemo(() => {
+    const map = new Map();
+    for (const b of snapshot?.bindings ?? []) {
+      map.set(b.chatId, { chatId: b.chatId, title: b.title || b.chatId, chatType: b.chatType });
+    }
+    for (const c of snapshot?.avatar?.chats ?? []) {
+      if (!map.has(c.chatId)) map.set(c.chatId, { chatId: c.chatId, title: c.title || c.chatId, chatType: c.chatType });
+    }
+    return [...map.values()];
+  }, [snapshot?.bindings, snapshot?.avatar?.chats]);
   const boundSkills = app?.boundSkills ?? { default: [], chats: {} };
 
   const [selected, setSelected] = React.useState(null);
@@ -155,7 +164,7 @@ export function SkillsView({ connection, snapshot, onRefresh, onNotify }) {
             aria-label="绑定范围"
           >
             <option value="default">全部飞书会话（全局）</option>
-            {bindings.map((b) => (
+            {knownChats.map((b) => (
               <option key={b.chatId} value={b.chatId}>
                 {b.title || b.chatId} ({b.chatType})
               </option>

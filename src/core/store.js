@@ -50,6 +50,8 @@ export function resolvePaths(config = {}) {
     config: resolve(config.configPath ?? join(root, 'config.json')),
     userToken: resolve(config.userTokenPath ?? join(root, 'user-token.json')),
     bindings: resolve(config.bindingsPath ?? join(root, 'bindings.json')),
+    avatarConfig: resolve(config.avatarConfigPath ?? join(root, 'avatar-config.json')),
+    avatarState: resolve(config.avatarStatePath ?? join(root, 'avatar-state.json')),
     inboxDir: resolve(config.inboxDir ?? join(root, 'inbox')),
     customSkillsDir: resolve(config.customSkillsDir ?? join(home, 'feishu-skills')),
   });

@@ -37,10 +37,10 @@ __export(index_exports, {
   createPlugin: () => createPlugin
 });
 module.exports = __toCommonJS(index_exports);
-var import_react6 = __toESM(require("react"), 1);
+var import_react7 = __toESM(require("react"), 1);
 
 // client/App.jsx
-var import_react5 = __toESM(require("react"), 1);
+var import_react6 = __toESM(require("react"), 1);
 
 // icon.svg
 var icon_default = 'data:image/svg+xml,<svg xmlns="http://www.w3.org/2000/svg" width="256" height="256" viewBox="0 0 256 256" role="img" aria-label="Feishu">%0A  <!-- Official Feishu app icon: unchanged 256px PNG from Lark.app/Contents/Resources/app.icns (ic08); bundle name Feishu, identifier com.electron.lark. -->%0A  <image width="256" height="256" href="data:image/png;base64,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"/>%0A</svg>%0A';
@@ -1052,8 +1052,313 @@ function BotView({ connection, snapshot, openSession, onRefresh, onNotify }) {
   } }, "\u653E\u5F03"), /* @__PURE__ */ import_react3.default.createElement("button", { type: "submit", className: "fim-btn fim-btn-sm fim-btn-primary", disabled: busy === "save" }, busy === "save" ? "\u4FDD\u5B58\u4E2D\u2026" : "\u4FDD\u5B58\u7B56\u7565"))))));
 }
 
-// client/SkillsView.jsx
+// client/AvatarView.jsx
 var import_react4 = __toESM(require("react"), 1);
+function shortClock(ms) {
+  if (!ms) return "\u2014";
+  const d = new Date(ms);
+  if (Number.isNaN(d.getTime())) return "\u2014";
+  const pad = (n) => String(n).padStart(2, "0");
+  return `${pad(d.getHours())}:${pad(d.getMinutes())}:${pad(d.getSeconds())}`;
+}
+function toWorkerForm(avatar) {
+  const w = avatar?.worker ?? {};
+  return {
+    pollSec: Math.round((avatar?.pollIntervalMs ?? 3e4) / 1e3),
+    debounceSec: Math.round((avatar?.debounceMs ?? 2e4) / 1e3),
+    maxWaitSec: Math.round((avatar?.maxWaitMs ?? 9e4) / 1e3),
+    workspace: w.workspace ?? "",
+    modelKey: w.model?.provider && w.model?.model ? `${w.model.provider}::${w.model.model}` : "",
+    permissionPreset: w.permissionPreset ?? "",
+    agentPreset: w.agentPreset ?? ""
+  };
+}
+function AvatarView({ connection, snapshot, openSession, onRefresh, onNotify }) {
+  const avatar = snapshot?.avatar ?? null;
+  const catalogs = snapshot?.catalogs ?? { workspaces: [], models: [], permissionPresets: [], agentPresets: [] };
+  const authorized = avatar?.authorized === true;
+  const chats = avatar?.chats ?? [];
+  const totalPending = chats.reduce((acc, c) => acc + (c.pendingCount || 0), 0);
+  const [showAdvanced, setShowAdvanced] = import_react4.default.useState(false);
+  const [form, setForm] = import_react4.default.useState(() => toWorkerForm(avatar));
+  const [dirty, setDirty] = import_react4.default.useState(false);
+  const [showAddGroup, setShowAddGroup] = import_react4.default.useState(false);
+  const [groupQuery, setGroupQuery] = import_react4.default.useState("");
+  const [candidates, setCandidates] = import_react4.default.useState([]);
+  const [kwDrafts, setKwDrafts] = import_react4.default.useState({});
+  const [busy, setBusy] = import_react4.default.useState("");
+  import_react4.default.useEffect(() => {
+    if (!dirty && avatar) setForm(toWorkerForm(avatar));
+  }, [avatar, dirty]);
+  const set = (k, v) => {
+    setForm((prev) => ({ ...prev, [k]: v }));
+    setDirty(true);
+  };
+  const run = async (key, fn) => {
+    setBusy(key);
+    try {
+      await fn();
+    } catch (err) {
+      onNotify("err", err?.message || String(err));
+    } finally {
+      setBusy("");
+    }
+  };
+  const toggleConfig = (patch, okText) => run("cfg", async () => {
+    await callRpc(connection, "avatar.manage", { action: "config", ...patch });
+    if (okText) onNotify("ok", okText);
+    await onRefresh();
+  });
+  const saveAdvanced = (e) => {
+    e.preventDefault();
+    run("save-adv", async () => {
+      let model = null;
+      if (form.modelKey) {
+        const [provider, ...rest] = form.modelKey.split("::");
+        const m = rest.join("::");
+        if (provider && m) model = { provider, model: m };
+      }
+      await callRpc(connection, "avatar.manage", {
+        action: "config",
+        pollIntervalMs: Math.max(5, Number(form.pollSec) || 30) * 1e3,
+        debounceMs: Math.max(0, Number(form.debounceSec) || 20) * 1e3,
+        maxWaitMs: Math.max(10, Number(form.maxWaitSec) || 90) * 1e3,
+        worker: {
+          workspace: form.workspace.trim() || null,
+          model,
+          permissionPreset: form.permissionPreset.trim() || null,
+          agentPreset: form.agentPreset.trim() || null
+        }
+      });
+      setDirty(false);
+      onNotify("ok", "\u5206\u8EAB\u53C2\u6570\u5DF2\u4FDD\u5B58");
+      await onRefresh();
+    });
+  };
+  const searchGroups = (e) => {
+    e?.preventDefault?.();
+    run("discover", async () => {
+      const res = await callRpc(connection, "avatar.manage", { action: "discover", query: groupQuery });
+      setCandidates(res.groups ?? []);
+    });
+  };
+  const existingIds = new Set(chats.filter((c) => c.chatType === "group").map((c) => c.chatId));
+  return /* @__PURE__ */ import_react4.default.createElement("div", { className: "fim-stack", style: { gap: 16 } }, /* @__PURE__ */ import_react4.default.createElement("section", { className: "fim-card" }, /* @__PURE__ */ import_react4.default.createElement("div", { className: "fim-card-head" }, /* @__PURE__ */ import_react4.default.createElement("h2", { className: "fim-card-title" }, "\u5206\u8EAB\u8F6E\u8BE2", /* @__PURE__ */ import_react4.default.createElement(Tip, { align: "left", text: "\u4EE5\u4E2A\u4EBA\u8EAB\u4EFD\u8F6E\u8BE2\u65B0\u6D88\u606F\u5E76\u9632\u6296\u5408\u6279\u6D3E\u7ED9\u4E13\u5C5E DSH \u4F1A\u8BDD\uFF1B\u56DE\u590D\u7B56\u7565\u7531 feishu-avatar-reply \u6280\u80FD\u9A71\u52A8" })), /* @__PURE__ */ import_react4.default.createElement("div", { className: "fim-row" }, /* @__PURE__ */ import_react4.default.createElement(
+    StatusChip,
+    {
+      tone: !authorized ? "idle" : avatar?.enabled ? "ok" : "idle",
+      align: "right",
+      tip: avatar?.lastCycleAt ? `\u4E0A\u6B21\u8F6E\u8BE2 ${shortClock(avatar.lastCycleAt)}` : "\u5C1A\u672A\u6267\u884C\u8F6E\u8BE2"
+    },
+    !authorized ? "\u9700\u5148\u6388\u6743\u4E2A\u4EBA\u8EAB\u4EFD" : avatar?.enabled ? "\u503C\u5B88\u4E2D" : "\u5DF2\u6682\u505C"
+  ), /* @__PURE__ */ import_react4.default.createElement(
+    "button",
+    {
+      type: "button",
+      className: "fim-btn fim-btn-sm",
+      disabled: !authorized || !avatar?.enabled || busy === "poll",
+      onClick: () => run("poll", async () => {
+        const res = await callRpc(connection, "avatar.manage", { action: "poll" });
+        const n = res?.result?.queuedMessages ?? 0;
+        onNotify("ok", `\u5DF2\u8F6E\u8BE2 ${res?.result?.polledChats ?? 0} \u4E2A\u4F1A\u8BDD${n ? `\uFF0C\u65B0\u5165\u961F ${n} \u6761` : ""}`);
+        await onRefresh();
+      })
+    },
+    busy === "poll" ? "\u8F6E\u8BE2\u4E2D\u2026" : "\u7ACB\u5373\u8F6E\u8BE2"
+  ), totalPending > 0 && /* @__PURE__ */ import_react4.default.createElement(
+    "button",
+    {
+      type: "button",
+      className: "fim-btn fim-btn-sm fim-btn-primary",
+      disabled: busy === "flush-all",
+      onClick: () => run("flush-all", async () => {
+        await callRpc(connection, "avatar.manage", { action: "flush" });
+        onNotify("ok", "\u5DF2\u6D3E\u53D1\u5168\u90E8\u5F85\u5904\u7406\u6279\u6B21");
+        await onRefresh();
+      })
+    },
+    "\u6D3E\u53D1\u5168\u90E8 (",
+    totalPending,
+    ")"
+  ), /* @__PURE__ */ import_react4.default.createElement(
+    "button",
+    {
+      type: "button",
+      className: "fim-btn fim-btn-sm fim-btn-ghost",
+      onClick: () => setShowAdvanced((v) => !v)
+    },
+    showAdvanced ? "\u6536\u8D77\u53C2\u6570" : "\u8282\u62CD\u4E0E Worker"
+  ))), avatar?.lastCycleError && /* @__PURE__ */ import_react4.default.createElement("div", { className: "fim-toast", "data-tone": "err" }, /* @__PURE__ */ import_react4.default.createElement("span", null, avatar.lastCycleError)), /* @__PURE__ */ import_react4.default.createElement("div", { className: "fim-row", style: { gap: 18 } }, /* @__PURE__ */ import_react4.default.createElement("label", { className: "fim-toggle" }, /* @__PURE__ */ import_react4.default.createElement(
+    "input",
+    {
+      type: "checkbox",
+      checked: avatar?.enabled === true,
+      disabled: !authorized || busy === "cfg",
+      onChange: (e) => toggleConfig({ enabled: e.target.checked }, e.target.checked ? "\u5DF2\u5F00\u542F\u5206\u8EAB\u8F6E\u8BE2" : "\u5DF2\u6682\u505C\u5206\u8EAB\u8F6E\u8BE2")
+    }
+  ), /* @__PURE__ */ import_react4.default.createElement("span", null, "\u603B\u5F00\u5173")), /* @__PURE__ */ import_react4.default.createElement("label", { className: "fim-toggle" }, /* @__PURE__ */ import_react4.default.createElement(
+    "input",
+    {
+      type: "checkbox",
+      checked: avatar?.directEnabled === true,
+      disabled: !authorized || busy === "cfg",
+      onChange: (e) => toggleConfig({ directEnabled: e.target.checked }, e.target.checked ? "\u5DF2\u5F00\u542F\u6D3B\u8DC3\u79C1\u804A\u76D1\u542C\uFF08\u4ECE\u5F53\u524D\u65F6\u523B\u8D77\uFF09" : "\u5DF2\u5173\u95ED\u79C1\u804A\u76D1\u542C")
+    }
+  ), /* @__PURE__ */ import_react4.default.createElement("span", null, "\u76D1\u542C\u6D3B\u8DC3\u79C1\u804A"), /* @__PURE__ */ import_react4.default.createElement(Tip, { text: "\u6309\u6700\u8FD1\u6D3B\u8DC3\u65F6\u95F4\u81EA\u52A8\u53D1\u73B0\u79C1\u804A\uFF0C\u4ECE\u5F00\u542F\u65F6\u523B\u8D77\u7B97\uFF1B\u672C\u4EBA\u56DE\u590D\u540E\u81EA\u52A8\u6E05\u79EF\u538B\u4E0D\u62A2\u7B54" })), /* @__PURE__ */ import_react4.default.createElement("label", { className: "fim-toggle" }, /* @__PURE__ */ import_react4.default.createElement(
+    "input",
+    {
+      type: "checkbox",
+      checked: avatar?.excludeMuted !== false,
+      disabled: !authorized || busy === "cfg",
+      onChange: (e) => toggleConfig({ excludeMuted: e.target.checked })
+    }
+  ), /* @__PURE__ */ import_react4.default.createElement("span", null, "\u8DF3\u8FC7\u514D\u6253\u6270"))), showAdvanced && /* @__PURE__ */ import_react4.default.createElement("form", { className: "fim-drawer", onSubmit: saveAdvanced }, /* @__PURE__ */ import_react4.default.createElement("div", { className: "fim-grid-2" }, /* @__PURE__ */ import_react4.default.createElement("div", { className: "fim-field" }, /* @__PURE__ */ import_react4.default.createElement("span", { className: "fim-label" }, "\u8F6E\u8BE2\u95F4\u9694\uFF08\u79D2\uFF09", /* @__PURE__ */ import_react4.default.createElement(Tip, { text: "\u8303\u56F4 5\u2013120 \u79D2\uFF0C\u9ED8\u8BA4 30 \u79D2" })), /* @__PURE__ */ import_react4.default.createElement("input", { className: "fim-input", type: "number", min: "5", max: "120", value: form.pollSec, onChange: (e) => set("pollSec", e.target.value) })), /* @__PURE__ */ import_react4.default.createElement("div", { className: "fim-field" }, /* @__PURE__ */ import_react4.default.createElement("span", { className: "fim-label" }, "\u8FDE\u53D1\u9632\u6296\uFF08\u79D2\uFF09", /* @__PURE__ */ import_react4.default.createElement(Tip, { text: "\u5BF9\u65B9\u8FDE\u53D1\u591A\u6761\u6D88\u606F\u65F6\u5408\u5E76\u4E3A\u4E00\u6279\u6D3E\u53D1\uFF0C\u9ED8\u8BA4 20 \u79D2" })), /* @__PURE__ */ import_react4.default.createElement("input", { className: "fim-input", type: "number", min: "0", max: "60", value: form.debounceSec, onChange: (e) => set("debounceSec", e.target.value) })), /* @__PURE__ */ import_react4.default.createElement("div", { className: "fim-field" }, /* @__PURE__ */ import_react4.default.createElement("span", { className: "fim-label" }, "\u6700\u957F\u5408\u6279\u7B49\u5F85\uFF08\u79D2\uFF09"), /* @__PURE__ */ import_react4.default.createElement("input", { className: "fim-input", type: "number", min: "10", max: "300", value: form.maxWaitSec, onChange: (e) => set("maxWaitSec", e.target.value) })), /* @__PURE__ */ import_react4.default.createElement("div", { className: "fim-field" }, /* @__PURE__ */ import_react4.default.createElement("span", { className: "fim-label" }, "Worker \u6743\u9650\u6863\u4F4D ", /* @__PURE__ */ import_react4.default.createElement(Tip, { text: "\u9009\u62E9\u5BA1\u6279\u6863\u4F4D\u53EF\u5728\u4EE5\u672C\u4EBA\u540D\u4E49\u53D1\u6D88\u606F\u524D\u5148\u7ECF\u786E\u8BA4" })), /* @__PURE__ */ import_react4.default.createElement("select", { className: "fim-select", value: form.permissionPreset, onChange: (e) => set("permissionPreset", e.target.value) }, /* @__PURE__ */ import_react4.default.createElement("option", { value: "" }, "\u8DDF\u968F\u673A\u5668\u4EBA\u9ED8\u8BA4"), (catalogs.permissionPresets ?? []).map((p) => /* @__PURE__ */ import_react4.default.createElement("option", { key: p.value, value: p.value }, p.label || p.value)))), /* @__PURE__ */ import_react4.default.createElement("div", { className: "fim-field" }, /* @__PURE__ */ import_react4.default.createElement("span", { className: "fim-label" }, "Worker \u5DE5\u4F5C\u76EE\u5F55"), /* @__PURE__ */ import_react4.default.createElement("input", { className: "fim-input", list: "fim-avatar-ws", placeholder: "\u8DDF\u968F\u9ED8\u8BA4\u5DE5\u4F5C\u533A", value: form.workspace, onChange: (e) => set("workspace", e.target.value) }), /* @__PURE__ */ import_react4.default.createElement("datalist", { id: "fim-avatar-ws" }, (catalogs.workspaces ?? []).map((w) => {
+    const p = w?.path ?? w?.rootPath ?? "";
+    return p ? /* @__PURE__ */ import_react4.default.createElement("option", { key: p, value: p }) : null;
+  }))), /* @__PURE__ */ import_react4.default.createElement("div", { className: "fim-field" }, /* @__PURE__ */ import_react4.default.createElement("span", { className: "fim-label" }, "Worker \u6A21\u578B"), /* @__PURE__ */ import_react4.default.createElement("select", { className: "fim-select", value: form.modelKey, onChange: (e) => set("modelKey", e.target.value) }, /* @__PURE__ */ import_react4.default.createElement("option", { value: "" }, "\u8DDF\u968F\u9ED8\u8BA4\u6A21\u578B"), (catalogs.models ?? []).map((m) => {
+    const provider = m?.provider ?? "";
+    const model = m?.model ?? m?.id ?? "";
+    if (!provider || !model) return null;
+    const key = `${provider}::${model}`;
+    return /* @__PURE__ */ import_react4.default.createElement("option", { key, value: key }, m.label || `${provider} / ${model}`);
+  })))), dirty && /* @__PURE__ */ import_react4.default.createElement("div", { className: "fim-savebar" }, /* @__PURE__ */ import_react4.default.createElement("span", { style: { fontWeight: 560, color: "var(--fim-brand)" } }, "\u53C2\u6570\u672A\u4FDD\u5B58"), /* @__PURE__ */ import_react4.default.createElement("div", { className: "fim-row" }, /* @__PURE__ */ import_react4.default.createElement("button", { type: "button", className: "fim-btn fim-btn-sm fim-btn-ghost", onClick: () => {
+    setForm(toWorkerForm(avatar));
+    setDirty(false);
+  } }, "\u653E\u5F03"), /* @__PURE__ */ import_react4.default.createElement("button", { type: "submit", className: "fim-btn fim-btn-sm fim-btn-primary", disabled: busy === "save-adv" }, "\u4FDD\u5B58\u53C2\u6570"))))), /* @__PURE__ */ import_react4.default.createElement("section", { className: "fim-card" }, /* @__PURE__ */ import_react4.default.createElement("div", { className: "fim-card-head" }, /* @__PURE__ */ import_react4.default.createElement("h2", { className: "fim-card-title" }, "\u76D1\u542C\u5217\u8868", /* @__PURE__ */ import_react4.default.createElement("span", { className: "fim-chip" }, chats.length), /* @__PURE__ */ import_react4.default.createElement(Tip, { align: "left", text: "\u7FA4\u804A\u624B\u52A8\u6DFB\u52A0\uFF08\u6700\u591A 20 \u4E2A\uFF09\uFF1B\u79C1\u804A\u5F00\u542F\u4E0A\u65B9\u5F00\u5173\u540E\u81EA\u52A8\u6309\u6D3B\u8DC3\u5EA6\u8DDF\u8E2A" })), /* @__PURE__ */ import_react4.default.createElement(
+    "button",
+    {
+      type: "button",
+      className: "fim-btn fim-btn-sm fim-btn-primary",
+      disabled: !authorized,
+      onClick: () => {
+        const next = !showAddGroup;
+        setShowAddGroup(next);
+        if (next && candidates.length === 0) searchGroups();
+      }
+    },
+    showAddGroup ? "\u6536\u8D77" : "+ \u6DFB\u52A0\u5173\u6CE8\u7FA4"
+  )), showAddGroup && /* @__PURE__ */ import_react4.default.createElement("div", { className: "fim-drawer" }, /* @__PURE__ */ import_react4.default.createElement("form", { className: "fim-row", onSubmit: searchGroups }, /* @__PURE__ */ import_react4.default.createElement(
+    "input",
+    {
+      className: "fim-input",
+      style: { flex: 1 },
+      placeholder: "\u641C\u7D22\u7FA4\u540D\uFF08\u7559\u7A7A\u5217\u6700\u8FD1\u6D3B\u8DC3\u7FA4\uFF09",
+      value: groupQuery,
+      onChange: (e) => setGroupQuery(e.target.value)
+    }
+  ), /* @__PURE__ */ import_react4.default.createElement("button", { type: "submit", className: "fim-btn fim-btn-sm", disabled: busy === "discover" }, busy === "discover" ? "\u641C\u7D22\u4E2D\u2026" : "\u641C\u7D22")), candidates.length > 0 && /* @__PURE__ */ import_react4.default.createElement("div", { className: "fim-stack", style: { gap: 5, maxHeight: 220, overflow: "auto" } }, candidates.map((g) => {
+    const added = existingIds.has(g.chatId);
+    return /* @__PURE__ */ import_react4.default.createElement("div", { key: g.chatId, className: "fim-between", style: { padding: "6px 8px", borderRadius: 7, background: "var(--fim-surface)" } }, /* @__PURE__ */ import_react4.default.createElement("div", { style: { minWidth: 0 } }, /* @__PURE__ */ import_react4.default.createElement("strong", null, g.title || g.chatId), /* @__PURE__ */ import_react4.default.createElement("span", { className: "fim-muted", style: { marginLeft: 8 } }, /* @__PURE__ */ import_react4.default.createElement("code", null, g.chatId))), /* @__PURE__ */ import_react4.default.createElement(
+      "button",
+      {
+        type: "button",
+        className: "fim-btn fim-btn-sm fim-btn-primary",
+        disabled: added || busy === `add:${g.chatId}`,
+        onClick: () => run(`add:${g.chatId}`, async () => {
+          await callRpc(connection, "avatar.manage", {
+            action: "add_group",
+            chatId: g.chatId,
+            title: g.title,
+            mode: "mention"
+          });
+          onNotify("ok", `\u5DF2\u52A0\u5165\u76D1\u542C\uFF1A${g.title || g.chatId}`);
+          await onRefresh();
+        })
+      },
+      added ? "\u5DF2\u6DFB\u52A0" : "\u6DFB\u52A0"
+    ));
+  }))), chats.length === 0 ? /* @__PURE__ */ import_react4.default.createElement("div", { className: "fim-muted", style: { padding: "6px 0" } }, "\u6682\u65E0\u76D1\u542C\u4F1A\u8BDD") : /* @__PURE__ */ import_react4.default.createElement("div", { className: "fim-stack", style: { gap: 8 } }, chats.map((c) => {
+    const isGroup = c.chatType === "group";
+    const kwVal = kwDrafts[c.chatId] ?? (c.keywords ?? []).join(", ");
+    const kwDirty = isGroup && c.mode === "keyword" && kwVal !== (c.keywords ?? []).join(", ");
+    return /* @__PURE__ */ import_react4.default.createElement("div", { key: c.chatId, className: "fim-binding-row" }, /* @__PURE__ */ import_react4.default.createElement("div", { style: { minWidth: 0 } }, /* @__PURE__ */ import_react4.default.createElement("div", { className: "fim-row", style: { gap: 6 } }, /* @__PURE__ */ import_react4.default.createElement("strong", { style: { overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" } }, c.title || "\u672A\u547D\u540D\u4F1A\u8BDD"), /* @__PURE__ */ import_react4.default.createElement("span", { className: "fim-chip", style: { padding: "1px 7px", fontSize: 11 } }, c.chatType), c.pendingCount > 0 && /* @__PURE__ */ import_react4.default.createElement("span", { className: "fim-chip", "data-tone": "brand", style: { padding: "1px 7px", fontSize: 11 } }, "\u5F85\u6D3E\u53D1 ", c.pendingCount)), /* @__PURE__ */ import_react4.default.createElement("div", { className: "fim-muted" }, /* @__PURE__ */ import_react4.default.createElement("code", null, c.chatId), c.lastError && /* @__PURE__ */ import_react4.default.createElement("span", { style: { color: "var(--fim-err)", marginLeft: 6 } }, c.lastError))), isGroup ? /* @__PURE__ */ import_react4.default.createElement("div", { className: "fim-row", style: { gap: 6 } }, /* @__PURE__ */ import_react4.default.createElement(
+      "select",
+      {
+        className: "fim-select",
+        style: { width: 110 },
+        value: c.mode,
+        onChange: (e) => run(`mode:${c.chatId}`, async () => {
+          await callRpc(connection, "avatar.manage", {
+            action: "update_group",
+            chatId: c.chatId,
+            mode: e.target.value
+          });
+          await onRefresh();
+        })
+      },
+      /* @__PURE__ */ import_react4.default.createElement("option", { value: "mention" }, "\u4EC5 @\u6211"),
+      /* @__PURE__ */ import_react4.default.createElement("option", { value: "keyword" }, "\u5173\u952E\u8BCD"),
+      /* @__PURE__ */ import_react4.default.createElement("option", { value: "all" }, "\u5168\u90E8\u6D88\u606F")
+    ), /* @__PURE__ */ import_react4.default.createElement("label", { className: "fim-toggle", style: { fontSize: 11.5 } }, /* @__PURE__ */ import_react4.default.createElement(
+      "input",
+      {
+        type: "checkbox",
+        checked: c.replyToBots === true,
+        onChange: (e) => run(`bot:${c.chatId}`, async () => {
+          await callRpc(connection, "avatar.manage", {
+            action: "update_group",
+            chatId: c.chatId,
+            replyToBots: e.target.checked
+          });
+          await onRefresh();
+        })
+      }
+    ), /* @__PURE__ */ import_react4.default.createElement("span", null, "\u542B\u673A\u5668\u4EBA"))) : /* @__PURE__ */ import_react4.default.createElement("span", { className: "fim-muted" }, "\u79C1\u804A\u5168\u90E8\u771F\u4EBA\u6D88\u606F"), isGroup && c.mode === "keyword" ? /* @__PURE__ */ import_react4.default.createElement("div", { className: "fim-row", style: { gap: 4, flexWrap: "nowrap" } }, /* @__PURE__ */ import_react4.default.createElement(
+      "input",
+      {
+        className: "fim-input",
+        placeholder: "\u5173\u952E\u8BCD\uFF0C\u9017\u53F7\u5206\u9694",
+        value: kwVal,
+        onChange: (e) => setKwDrafts((p) => ({ ...p, [c.chatId]: e.target.value }))
+      }
+    ), kwDirty && /* @__PURE__ */ import_react4.default.createElement(
+      "button",
+      {
+        type: "button",
+        className: "fim-btn fim-btn-sm fim-btn-primary",
+        onClick: () => run(`kw:${c.chatId}`, async () => {
+          const keywords = kwVal.split(/[,，\s]+/).map((s) => s.trim()).filter(Boolean);
+          await callRpc(connection, "avatar.manage", {
+            action: "update_group",
+            chatId: c.chatId,
+            keywords
+          });
+          onNotify("ok", "\u5173\u952E\u8BCD\u5DF2\u66F4\u65B0");
+          await onRefresh();
+        })
+      },
+      "\u5B58"
+    )) : /* @__PURE__ */ import_react4.default.createElement("span", { className: "fim-muted" }, c.lastDispatchAt ? `\u4E0A\u6B21\u6D3E\u53D1 ${shortClock(c.lastDispatchAt)}` : c.lastPollAt ? `\u5DF2\u67E5 ${shortClock(c.lastPollAt)}` : "\u5F85\u8F6E\u8BE2"), /* @__PURE__ */ import_react4.default.createElement("div", { className: "fim-row", style: { justifyContent: "flex-end" } }, c.pendingCount > 0 && /* @__PURE__ */ import_react4.default.createElement(
+      "button",
+      {
+        type: "button",
+        className: "fim-btn fim-btn-sm fim-btn-primary",
+        disabled: busy === `flush:${c.chatId}`,
+        onClick: () => run(`flush:${c.chatId}`, async () => {
+          await callRpc(connection, "avatar.manage", { action: "flush", chatId: c.chatId });
+          onNotify("ok", "\u5DF2\u7ACB\u5373\u6D3E\u53D1");
+          await onRefresh();
+        })
+      },
+      "\u7ACB\u5373\u5904\u7406"
+    ), c.sessionId && typeof openSession === "function" && /* @__PURE__ */ import_react4.default.createElement("button", { type: "button", className: "fim-btn fim-btn-sm", onClick: () => openSession(c.sessionId) }, "\u6253\u5F00"), isGroup && /* @__PURE__ */ import_react4.default.createElement(
+      "button",
+      {
+        type: "button",
+        className: "fim-btn fim-btn-sm fim-btn-danger",
+        onClick: () => run(`rm:${c.chatId}`, async () => {
+          await callRpc(connection, "avatar.manage", { action: "remove_group", chatId: c.chatId });
+          onNotify("ok", "\u5DF2\u79FB\u9664\u76D1\u542C");
+          await onRefresh();
+        })
+      },
+      "\u79FB\u9664"
+    )));
+  }))));
+}
+
+// client/SkillsView.jsx
+var import_react5 = __toESM(require("react"), 1);
 var NEW_TEMPLATE = (name = "feishu-custom-skill") => `---
 name: ${name}
 description: \u4E00\u53E5\u8BDD\u8BF4\u660E\u8BE5\u6280\u80FD\u89E3\u51B3\u4EC0\u4E48\u4EFB\u52A1
@@ -1065,23 +1370,32 @@ description: \u4E00\u53E5\u8BDD\u8BF4\u660E\u8BE5\u6280\u80FD\u89E3\u51B3\u4EC0\
 function SkillsView({ connection, snapshot, onRefresh, onNotify }) {
   const skillData = snapshot?.skills ?? { bundled: [], custom: [], customDir: "~/.dsh/feishu-skills" };
   const app = snapshot?.app ?? null;
-  const bindings = snapshot?.bindings ?? [];
+  const knownChats = import_react5.default.useMemo(() => {
+    const map = /* @__PURE__ */ new Map();
+    for (const b of snapshot?.bindings ?? []) {
+      map.set(b.chatId, { chatId: b.chatId, title: b.title || b.chatId, chatType: b.chatType });
+    }
+    for (const c of snapshot?.avatar?.chats ?? []) {
+      if (!map.has(c.chatId)) map.set(c.chatId, { chatId: c.chatId, title: c.title || c.chatId, chatType: c.chatType });
+    }
+    return [...map.values()];
+  }, [snapshot?.bindings, snapshot?.avatar?.chats]);
   const boundSkills = app?.boundSkills ?? { default: [], chats: {} };
-  const [selected, setSelected] = import_react4.default.useState(null);
-  const [skillName, setSkillName] = import_react4.default.useState("");
-  const [content, setContent] = import_react4.default.useState("");
-  const [loadedSource, setLoadedSource] = import_react4.default.useState("");
-  const [confirmDelete, setConfirmDelete] = import_react4.default.useState(false);
-  const [bindScope, setBindScope] = import_react4.default.useState("default");
-  const [scopeSkills, setScopeSkills] = import_react4.default.useState(boundSkills.default ?? []);
-  const [bindDirty, setBindDirty] = import_react4.default.useState(false);
-  const [busy, setBusy] = import_react4.default.useState("");
-  import_react4.default.useEffect(() => {
+  const [selected, setSelected] = import_react5.default.useState(null);
+  const [skillName, setSkillName] = import_react5.default.useState("");
+  const [content, setContent] = import_react5.default.useState("");
+  const [loadedSource, setLoadedSource] = import_react5.default.useState("");
+  const [confirmDelete, setConfirmDelete] = import_react5.default.useState(false);
+  const [bindScope, setBindScope] = import_react5.default.useState("default");
+  const [scopeSkills, setScopeSkills] = import_react5.default.useState(boundSkills.default ?? []);
+  const [bindDirty, setBindDirty] = import_react5.default.useState(false);
+  const [busy, setBusy] = import_react5.default.useState("");
+  import_react5.default.useEffect(() => {
     const next = bindScope === "default" ? boundSkills.default ?? [] : boundSkills.chats?.[bindScope] ?? [];
     setScopeSkills(next);
     setBindDirty(false);
   }, [bindScope, app?.boundSkills]);
-  const allSkillNames = import_react4.default.useMemo(() => {
+  const allSkillNames = import_react5.default.useMemo(() => {
     const set = /* @__PURE__ */ new Set([
       ...(skillData.bundled ?? []).map((s) => s.name),
       ...(skillData.custom ?? []).map((s) => s.name)
@@ -1124,7 +1438,7 @@ function SkillsView({ connection, snapshot, onRefresh, onNotify }) {
     onNotify("ok", "\u4F18\u5148\u6280\u80FD\u5DF2\u66F4\u65B0");
     await onRefresh();
   });
-  return /* @__PURE__ */ import_react4.default.createElement("div", { className: "fim-workbench" }, /* @__PURE__ */ import_react4.default.createElement("div", { className: "fim-stack", style: { gap: 14 } }, /* @__PURE__ */ import_react4.default.createElement("section", { className: "fim-card", style: { padding: 14, gap: 10 } }, /* @__PURE__ */ import_react4.default.createElement("div", { className: "fim-between" }, /* @__PURE__ */ import_react4.default.createElement("span", { className: "fim-section-label" }, "\u5185\u7F6E\u6280\u80FD", /* @__PURE__ */ import_react4.default.createElement(Tip, { align: "left", text: "\u968F\u63D2\u4EF6\u6CE8\u518C\u5230 ctx.skills\uFF1B\u540C\u540D\u81EA\u5B9A\u4E49\u6280\u80FD\u4F1A\u81EA\u52A8\u8986\u76D6\u5185\u7F6E\u7248\u672C" }))), /* @__PURE__ */ import_react4.default.createElement("div", { className: "fim-stack", style: { gap: 3 } }, (skillData.bundled ?? []).map((s) => /* @__PURE__ */ import_react4.default.createElement(Tip, { key: s.name, text: s.description, align: "left" }, /* @__PURE__ */ import_react4.default.createElement(
+  return /* @__PURE__ */ import_react5.default.createElement("div", { className: "fim-workbench" }, /* @__PURE__ */ import_react5.default.createElement("div", { className: "fim-stack", style: { gap: 14 } }, /* @__PURE__ */ import_react5.default.createElement("section", { className: "fim-card", style: { padding: 14, gap: 10 } }, /* @__PURE__ */ import_react5.default.createElement("div", { className: "fim-between" }, /* @__PURE__ */ import_react5.default.createElement("span", { className: "fim-section-label" }, "\u5185\u7F6E\u6280\u80FD", /* @__PURE__ */ import_react5.default.createElement(Tip, { align: "left", text: "\u968F\u63D2\u4EF6\u6CE8\u518C\u5230 ctx.skills\uFF1B\u540C\u540D\u81EA\u5B9A\u4E49\u6280\u80FD\u4F1A\u81EA\u52A8\u8986\u76D6\u5185\u7F6E\u7248\u672C" }))), /* @__PURE__ */ import_react5.default.createElement("div", { className: "fim-stack", style: { gap: 3 } }, (skillData.bundled ?? []).map((s) => /* @__PURE__ */ import_react5.default.createElement(Tip, { key: s.name, text: s.description, align: "left" }, /* @__PURE__ */ import_react5.default.createElement(
     "button",
     {
       type: "button",
@@ -1132,9 +1446,9 @@ function SkillsView({ connection, snapshot, onRefresh, onNotify }) {
       "aria-current": selected?.name === s.name && loadedSource === "bundled",
       onClick: () => openSkill(s.name, "bundled")
     },
-    /* @__PURE__ */ import_react4.default.createElement("span", { className: "fim-skill-name" }, s.name),
-    s.overridden && /* @__PURE__ */ import_react4.default.createElement("span", { className: "fim-chip", "data-tone": "brand", style: { padding: "1px 6px", fontSize: 10.5 } }, "\u5DF2\u8986\u76D6")
-  )))), /* @__PURE__ */ import_react4.default.createElement("div", { className: "fim-divider" }), /* @__PURE__ */ import_react4.default.createElement("div", { className: "fim-between" }, /* @__PURE__ */ import_react4.default.createElement("span", { className: "fim-section-label" }, "\u81EA\u5B9A\u4E49", /* @__PURE__ */ import_react4.default.createElement(Tip, { align: "left", text: `\u4FDD\u5B58\u76EE\u5F55\uFF1A${skillData.customDir}\uFF0C\u4FEE\u6539\u540E\u81EA\u52A8\u70ED\u91CD\u8F7D` })), /* @__PURE__ */ import_react4.default.createElement("button", { type: "button", className: "fim-btn fim-btn-primary fim-btn-sm", onClick: startNew }, "+ \u65B0\u5EFA")), (skillData.custom ?? []).length === 0 ? /* @__PURE__ */ import_react4.default.createElement("div", { className: "fim-muted", style: { padding: "2px 4px" } }, "\u6682\u65E0\u81EA\u5B9A\u4E49\u6280\u80FD") : /* @__PURE__ */ import_react4.default.createElement("div", { className: "fim-stack", style: { gap: 3 } }, (skillData.custom ?? []).map((s) => /* @__PURE__ */ import_react4.default.createElement(Tip, { key: s.name, text: s.description, align: "left" }, /* @__PURE__ */ import_react4.default.createElement(
+    /* @__PURE__ */ import_react5.default.createElement("span", { className: "fim-skill-name" }, s.name),
+    s.overridden && /* @__PURE__ */ import_react5.default.createElement("span", { className: "fim-chip", "data-tone": "brand", style: { padding: "1px 6px", fontSize: 10.5 } }, "\u5DF2\u8986\u76D6")
+  )))), /* @__PURE__ */ import_react5.default.createElement("div", { className: "fim-divider" }), /* @__PURE__ */ import_react5.default.createElement("div", { className: "fim-between" }, /* @__PURE__ */ import_react5.default.createElement("span", { className: "fim-section-label" }, "\u81EA\u5B9A\u4E49", /* @__PURE__ */ import_react5.default.createElement(Tip, { align: "left", text: `\u4FDD\u5B58\u76EE\u5F55\uFF1A${skillData.customDir}\uFF0C\u4FEE\u6539\u540E\u81EA\u52A8\u70ED\u91CD\u8F7D` })), /* @__PURE__ */ import_react5.default.createElement("button", { type: "button", className: "fim-btn fim-btn-primary fim-btn-sm", onClick: startNew }, "+ \u65B0\u5EFA")), (skillData.custom ?? []).length === 0 ? /* @__PURE__ */ import_react5.default.createElement("div", { className: "fim-muted", style: { padding: "2px 4px" } }, "\u6682\u65E0\u81EA\u5B9A\u4E49\u6280\u80FD") : /* @__PURE__ */ import_react5.default.createElement("div", { className: "fim-stack", style: { gap: 3 } }, (skillData.custom ?? []).map((s) => /* @__PURE__ */ import_react5.default.createElement(Tip, { key: s.name, text: s.description, align: "left" }, /* @__PURE__ */ import_react5.default.createElement(
     "button",
     {
       type: "button",
@@ -1142,8 +1456,8 @@ function SkillsView({ connection, snapshot, onRefresh, onNotify }) {
       "aria-current": selected?.name === s.name && loadedSource === "custom",
       onClick: () => openSkill(s.name, "custom")
     },
-    /* @__PURE__ */ import_react4.default.createElement("span", { className: "fim-skill-name" }, s.name)
-  ))))), /* @__PURE__ */ import_react4.default.createElement("section", { className: "fim-card", style: { padding: 14, gap: 10 } }, /* @__PURE__ */ import_react4.default.createElement("div", { className: "fim-between" }, /* @__PURE__ */ import_react4.default.createElement("span", { className: "fim-section-label" }, "\u4F18\u5148\u6280\u80FD", /* @__PURE__ */ import_react4.default.createElement(Tip, { align: "left", text: "\u63D0\u793A Agent \u5728\u5BF9\u5E94\u98DE\u4E66\u4F1A\u8BDD\u91CC\u4F18\u5148\u52A0\u8F7D\u9009\u4E2D\u7684\u6280\u80FD\uFF1B\u652F\u6301\u5168\u5C40\u9ED8\u8BA4\u6216\u6309\u5355\u7FA4\u5355\u72EC\u914D\u7F6E" }))), /* @__PURE__ */ import_react4.default.createElement(
+    /* @__PURE__ */ import_react5.default.createElement("span", { className: "fim-skill-name" }, s.name)
+  ))))), /* @__PURE__ */ import_react5.default.createElement("section", { className: "fim-card", style: { padding: 14, gap: 10 } }, /* @__PURE__ */ import_react5.default.createElement("div", { className: "fim-between" }, /* @__PURE__ */ import_react5.default.createElement("span", { className: "fim-section-label" }, "\u4F18\u5148\u6280\u80FD", /* @__PURE__ */ import_react5.default.createElement(Tip, { align: "left", text: "\u63D0\u793A Agent \u5728\u5BF9\u5E94\u98DE\u4E66\u4F1A\u8BDD\u91CC\u4F18\u5148\u52A0\u8F7D\u9009\u4E2D\u7684\u6280\u80FD\uFF1B\u652F\u6301\u5168\u5C40\u9ED8\u8BA4\u6216\u6309\u5355\u7FA4\u5355\u72EC\u914D\u7F6E" }))), /* @__PURE__ */ import_react5.default.createElement(
     "select",
     {
       className: "fim-select",
@@ -1152,11 +1466,11 @@ function SkillsView({ connection, snapshot, onRefresh, onNotify }) {
       disabled: !app,
       "aria-label": "\u7ED1\u5B9A\u8303\u56F4"
     },
-    /* @__PURE__ */ import_react4.default.createElement("option", { value: "default" }, "\u5168\u90E8\u98DE\u4E66\u4F1A\u8BDD\uFF08\u5168\u5C40\uFF09"),
-    bindings.map((b) => /* @__PURE__ */ import_react4.default.createElement("option", { key: b.chatId, value: b.chatId }, b.title || b.chatId, " (", b.chatType, ")"))
-  ), /* @__PURE__ */ import_react4.default.createElement("div", { className: "fim-row", style: { gap: 6 } }, allSkillNames.map((name) => {
+    /* @__PURE__ */ import_react5.default.createElement("option", { value: "default" }, "\u5168\u90E8\u98DE\u4E66\u4F1A\u8BDD\uFF08\u5168\u5C40\uFF09"),
+    knownChats.map((b) => /* @__PURE__ */ import_react5.default.createElement("option", { key: b.chatId, value: b.chatId }, b.title || b.chatId, " (", b.chatType, ")"))
+  ), /* @__PURE__ */ import_react5.default.createElement("div", { className: "fim-row", style: { gap: 6 } }, allSkillNames.map((name) => {
     const active = scopeSkills.includes(name);
-    return /* @__PURE__ */ import_react4.default.createElement(
+    return /* @__PURE__ */ import_react5.default.createElement(
       "button",
       {
         key: name,
@@ -1169,7 +1483,7 @@ function SkillsView({ connection, snapshot, onRefresh, onNotify }) {
       active ? "\u2713 " : "",
       name
     );
-  })), bindDirty && /* @__PURE__ */ import_react4.default.createElement(
+  })), bindDirty && /* @__PURE__ */ import_react5.default.createElement(
     "button",
     {
       type: "button",
@@ -1178,7 +1492,7 @@ function SkillsView({ connection, snapshot, onRefresh, onNotify }) {
       onClick: saveScopeBindings
     },
     busy === "bind" ? "\u4FDD\u5B58\u4E2D\u2026" : "\u4FDD\u5B58\u7ED1\u5B9A"
-  ))), /* @__PURE__ */ import_react4.default.createElement("section", { className: "fim-card" }, !selected ? /* @__PURE__ */ import_react4.default.createElement("div", { className: "fim-stack", style: { alignItems: "center", justifyContent: "center", minHeight: 360, gap: 10 } }, /* @__PURE__ */ import_react4.default.createElement("span", { className: "fim-muted" }, "\u9009\u62E9\u5DE6\u4FA7\u6280\u80FD\u67E5\u770B\u6216\u7F16\u8F91"), /* @__PURE__ */ import_react4.default.createElement("button", { type: "button", className: "fim-btn fim-btn-primary fim-btn-sm", onClick: startNew }, "+ \u65B0\u5EFA\u6280\u80FD")) : /* @__PURE__ */ import_react4.default.createElement(
+  ))), /* @__PURE__ */ import_react5.default.createElement("section", { className: "fim-card" }, !selected ? /* @__PURE__ */ import_react5.default.createElement("div", { className: "fim-stack", style: { alignItems: "center", justifyContent: "center", minHeight: 360, gap: 10 } }, /* @__PURE__ */ import_react5.default.createElement("span", { className: "fim-muted" }, "\u9009\u62E9\u5DE6\u4FA7\u6280\u80FD\u67E5\u770B\u6216\u7F16\u8F91"), /* @__PURE__ */ import_react5.default.createElement("button", { type: "button", className: "fim-btn fim-btn-primary fim-btn-sm", onClick: startNew }, "+ \u65B0\u5EFA\u6280\u80FD")) : /* @__PURE__ */ import_react5.default.createElement(
     "form",
     {
       className: "fim-stack",
@@ -1196,7 +1510,7 @@ function SkillsView({ connection, snapshot, onRefresh, onNotify }) {
         });
       }
     },
-    /* @__PURE__ */ import_react4.default.createElement("div", { className: "fim-between" }, /* @__PURE__ */ import_react4.default.createElement("div", { className: "fim-row", style: { flex: 1, minWidth: 0 } }, /* @__PURE__ */ import_react4.default.createElement(
+    /* @__PURE__ */ import_react5.default.createElement("div", { className: "fim-between" }, /* @__PURE__ */ import_react5.default.createElement("div", { className: "fim-row", style: { flex: 1, minWidth: 0 } }, /* @__PURE__ */ import_react5.default.createElement(
       "input",
       {
         className: "fim-input",
@@ -1208,7 +1522,7 @@ function SkillsView({ connection, snapshot, onRefresh, onNotify }) {
         placeholder: "kebab-case-name",
         required: true
       }
-    ), /* @__PURE__ */ import_react4.default.createElement("span", { className: "fim-chip", "data-tone": loadedSource === "custom" ? "brand" : "idle" }, loadedSource === "new" ? "\u65B0\u5EFA" : loadedSource === "bundled" ? "\u5185\u7F6E\u539F\u6587" : "\u81EA\u5B9A\u4E49")), /* @__PURE__ */ import_react4.default.createElement("div", { className: "fim-row" }, loadedSource === "custom" && !selected.isNew && (!confirmDelete ? /* @__PURE__ */ import_react4.default.createElement("button", { type: "button", className: "fim-btn fim-btn-sm fim-btn-danger", onClick: () => setConfirmDelete(true) }, "\u5220\u9664") : /* @__PURE__ */ import_react4.default.createElement(import_react4.default.Fragment, null, /* @__PURE__ */ import_react4.default.createElement(
+    ), /* @__PURE__ */ import_react5.default.createElement("span", { className: "fim-chip", "data-tone": loadedSource === "custom" ? "brand" : "idle" }, loadedSource === "new" ? "\u65B0\u5EFA" : loadedSource === "bundled" ? "\u5185\u7F6E\u539F\u6587" : "\u81EA\u5B9A\u4E49")), /* @__PURE__ */ import_react5.default.createElement("div", { className: "fim-row" }, loadedSource === "custom" && !selected.isNew && (!confirmDelete ? /* @__PURE__ */ import_react5.default.createElement("button", { type: "button", className: "fim-btn fim-btn-sm fim-btn-danger", onClick: () => setConfirmDelete(true) }, "\u5220\u9664") : /* @__PURE__ */ import_react5.default.createElement(import_react5.default.Fragment, null, /* @__PURE__ */ import_react5.default.createElement(
       "button",
       {
         type: "button",
@@ -1225,8 +1539,8 @@ function SkillsView({ connection, snapshot, onRefresh, onNotify }) {
         })
       },
       "\u786E\u8BA4\u5220\u9664"
-    ), /* @__PURE__ */ import_react4.default.createElement("button", { type: "button", className: "fim-btn fim-btn-sm fim-btn-ghost", onClick: () => setConfirmDelete(false) }, "\u53D6\u6D88"))), /* @__PURE__ */ import_react4.default.createElement("button", { type: "submit", className: "fim-btn fim-btn-sm fim-btn-primary", disabled: busy === "save" }, busy === "save" ? "\u4FDD\u5B58\u4E2D\u2026" : loadedSource === "bundled" ? "\u6D3E\u751F\u8986\u76D6" : "\u4FDD\u5B58"))),
-    /* @__PURE__ */ import_react4.default.createElement(
+    ), /* @__PURE__ */ import_react5.default.createElement("button", { type: "button", className: "fim-btn fim-btn-sm fim-btn-ghost", onClick: () => setConfirmDelete(false) }, "\u53D6\u6D88"))), /* @__PURE__ */ import_react5.default.createElement("button", { type: "submit", className: "fim-btn fim-btn-sm fim-btn-primary", disabled: busy === "save" }, busy === "save" ? "\u4FDD\u5B58\u4E2D\u2026" : loadedSource === "bundled" ? "\u6D3E\u751F\u8986\u76D6" : "\u4FDD\u5B58"))),
+    /* @__PURE__ */ import_react5.default.createElement(
       "textarea",
       {
         className: "fim-editor",
@@ -1241,7 +1555,7 @@ function SkillsView({ connection, snapshot, onRefresh, onNotify }) {
 
 // client/App.jsx
 function FeishuIcon({ size = 20 }) {
-  return /* @__PURE__ */ import_react5.default.createElement(
+  return /* @__PURE__ */ import_react6.default.createElement(
     "img",
     {
       src: icon_default,
@@ -1257,17 +1571,18 @@ function FeishuIcon({ size = 20 }) {
 var VIEWS = [
   { id: "access", label: "\u63A5\u5165" },
   { id: "bot", label: "\u4F1A\u8BDD\u4E0E\u7B56\u7565" },
+  { id: "avatar", label: "\u5206\u8EAB" },
   { id: "skills", label: "\u6280\u80FD\u5DE5\u574A" }
 ];
 function ConsoleApp({ connection, openSession }) {
-  const [view, setView] = import_react5.default.useState("access");
-  const [snapshot, setSnapshot] = import_react5.default.useState(null);
-  const [loading, setLoading] = import_react5.default.useState(true);
-  const [notice, setNotice] = import_react5.default.useState(null);
-  const notify = import_react5.default.useCallback((tone, text) => {
+  const [view, setView] = import_react6.default.useState("access");
+  const [snapshot, setSnapshot] = import_react6.default.useState(null);
+  const [loading, setLoading] = import_react6.default.useState(true);
+  const [notice, setNotice] = import_react6.default.useState(null);
+  const notify = import_react6.default.useCallback((tone, text) => {
     setNotice({ tone, text });
   }, []);
-  const refresh = import_react5.default.useCallback(async () => {
+  const refresh = import_react6.default.useCallback(async () => {
     setLoading(true);
     try {
       const data = await callRpc(connection, "console.snapshot", {});
@@ -1278,13 +1593,13 @@ function ConsoleApp({ connection, openSession }) {
       setLoading(false);
     }
   }, [connection, notify]);
-  import_react5.default.useEffect(() => {
+  import_react6.default.useEffect(() => {
     refresh();
   }, [refresh]);
   const botState = snapshot?.bot?.state ?? "unconfigured";
   const botTone = botState === "connected" ? "ok" : botState === "connecting" || botState === "reconnecting" ? "warn" : "idle";
   const userAuthed = snapshot?.userAuth?.authorized === true;
-  return /* @__PURE__ */ import_react5.default.createElement("div", { className: "fim-root" }, /* @__PURE__ */ import_react5.default.createElement("style", null, CONSOLE_CSS), /* @__PURE__ */ import_react5.default.createElement("header", { className: "fim-topbar" }, /* @__PURE__ */ import_react5.default.createElement("div", { className: "fim-brand" }, /* @__PURE__ */ import_react5.default.createElement(FeishuIcon, { size: 24 }), /* @__PURE__ */ import_react5.default.createElement("h1", null, "\u98DE\u4E66 IM"), snapshot?.version && /* @__PURE__ */ import_react5.default.createElement("span", { className: "fim-ver" }, "v", snapshot.version)), /* @__PURE__ */ import_react5.default.createElement("nav", { className: "fim-seg", role: "tablist", "aria-label": "\u98DE\u4E66 IM \u4E3B\u9762\u677F" }, VIEWS.map((item) => /* @__PURE__ */ import_react5.default.createElement(
+  return /* @__PURE__ */ import_react6.default.createElement("div", { className: "fim-root" }, /* @__PURE__ */ import_react6.default.createElement("style", null, CONSOLE_CSS), /* @__PURE__ */ import_react6.default.createElement("header", { className: "fim-topbar" }, /* @__PURE__ */ import_react6.default.createElement("div", { className: "fim-brand" }, /* @__PURE__ */ import_react6.default.createElement(FeishuIcon, { size: 24 }), /* @__PURE__ */ import_react6.default.createElement("h1", null, "\u98DE\u4E66 IM"), snapshot?.version && /* @__PURE__ */ import_react6.default.createElement("span", { className: "fim-ver" }, "v", snapshot.version)), /* @__PURE__ */ import_react6.default.createElement("nav", { className: "fim-seg", role: "tablist", "aria-label": "\u98DE\u4E66 IM \u4E3B\u9762\u677F" }, VIEWS.map((item) => /* @__PURE__ */ import_react6.default.createElement(
     "button",
     {
       key: item.id,
@@ -1295,7 +1610,7 @@ function ConsoleApp({ connection, openSession }) {
       onClick: () => setView(item.id)
     },
     item.label
-  ))), /* @__PURE__ */ import_react5.default.createElement("div", { className: "fim-top-right" }, /* @__PURE__ */ import_react5.default.createElement(
+  ))), /* @__PURE__ */ import_react6.default.createElement("div", { className: "fim-top-right" }, /* @__PURE__ */ import_react6.default.createElement(
     StatusChip,
     {
       tone: botTone,
@@ -1304,7 +1619,7 @@ function ConsoleApp({ connection, openSession }) {
     },
     "Bot \xB7 ",
     botState === "connected" ? "\u5728\u7EBF" : botState
-  ), /* @__PURE__ */ import_react5.default.createElement(
+  ), /* @__PURE__ */ import_react6.default.createElement(
     StatusChip,
     {
       tone: userAuthed ? "ok" : "idle",
@@ -1312,7 +1627,7 @@ function ConsoleApp({ connection, openSession }) {
       tip: userAuthed ? `${snapshot.userAuth.user?.email || snapshot.userAuth.user?.openId || "\u5DF2\u6388\u6743"}` : "\u672A\u6388\u6743\u4E2A\u4EBA\u8EAB\u4EFD"
     },
     userAuthed ? snapshot.userAuth.user?.name || "\u5DF2\u6388\u6743" : "\u672A\u6388\u6743"
-  ), /* @__PURE__ */ import_react5.default.createElement(
+  ), /* @__PURE__ */ import_react6.default.createElement(
     "button",
     {
       type: "button",
@@ -1322,7 +1637,7 @@ function ConsoleApp({ connection, openSession }) {
       title: "\u5237\u65B0\u72B6\u6001"
     },
     loading ? "\u2026" : "\u21BB"
-  ))), /* @__PURE__ */ import_react5.default.createElement("main", { className: "fim-main" }, /* @__PURE__ */ import_react5.default.createElement("div", { className: "fim-canvas" }, notice && /* @__PURE__ */ import_react5.default.createElement("div", { className: "fim-toast", "data-tone": notice.tone }, /* @__PURE__ */ import_react5.default.createElement("span", null, notice.text), /* @__PURE__ */ import_react5.default.createElement("button", { type: "button", className: "fim-btn fim-btn-sm fim-btn-ghost", onClick: () => setNotice(null) }, "\u2715")), !snapshot && loading ? /* @__PURE__ */ import_react5.default.createElement("div", { className: "fim-card" }, /* @__PURE__ */ import_react5.default.createElement("span", { className: "fim-muted" }, "\u52A0\u8F7D\u4E2D\u2026")) : /* @__PURE__ */ import_react5.default.createElement(import_react5.default.Fragment, null, view === "access" && /* @__PURE__ */ import_react5.default.createElement(AccessView, { connection, snapshot, onRefresh: refresh, onNotify: notify }), view === "bot" && /* @__PURE__ */ import_react5.default.createElement(BotView, { connection, snapshot, openSession, onRefresh: refresh, onNotify: notify }), view === "skills" && /* @__PURE__ */ import_react5.default.createElement(SkillsView, { connection, snapshot, onRefresh: refresh, onNotify: notify })))));
+  ))), /* @__PURE__ */ import_react6.default.createElement("main", { className: "fim-main" }, /* @__PURE__ */ import_react6.default.createElement("div", { className: "fim-canvas" }, notice && /* @__PURE__ */ import_react6.default.createElement("div", { className: "fim-toast", "data-tone": notice.tone }, /* @__PURE__ */ import_react6.default.createElement("span", null, notice.text), /* @__PURE__ */ import_react6.default.createElement("button", { type: "button", className: "fim-btn fim-btn-sm fim-btn-ghost", onClick: () => setNotice(null) }, "\u2715")), !snapshot && loading ? /* @__PURE__ */ import_react6.default.createElement("div", { className: "fim-card" }, /* @__PURE__ */ import_react6.default.createElement("span", { className: "fim-muted" }, "\u52A0\u8F7D\u4E2D\u2026")) : /* @__PURE__ */ import_react6.default.createElement(import_react6.default.Fragment, null, view === "access" && /* @__PURE__ */ import_react6.default.createElement(AccessView, { connection, snapshot, onRefresh: refresh, onNotify: notify }), view === "bot" && /* @__PURE__ */ import_react6.default.createElement(BotView, { connection, snapshot, openSession, onRefresh: refresh, onNotify: notify }), view === "avatar" && /* @__PURE__ */ import_react6.default.createElement(AvatarView, { connection, snapshot, openSession, onRefresh: refresh, onNotify: notify }), view === "skills" && /* @__PURE__ */ import_react6.default.createElement(SkillsView, { connection, snapshot, onRefresh: refresh, onNotify: notify })))));
 }
 
 // client/index.jsx
@@ -1336,7 +1651,7 @@ function createPlugin() {
       }
       ctx.slots.inject("main", () => ctx.slots.register(
         { name: "main", key: "feishu-im" },
-        () => /* @__PURE__ */ import_react6.default.createElement(
+        () => /* @__PURE__ */ import_react7.default.createElement(
           ConsoleApp,
           {
             connection,

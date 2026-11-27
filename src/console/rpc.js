@@ -32,6 +32,7 @@ export const RPC_METHODS = Object.freeze({
   BINDING_LIST: 'binding.list',
   BINDING_SET: 'binding.set',
   SKILL_MANAGE: 'skill.manage',
+  AVATAR_MANAGE: 'avatar.manage',
 });
 
 function ok(value) {
@@ -179,6 +180,7 @@ export function createConsoleRpcHandler({
           app,
           hasSecret,
           bot: connectors.bot.getStatus(),
+          avatar: connectors.avatar?.status?.() ?? null,
           registration: core.registration.status(),
           userAuth: core.userAuth.status(),
           bindings: connectors.router.listBindings(),
@@ -223,6 +225,7 @@ export function createConsoleRpcHandler({
 
       case RPC_METHODS.APP_UPDATE: {
         if (input.clear === true) {
+          await connectors.avatar?.updateConfig?.({ enabled: false, directEnabled: false }).catch(() => undefined);
           await connectors.bot.stop().catch(() => undefined);
           await core.userAuth.revoke().catch(() => undefined);
           await core.configStore.clearApp();
@@ -346,8 +349,9 @@ export function createConsoleRpcHandler({
           return ok({ userAuth: core.userAuth.status() });
         }
         if (action === 'revoke') {
+          await connectors.avatar?.updateConfig?.({ enabled: false, directEnabled: false }).catch(() => undefined);
           const status = await core.userAuth.revoke();
-          return ok({ userAuth: status });
+          return ok({ userAuth: status, avatar: connectors.avatar?.status?.() ?? null });
         }
         return fail('bad-request', `未知 user.auth action: ${action}`);
       }
@@ -440,6 +444,53 @@ export function createConsoleRpcHandler({
           return ok({ boundSkills: savedApp.boundSkills });
         }
         return fail('bad-request', `未知 skill.manage action: ${action}`);
+      }
+
+      case RPC_METHODS.AVATAR_MANAGE: {
+        const avatar = connectors.avatar;
+        if (!avatar) return fail('unavailable', '分身轮询模块未加载');
+        const action = cleanStr(input.action) || 'status';
+        if (action === 'status') {
+          return ok({ avatar: avatar.status() });
+        }
+        if (action === 'config') {
+          const updated = await avatar.updateConfig(input);
+          return ok({ avatar: updated });
+        }
+        if (action === 'poll') {
+          const result = await avatar.pollOnce();
+          return ok({ result, avatar: avatar.status() });
+        }
+        if (action === 'flush') {
+          const result = await avatar.flush(cleanStr(input.chatId) || null);
+          return ok({ result, avatar: avatar.status() });
+        }
+        if (action === 'discover') {
+          const groups = await avatar.discoverGroups({
+            query: cleanStr(input.query),
+            limit: input.limit,
+          });
+          return ok({ groups });
+        }
+        if (action === 'add_group') {
+          const updated = await avatar.addGroup({
+            chatId: input.chatId,
+            title: cleanStr(input.title),
+            mode: cleanStr(input.mode) || 'mention',
+            keywords: Array.isArray(input.keywords) ? input.keywords : [],
+            replyToBots: input.replyToBots === true,
+          });
+          return ok({ avatar: updated });
+        }
+        if (action === 'update_group') {
+          const updated = await avatar.updateGroup(input.chatId, input);
+          return ok({ avatar: updated });
+        }
+        if (action === 'remove_group') {
+          const updated = await avatar.removeGroup(input.chatId);
+          return ok({ avatar: updated });
+        }
+        return fail('bad-request', `未知 avatar.manage action: ${action}`);
       }
 
       default:

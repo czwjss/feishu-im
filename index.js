@@ -57,12 +57,16 @@ export async function apply(ctx, config = {}) {
     skillCtx.effect(() => dispose, 'feishu-im: skills provider');
   });
 
-  // Minimal per-session source header (only active for Feishu-bound sessions)
+  // Minimal per-session source header (only active for Feishu Bot or Avatar sessions)
   ctx.inject(['systemPrompt'], (promptCtx) => {
     promptCtx.systemPrompt.context({
       name: 'feishu-im:source',
       order: 120,
-      text: (assembly) => connectors.router.contextForSession(assembly?.agent?.session?.id),
+      text: (assembly) => {
+        const sid = assembly?.agent?.session?.id;
+        return connectors.router.contextForSession(sid)
+          || connectors.avatar.dispatcher.contextForSession(sid);
+      },
     });
   });
 
@@ -111,6 +115,9 @@ export async function apply(ctx, config = {}) {
       logger.warn?.('[feishu-im] initial bot connect failed:', err?.message);
     });
   }
+
+  // Start User Avatar poller if enabled in config
+  connectors.avatar.start();
 
   return { core, skills, connectors, rpcHandler };
 }

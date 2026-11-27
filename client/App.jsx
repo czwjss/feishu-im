@@ -5,6 +5,7 @@ import { CONSOLE_CSS } from './styles.js';
 import { StatusChip } from './ui.jsx';
 import { AccessView } from './AccessView.jsx';
 import { BotView } from './BotView.jsx';
+import { AvatarView } from './AvatarView.jsx';
 import { SkillsView } from './SkillsView.jsx';
 
 export function FeishuIcon({ size = 20 }) {
@@ -24,6 +25,7 @@ export function FeishuIcon({ size = 20 }) {
 const VIEWS = [
   { id: 'access', label: '接入' },
   { id: 'bot', label: '会话与策略' },
+  { id: 'avatar', label: '分身' },
   { id: 'skills', label: '技能工坊' },
 ];
 
@@ -125,6 +127,7 @@ export function ConsoleApp({ connection, openSession }) {
             <>
               {view === 'access' && <AccessView connection={connection} snapshot={snapshot} onRefresh={refresh} onNotify={notify} />}
               {view === 'bot' && <BotView connection={connection} snapshot={snapshot} openSession={openSession} onRefresh={refresh} onNotify={notify} />}
+              {view === 'avatar' && <AvatarView connection={connection} snapshot={snapshot} openSession={openSession} onRefresh={refresh} onNotify={notify} />}
               {view === 'skills' && <SkillsView connection={connection} snapshot={snapshot} onRefresh={refresh} onNotify={notify} />}
             </>
           )}
