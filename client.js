@@ -416,7 +416,7 @@ var CONSOLE_CSS = `
   font-weight: 550;
   white-space: nowrap;
 }
-.fim-btn:hover:not(:disabled) { background: var(--fim-subtle); }
+.fim-btn:hover:not(:disabled) { background: var(--fim-subtle); text-decoration: none; }
 .fim-root .fim-btn-primary {
   border-color: transparent;
   background: var(--fim-brand);
@@ -596,9 +596,10 @@ function AccessView({ connection, snapshot, onRefresh, onNotify }) {
   const app = snapshot?.app ?? null;
   const presets = snapshot?.presets?.items ?? [];
   const [brand, setBrand] = import_react2.default.useState(app?.brand ?? "feishu");
-  const [preset, setPreset] = import_react2.default.useState("all");
+  const [preset, setPreset] = import_react2.default.useState("quick");
   const [includeSendAsUser, setIncludeSendAsUser] = import_react2.default.useState(true);
   const [reg, setReg] = import_react2.default.useState(snapshot?.registration ?? { state: "idle" });
+  const [showDenseQr, setShowDenseQr] = import_react2.default.useState(false);
   const [showAppAdvanced, setShowAppAdvanced] = import_react2.default.useState(false);
   const [showManual, setShowManual] = import_react2.default.useState(false);
   const [manualAppId, setManualAppId] = import_react2.default.useState(app?.appId ?? "");
@@ -689,7 +690,7 @@ function AccessView({ connection, snapshot, onRefresh, onNotify }) {
       })
     },
     busy === "reg" ? "\u751F\u6210\u4E2D\u2026" : app ? "\u626B\u7801\u5347\u7EA7\u6743\u9650" : "\u626B\u7801\u4E00\u952E\u63A5\u5165"
-  ), app && /* @__PURE__ */ import_react2.default.createElement(
+  ), app && launcherUrls?.all && /* @__PURE__ */ import_react2.default.createElement("a", { className: "fim-btn", href: launcherUrls.all, target: "_blank", rel: "noreferrer" }, "\u4E00\u952E\u5F00\u901A\u5168\u91CF\u6743\u9650"), app && /* @__PURE__ */ import_react2.default.createElement(
     "button",
     {
       type: "button",
@@ -719,7 +720,24 @@ function AccessView({ connection, snapshot, onRefresh, onNotify }) {
       onClick: () => setShowManual((v) => !v)
     },
     "\u624B\u52A8\u51ED\u8BC1"
-  )), reg?.state === "pending" && /* @__PURE__ */ import_react2.default.createElement("div", { className: "fim-qr" }, reg.qrDataUrl && /* @__PURE__ */ import_react2.default.createElement("img", { src: reg.qrDataUrl, alt: "\u5E94\u7528\u626B\u7801\u4E8C\u7EF4\u7801" }), /* @__PURE__ */ import_react2.default.createElement("div", { className: "fim-stack", style: { gap: 6 } }, /* @__PURE__ */ import_react2.default.createElement("strong", null, "\u98DE\u4E66\u626B\u7801\u786E\u8BA4"), /* @__PURE__ */ import_react2.default.createElement("span", { className: "fim-muted" }, reg.statusHint || "waiting_scan", reg.addonsSummary ? ` \xB7 ${reg.addonsSummary.tenantScopes} \u79DF\u6237 / ${reg.addonsSummary.userScopes} \u7528\u6237` : ""), /* @__PURE__ */ import_react2.default.createElement("div", { className: "fim-row" }, reg.qrUrl && /* @__PURE__ */ import_react2.default.createElement("a", { className: "fim-btn fim-btn-sm", href: reg.qrUrl, target: "_blank", rel: "noreferrer" }, "\u7F51\u9875\u6253\u5F00"), /* @__PURE__ */ import_react2.default.createElement(
+  )), reg?.state === "pending" && /* @__PURE__ */ import_react2.default.createElement("div", { className: "fim-qr" }, reg.qrDataUrl && (!reg.qrTooDense || showDenseQr) && /* @__PURE__ */ import_react2.default.createElement("img", { src: reg.qrDataUrl, alt: "\u5E94\u7528\u626B\u7801\u4E8C\u7EF4\u7801" }), /* @__PURE__ */ import_react2.default.createElement("div", { className: "fim-stack", style: { gap: 6 } }, /* @__PURE__ */ import_react2.default.createElement("strong", null, reg.qrTooDense ? "\u5728\u6D4F\u89C8\u5668\u6253\u5F00\u786E\u8BA4\u9875" : "\u98DE\u4E66\u626B\u7801\u786E\u8BA4"), /* @__PURE__ */ import_react2.default.createElement("span", { className: "fim-muted" }, reg.qrTooDense ? "\u5168\u91CF\u6743\u9650\u94FE\u63A5\u8F83\u957F\uFF0C\u76F4\u63A5\u70B9\u51FB\u7F51\u9875\u6253\u5F00\u66F4\u5FEB" : reg.addonsSummary?.mode === "quick" ? "\u98DE\u4E66\u5E73\u53F0\u9ED8\u8BA4\u6A21\u677F \xB7 \u63A5\u5165\u540E\u53EF\u4E00\u952E\u8865\u5F00\u5168\u91CF 21 \u57DF" : `${reg.addonsSummary?.tenantScopes ?? 0} \u79DF\u6237 / ${reg.addonsSummary?.userScopes ?? 0} \u7528\u6237`), /* @__PURE__ */ import_react2.default.createElement("div", { className: "fim-row" }, reg.qrUrl && /* @__PURE__ */ import_react2.default.createElement(
+    "a",
+    {
+      className: `fim-btn fim-btn-sm ${reg.qrTooDense ? "fim-btn-primary" : ""}`,
+      href: reg.qrUrl,
+      target: "_blank",
+      rel: "noreferrer"
+    },
+    "\u7F51\u9875\u6253\u5F00"
+  ), reg.qrTooDense && /* @__PURE__ */ import_react2.default.createElement(
+    "button",
+    {
+      type: "button",
+      className: "fim-btn fim-btn-sm fim-btn-ghost",
+      onClick: () => setShowDenseQr((v) => !v)
+    },
+    showDenseQr ? "\u9690\u85CF\u4E8C\u7EF4\u7801" : "\u663E\u793A\u4E8C\u7EF4\u7801"
+  ), /* @__PURE__ */ import_react2.default.createElement(
     "button",
     {
       type: "button",
@@ -727,10 +745,11 @@ function AccessView({ connection, snapshot, onRefresh, onNotify }) {
       onClick: () => run("reg-cancel", async () => {
         const res = await callRpc(connection, "app.register", { action: "cancel" });
         setReg(res.registration);
+        setShowDenseQr(false);
       })
     },
     "\u53D6\u6D88"
-  )))), showAppAdvanced && /* @__PURE__ */ import_react2.default.createElement("div", { className: "fim-drawer" }, /* @__PURE__ */ import_react2.default.createElement("div", { className: "fim-grid-2" }, /* @__PURE__ */ import_react2.default.createElement("div", { className: "fim-field" }, /* @__PURE__ */ import_react2.default.createElement("span", { className: "fim-label" }, "\u5F00\u653E\u5E73\u53F0"), /* @__PURE__ */ import_react2.default.createElement("select", { className: "fim-select", value: brand, onChange: (e) => setBrand(e.target.value) }, /* @__PURE__ */ import_react2.default.createElement("option", { value: "feishu" }, "\u98DE\u4E66\u4E2D\u56FD"), /* @__PURE__ */ import_react2.default.createElement("option", { value: "lark" }, "Lark \u56FD\u9645"))), /* @__PURE__ */ import_react2.default.createElement("div", { className: "fim-field" }, /* @__PURE__ */ import_react2.default.createElement("span", { className: "fim-label" }, "\u6743\u9650\u6863\u4F4D", activePresetMeta && /* @__PURE__ */ import_react2.default.createElement(Tip, { text: `\u79DF\u6237 ${activePresetMeta.tenantScopes} \u9879 \xB7 \u7528\u6237 ${includeSendAsUser ? activePresetMeta.userScopes : activePresetMeta.userScopesWithoutSendAsUser} \u9879 \xB7 \u4E8B\u4EF6 ${activePresetMeta.events} \u9879` })), /* @__PURE__ */ import_react2.default.createElement("select", { className: "fim-select", value: preset, onChange: (e) => setPreset(e.target.value) }, presets.map((p) => /* @__PURE__ */ import_react2.default.createElement("option", { key: p.id, value: p.id }, p.label))))), /* @__PURE__ */ import_react2.default.createElement("label", { className: "fim-toggle" }, /* @__PURE__ */ import_react2.default.createElement("input", { type: "checkbox", checked: includeSendAsUser, onChange: (e) => setIncludeSendAsUser(e.target.checked) }), /* @__PURE__ */ import_react2.default.createElement("span", null, "\u5305\u542B ", /* @__PURE__ */ import_react2.default.createElement("code", null, "im:message.send_as_user")), /* @__PURE__ */ import_react2.default.createElement(Tip, { text: "\u5141\u8BB8\u4EE5\u4E2A\u4EBA\u8EAB\u4EFD\u5BF9\u5916\u53D1\u6D88\u606F\uFF1B\u82E5\u4F01\u4E1A\u9650\u5236\u8BE5\u6743\u9650\u5BA1\u6838\u53EF\u53D6\u6D88\u52FE\u9009" })), app && /* @__PURE__ */ import_react2.default.createElement("div", { className: "fim-row" }, launcherUrls?.all && /* @__PURE__ */ import_react2.default.createElement("a", { className: "fim-btn fim-btn-sm", href: launcherUrls.all, target: "_blank", rel: "noreferrer" }, "\u4E00\u952E\u5F00\u901A\u5168\u91CF"), launcherUrls?.core && /* @__PURE__ */ import_react2.default.createElement("a", { className: "fim-btn fim-btn-sm", href: launcherUrls.core, target: "_blank", rel: "noreferrer" }, "\u4E00\u952E\u5F00\u901A\u6838\u5FC3"), !confirmClear ? /* @__PURE__ */ import_react2.default.createElement("button", { type: "button", className: "fim-btn fim-btn-sm fim-btn-danger", onClick: () => setConfirmClear(true) }, "\u89E3\u7ED1\u5E94\u7528") : /* @__PURE__ */ import_react2.default.createElement(import_react2.default.Fragment, null, /* @__PURE__ */ import_react2.default.createElement(
+  )))), showAppAdvanced && /* @__PURE__ */ import_react2.default.createElement("div", { className: "fim-drawer" }, /* @__PURE__ */ import_react2.default.createElement("div", { className: "fim-grid-2" }, /* @__PURE__ */ import_react2.default.createElement("div", { className: "fim-field" }, /* @__PURE__ */ import_react2.default.createElement("span", { className: "fim-label" }, "\u5F00\u653E\u5E73\u53F0"), /* @__PURE__ */ import_react2.default.createElement("select", { className: "fim-select", value: brand, onChange: (e) => setBrand(e.target.value) }, /* @__PURE__ */ import_react2.default.createElement("option", { value: "feishu" }, "\u98DE\u4E66\u4E2D\u56FD"), /* @__PURE__ */ import_react2.default.createElement("option", { value: "lark" }, "Lark \u56FD\u9645"))), /* @__PURE__ */ import_react2.default.createElement("div", { className: "fim-field" }, /* @__PURE__ */ import_react2.default.createElement("span", { className: "fim-label" }, "\u6743\u9650\u6863\u4F4D", activePresetMeta && /* @__PURE__ */ import_react2.default.createElement(Tip, { text: `\u79DF\u6237 ${activePresetMeta.tenantScopes} \u9879 \xB7 \u7528\u6237 ${includeSendAsUser ? activePresetMeta.userScopes : activePresetMeta.userScopesWithoutSendAsUser} \u9879 \xB7 \u4E8B\u4EF6 ${activePresetMeta.events} \u9879` })), /* @__PURE__ */ import_react2.default.createElement("select", { className: "fim-select", value: preset, onChange: (e) => setPreset(e.target.value) }, /* @__PURE__ */ import_react2.default.createElement("option", { value: "quick" }, "\u626B\u7801\u901F\u914D\uFF08\u63A8\u8350 \xB7 \u5E73\u53F0\u9ED8\u8BA4\u6A21\u677F\uFF09"), presets.map((p) => /* @__PURE__ */ import_react2.default.createElement("option", { key: p.id, value: p.id }, p.label))))), /* @__PURE__ */ import_react2.default.createElement("label", { className: "fim-toggle" }, /* @__PURE__ */ import_react2.default.createElement("input", { type: "checkbox", checked: includeSendAsUser, onChange: (e) => setIncludeSendAsUser(e.target.checked) }), /* @__PURE__ */ import_react2.default.createElement("span", null, "\u5305\u542B ", /* @__PURE__ */ import_react2.default.createElement("code", null, "im:message.send_as_user")), /* @__PURE__ */ import_react2.default.createElement(Tip, { text: "\u5141\u8BB8\u4EE5\u4E2A\u4EBA\u8EAB\u4EFD\u5BF9\u5916\u53D1\u6D88\u606F\uFF1B\u82E5\u4F01\u4E1A\u9650\u5236\u8BE5\u6743\u9650\u5BA1\u6838\u53EF\u53D6\u6D88\u52FE\u9009" })), app && /* @__PURE__ */ import_react2.default.createElement("div", { className: "fim-row" }, launcherUrls?.all && /* @__PURE__ */ import_react2.default.createElement("a", { className: "fim-btn fim-btn-sm", href: launcherUrls.all, target: "_blank", rel: "noreferrer" }, "\u4E00\u952E\u5F00\u901A\u5168\u91CF"), launcherUrls?.core && /* @__PURE__ */ import_react2.default.createElement("a", { className: "fim-btn fim-btn-sm", href: launcherUrls.core, target: "_blank", rel: "noreferrer" }, "\u4E00\u952E\u5F00\u901A\u6838\u5FC3"), !confirmClear ? /* @__PURE__ */ import_react2.default.createElement("button", { type: "button", className: "fim-btn fim-btn-sm fim-btn-danger", onClick: () => setConfirmClear(true) }, "\u89E3\u7ED1\u5E94\u7528") : /* @__PURE__ */ import_react2.default.createElement(import_react2.default.Fragment, null, /* @__PURE__ */ import_react2.default.createElement(
     "button",
     {
       type: "button",

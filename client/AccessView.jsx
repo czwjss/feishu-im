@@ -14,9 +14,10 @@ export function AccessView({ connection, snapshot, onRefresh, onNotify }) {
   const presets = snapshot?.presets?.items ?? [];
 
   const [brand, setBrand] = React.useState(app?.brand ?? 'feishu');
-  const [preset, setPreset] = React.useState('all');
+  const [preset, setPreset] = React.useState('quick');
   const [includeSendAsUser, setIncludeSendAsUser] = React.useState(true);
   const [reg, setReg] = React.useState(snapshot?.registration ?? { state: 'idle' });
+  const [showDenseQr, setShowDenseQr] = React.useState(false);
   const [showAppAdvanced, setShowAppAdvanced] = React.useState(false);
   const [showManual, setShowManual] = React.useState(false);
   const [manualAppId, setManualAppId] = React.useState(app?.appId ?? '');
@@ -135,6 +136,12 @@ export function AccessView({ connection, snapshot, onRefresh, onNotify }) {
             {busy === 'reg' ? '生成中…' : (app ? '扫码升级权限' : '扫码一键接入')}
           </button>
 
+          {app && launcherUrls?.all && (
+            <a className="fim-btn" href={launcherUrls.all} target="_blank" rel="noreferrer">
+              一键开通全量权限
+            </a>
+          )}
+
           {app && (
             <button
               type="button"
@@ -170,18 +177,37 @@ export function AccessView({ connection, snapshot, onRefresh, onNotify }) {
 
         {reg?.state === 'pending' && (
           <div className="fim-qr">
-            {reg.qrDataUrl && <img src={reg.qrDataUrl} alt="应用扫码二维码" />}
+            {reg.qrDataUrl && (!reg.qrTooDense || showDenseQr) && (
+              <img src={reg.qrDataUrl} alt="应用扫码二维码" />
+            )}
             <div className="fim-stack" style={{ gap: 6 }}>
-              <strong>飞书扫码确认</strong>
+              <strong>{reg.qrTooDense ? '在浏览器打开确认页' : '飞书扫码确认'}</strong>
               <span className="fim-muted">
-                {reg.statusHint || 'waiting_scan'}
-                {reg.addonsSummary ? ` · ${reg.addonsSummary.tenantScopes} 租户 / ${reg.addonsSummary.userScopes} 用户` : ''}
+                {reg.qrTooDense
+                  ? '全量权限链接较长，直接点击网页打开更快'
+                  : (reg.addonsSummary?.mode === 'quick'
+                    ? '飞书平台默认模板 · 接入后可一键补开全量 21 域'
+                    : `${reg.addonsSummary?.tenantScopes ?? 0} 租户 / ${reg.addonsSummary?.userScopes ?? 0} 用户`)}
               </span>
               <div className="fim-row">
                 {reg.qrUrl && (
-                  <a className="fim-btn fim-btn-sm" href={reg.qrUrl} target="_blank" rel="noreferrer">
+                  <a
+                    className={`fim-btn fim-btn-sm ${reg.qrTooDense ? 'fim-btn-primary' : ''}`}
+                    href={reg.qrUrl}
+                    target="_blank"
+                    rel="noreferrer"
+                  >
                     网页打开
                   </a>
+                )}
+                {reg.qrTooDense && (
+                  <button
+                    type="button"
+                    className="fim-btn fim-btn-sm fim-btn-ghost"
+                    onClick={() => setShowDenseQr((v) => !v)}
+                  >
+                    {showDenseQr ? '隐藏二维码' : '显示二维码'}
+                  </button>
                 )}
                 <button
                   type="button"
@@ -189,6 +215,7 @@ export function AccessView({ connection, snapshot, onRefresh, onNotify }) {
                   onClick={() => run('reg-cancel', async () => {
                     const res = await callRpc(connection, 'app.register', { action: 'cancel' });
                     setReg(res.registration);
+                    setShowDenseQr(false);
                   })}
                 >
                   取消
@@ -214,6 +241,7 @@ export function AccessView({ connection, snapshot, onRefresh, onNotify }) {
                   {activePresetMeta && <Tip text={`租户 ${activePresetMeta.tenantScopes} 项 · 用户 ${includeSendAsUser ? activePresetMeta.userScopes : activePresetMeta.userScopesWithoutSendAsUser} 项 · 事件 ${activePresetMeta.events} 项`} />}
                 </span>
                 <select className="fim-select" value={preset} onChange={(e) => setPreset(e.target.value)}>
+                  <option value="quick">扫码速配（推荐 · 平台默认模板）</option>
                   {presets.map((p) => <option key={p.id} value={p.id}>{p.label}</option>)}
                 </select>
               </div>

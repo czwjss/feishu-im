@@ -20,7 +20,11 @@ export class AppRegistrationService {
   constructor({
     configStore,
     registerAppImpl = lark.registerApp,
-    qrCodeImpl = (url) => QRCode.toDataURL(url, { width: 360, margin: 2, errorCorrectionLevel: 'L' }),
+    qrCodeImpl = (url) => QRCode.toDataURL(url, {
+      width: 320,
+      margin: 2,
+      errorCorrectionLevel: url.length > 600 ? 'L' : 'M',
+    }),
     fetchImpl = globalThis.fetch,
     onRegistered = null,
     logger = console,
@@ -42,7 +46,7 @@ export class AppRegistrationService {
     return {
       sessionId,
       state,
-      ...(qrUrl ? { qrUrl } : {}),
+      ...(qrUrl ? { qrUrl, qrTooDense: qrUrl.length > 600 } : {}),
       ...(qrDataUrl ? { qrDataUrl } : {}),
       ...(expireAt ? { expireAt } : {}),
       ...(statusHint ? { statusHint } : {}),
@@ -69,30 +73,45 @@ export class AppRegistrationService {
    */
   async begin({
     brand = BRANDS.FEISHU,
-    preset = SCOPE_PRESETS.ALL,
+    preset = SCOPE_PRESETS.QUICK,
     domains = null,
     includeSendAsUser = true,
     appId = null,
     createOnly = false,
-    appPreset = { name: '{user} 的 DSH 飞书助手', desc: 'DeepSeek Harness 飞书插件' },
+    appPreset = null,
   } = {}) {
     if (this.#current?.state === 'pending') {
       this.#current.controller.abort();
     }
 
-    const { catalog, source: catalogSource } = await syncRemoteScopes({
-      brand,
-      fetchImpl: this.#fetchImpl,
-    });
-    const addons = buildRegisterAddons({ preset, domains, includeSendAsUser, catalog });
-    const addonsSummary = {
-      catalogVersion: catalog.version,
-      catalogSource,
-      tenantScopes: addons.scopes.tenant.length,
-      userScopes: addons.scopes.user.length,
-      events: addons.events.items.tenant.length,
-      callbacks: addons.callbacks.items.length,
-    };
+    const usePlatformDefault = preset === SCOPE_PRESETS.QUICK && !(Array.isArray(domains) && domains.length > 0);
+    const { catalog, source: catalogSource } = usePlatformDefault
+      ? { catalog: { version: 'platform-default' }, source: 'platform' }
+      : await syncRemoteScopes({
+        brand,
+        fetchImpl: this.#fetchImpl,
+      });
+    const addons = usePlatformDefault
+      ? null
+      : buildRegisterAddons({ preset, domains, includeSendAsUser, catalog });
+    const addonsSummary = addons
+      ? {
+        catalogVersion: catalog.version,
+        catalogSource,
+        tenantScopes: addons.scopes.tenant.length,
+        userScopes: addons.scopes.user.length,
+        events: addons.events.items.tenant.length,
+        callbacks: addons.callbacks.items.length,
+      }
+      : {
+        catalogVersion: 'platform-default',
+        catalogSource: 'platform',
+        mode: 'quick',
+        tenantScopes: 0,
+        userScopes: 0,
+        events: 0,
+        callbacks: 0,
+      };
 
     const controller = new AbortController();
     const session = {
@@ -124,8 +143,8 @@ export class AppRegistrationService {
       domain: ep.accountsDomain,
       source: 'dsh-feishu-im',
       signal: controller.signal,
-      appPreset,
-      addons,
+      ...(appPreset ? { appPreset } : {}),
+      ...(addons ? { addons } : {}),
       ...(appId ? { appId } : {}),
       ...(createOnly ? { createOnly: true } : {}),
       onQRCodeReady: (info) => {

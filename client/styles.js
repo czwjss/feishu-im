@@ -359,7 +359,7 @@ export const CONSOLE_CSS = `
   font-weight: 550;
   white-space: nowrap;
 }
-.fim-btn:hover:not(:disabled) { background: var(--fim-subtle); }
+.fim-btn:hover:not(:disabled) { background: var(--fim-subtle); text-decoration: none; }
 .fim-root .fim-btn-primary {
   border-color: transparent;
   background: var(--fim-brand);

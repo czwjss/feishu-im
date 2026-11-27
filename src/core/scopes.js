@@ -17,6 +17,7 @@ const REMOTE_TIMEOUT_MS = 2_000;
 const REMOTE_CACHE_TTL_MS = 60 * 60 * 1_000;
 
 export const SCOPE_PRESETS = Object.freeze({
+  QUICK: 'quick',
   ALL: 'all',
   CORE: 'core',
   MIN: 'min',
