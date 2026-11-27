@@ -13,6 +13,55 @@ export function botStateLabel(state) {
   }
 }
 
+/* ─── Crisp 16px SVG Icon Set (zero runtime dependencies) ─── */
+const ICON_PATHS = {
+  plug: '<path d="M12 22v-5"/><path d="M9 8V2"/><path d="M15 8V2"/><path d="M18 8v5a4 4 0 0 1-4 4h-4a4 4 0 0 1-4-4V8Z"/>',
+  bot: '<path d="M12 8V4H8"/><rect width="16" height="12" x="4" y="8" rx="2"/><path d="M2 14h2"/><path d="M20 14h2"/><path d="M15 13v2"/><path d="M9 13v2"/>',
+  user: '<path d="M19 21v-2a4 4 0 0 0-4-4H9a4 4 0 0 0-4 4v2"/><circle cx="12" cy="7" r="4"/>',
+  radio: '<path d="M4.9 19.1C1 15.2 1 8.8 4.9 4.9"/><path d="M7.8 16.2c-2.3-2.3-2.3-6.1 0-8.5"/><circle cx="12" cy="12" r="2"/><path d="M16.2 7.8c2.3 2.3 2.3 6.1 0 8.5"/><path d="M19.1 4.9C23 8.8 23 15.1 19.1 19"/>',
+  sparkles: '<path d="M9.937 15.5A2 2 0 0 0 8.5 14.063l-6.135-1.582a.5.5 0 0 1 0-.962L8.5 9.936A2 2 0 0 0 9.937 8.5l1.582-6.135a.5.5 0 0 1 .963 0L14.063 8.5A2 2 0 0 0 15.5 9.937l6.135 1.581a.5.5 0 0 1 0 .964L15.5 14.063a2 2 0 0 0-1.437 1.437l-1.582 6.135a.5.5 0 0 1-.963 0z"/>',
+  qr: '<rect width="5" height="5" x="3" y="3" rx="1"/><rect width="5" height="5" x="16" y="3" rx="1"/><rect width="5" height="5" x="3" y="16" rx="1"/><path d="M21 16h-3a2 2 0 0 0-2 2v3"/><path d="M21 21v.01"/><path d="M12 7v3a2 2 0 0 1-2 2H7"/><path d="M3 12h.01"/><path d="M12 3h.01"/><path d="M12 16v.01"/><path d="M16 12h1"/><path d="M21 12v.01"/><path d="M12 21v-1"/>',
+  shield: '<path d="M20 13c0 5-3.5 7.5-7.66 8.95a1 1 0 0 1-.67-.01C7.5 20.5 4 18 4 13V6a1 1 0 0 1 1-1c2 0 4.5-1.2 6.24-2.72a1.17 1.17 0 0 1 1.52 0C14.51 3.81 17 5 19 5a1 1 0 0 1 1 1z"/>',
+  refresh: '<path d="M3 12a9 9 0 0 1 9-9 9.75 9.75 0 0 1 6.74 2.74L21 8"/><path d="M21 3v5h-5"/><path d="M21 12a9 9 0 0 1-9 9 9.75 9.75 0 0 1-6.74-2.74L3 16"/><path d="M8 16H3v5"/>',
+  sliders: '<line x1="21" x2="14" y1="4" y2="4"/><line x1="10" x2="3" y1="4" y2="4"/><line x1="21" x2="12" y1="12" y2="12"/><line x1="8" x2="3" y1="12" y2="12"/><line x1="21" x2="16" y1="20" y2="20"/><line x1="12" x2="3" y1="20" y2="20"/><line x1="14" x2="14" y1="2" y2="6"/><line x1="8" x2="8" y1="10" y2="14"/><line x1="16" x2="16" y1="18" y2="22"/>',
+  key: '<circle cx="7.5" cy="15.5" r="5.5"/><path d="m21 2-9.6 9.6"/><path d="m15.5 7.5 3 3L22 7l-3-3"/>',
+  search: '<circle cx="11" cy="11" r="8"/><path d="m21 21-4.3-4.3"/>',
+  plus: '<path d="M5 12h14"/><path d="M12 5v14"/>',
+  trash: '<path d="M3 6h18"/><path d="M19 6v14c0 1-1 2-2 2H7c-1 0-2-1-2-2V6"/><path d="M8 6V4c0-1 1-2 2-2h4c1 0 2 1 2 2v2"/>',
+  check: '<path d="M20 6 9 17l-5-5"/>',
+  x: '<path d="M18 6 6 18"/><path d="m6 6 12 12"/>',
+  chevronDown: '<path d="m6 9 6 6 6-6"/>',
+  external: '<path d="M15 3h6v6"/><path d="M10 14 21 3"/><path d="M18 13v6a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h6"/>',
+  send: '<path d="m22 2-7 20-4-9-9-4Z"/><path d="M22 2 11 13"/>',
+  copy: '<rect width="14" height="14" x="8" y="8" rx="2" ry="2"/><path d="M4 16c-1.1 0-2-.9-2-2V4c0-1.1.9-2 2-2h10c1.1 0 2 .9 2 2"/>',
+  chat: '<path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z"/>',
+  alert: '<circle cx="12" cy="12" r="10"/><line x1="12" x2="12" y1="8" y2="12"/><line x1="12" x2="12.01" y1="16" y2="16"/>',
+  save: '<path d="M15.2 3a2 2 0 0 1 1.4.6l3.8 3.8a2 2 0 0 1 .6 1.4V19a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2z"/><path d="M17 21v-7a1 1 0 0 0-1-1H8a1 1 0 0 0-1 1v7"/><path d="M7 3v4a1 1 0 0 0 1 1h7"/>',
+  activity: '<path d="M22 12h-2.48a2 2 0 0 0-1.93 1.46l-2.35 8.36a.25.25 0 0 1-.48 0L9.24 2.18a.25.25 0 0 0-.48 0l-2.35 8.36A2 2 0 0 1 4.49 12H2"/>',
+  code: '<polyline points="16 18 22 12 16 6"/><polyline points="8 6 2 12 8 18"/>',
+};
+
+export function Icon({ name, size = 14, className = '', style }) {
+  const html = ICON_PATHS[name];
+  if (!html) return null;
+  return (
+    <svg
+      width={size}
+      height={size}
+      viewBox="0 0 24 24"
+      fill="none"
+      stroke="currentColor"
+      strokeWidth="1.9"
+      strokeLinecap="round"
+      strokeLinejoin="round"
+      aria-hidden="true"
+      className={className}
+      style={{ flexShrink: 0, display: 'inline-block', ...style }}
+      dangerouslySetInnerHTML={{ __html: html }}
+    />
+  );
+}
+
 /**
  * Compact hover/focus tooltip (`?` badge or wrapping any child) to keep UI free of static text walls.
  */
@@ -30,12 +79,230 @@ export function Tip({ text, align = 'center', pos = 'bottom', children }) {
   );
 }
 
-export function StatusChip({ tone = 'idle', tip, align = 'center', pos = 'bottom', children }) {
+export function StatusChip({ tone = 'idle', pulse = false, tip, align = 'center', pos = 'bottom', children }) {
   const chip = (
-    <span className="fim-chip" data-tone={tone}>
+    <span className="fim-chip" data-tone={tone} data-pulse={pulse ? 'true' : undefined}>
       <span className="fim-dot" />
       {children}
     </span>
   );
   return tip ? <Tip text={tip} align={align} pos={pos}>{chip}</Tip> : chip;
+}
+
+/**
+ * Pill Switch control replacing raw browser checkboxes.
+ */
+export function Switch({ checked, onChange, disabled = false, size = 'md', label, tip, id }) {
+  const handleToggle = () => {
+    if (!disabled) onChange?.(!checked);
+  };
+  return (
+    <span className="fim-switch-wrap" data-disabled={disabled ? 'true' : undefined}>
+      <button
+        id={id}
+        type="button"
+        role="switch"
+        aria-checked={checked === true}
+        aria-label={typeof label === 'string' ? label : undefined}
+        className="fim-switch"
+        data-size={size}
+        disabled={disabled}
+        onClick={handleToggle}
+      >
+        <span className="fim-switch-thumb" />
+      </button>
+      {label && <span onClick={handleToggle}>{label}</span>}
+      {tip && <Tip text={tip} />}
+    </span>
+  );
+}
+
+/**
+ * Inline segmented toggle for 2-3 mutually exclusive choices (e.g., queue/steer, all/allowlist).
+ */
+export function Segmented({ value, options, onChange, disabled = false, ariaLabel }) {
+  return (
+    <div className="fim-seg-inline" role="radiogroup" aria-label={ariaLabel}>
+      {options.map((opt) => {
+        const active = opt.value === value;
+        return (
+          <button
+            key={opt.value}
+            type="button"
+            role="radio"
+            aria-checked={active}
+            data-active={active ? 'true' : undefined}
+            className="fim-seg-btn"
+            disabled={disabled || opt.disabled}
+            onClick={() => onChange?.(opt.value)}
+          >
+            {opt.icon && <Icon name={opt.icon} size={13} />}
+            <span>{opt.label}</span>
+          </button>
+        );
+      })}
+    </div>
+  );
+}
+
+/**
+ * Custom accessible Popover Select replacing native browser <select>.
+ * Automatically enables inline search filtering when there are > 7 options.
+ */
+export function Select({
+  value,
+  options = [],
+  onChange,
+  placeholder = '请选择',
+  disabled = false,
+  size = 'md',
+  searchable,
+  align = 'left',
+  ariaLabel,
+  style,
+}) {
+  const [open, setOpen] = React.useState(false);
+  const [dir, setDir] = React.useState('down');
+  const [query, setQuery] = React.useState('');
+  const wrapRef = React.useRef(null);
+  const searchRef = React.useRef(null);
+
+  const selected = options.find((o) => o.value === value);
+  const showSearch = searchable ?? options.length > 7;
+
+  const toggleOpen = () => {
+    if (disabled) return;
+    setOpen((prev) => {
+      if (!prev && wrapRef.current && typeof window !== 'undefined') {
+        const rect = wrapRef.current.getBoundingClientRect();
+        const below = window.innerHeight - rect.bottom;
+        const above = rect.top;
+        setDir(below < 240 && above > below ? 'up' : 'down');
+      }
+      return !prev;
+    });
+  };
+
+  React.useEffect(() => {
+    if (!open) return undefined;
+    const onDocClick = (e) => {
+      if (wrapRef.current && !wrapRef.current.contains(e.target)) {
+        setOpen(false);
+      }
+    };
+    const onKey = (e) => {
+      if (e.key === 'Escape') setOpen(false);
+    };
+    document.addEventListener('mousedown', onDocClick);
+    document.addEventListener('keydown', onKey);
+    return () => {
+      document.removeEventListener('mousedown', onDocClick);
+      document.removeEventListener('keydown', onKey);
+    };
+  }, [open]);
+
+  React.useEffect(() => {
+    if (open && showSearch) {
+      setTimeout(() => searchRef.current?.focus?.(), 10);
+    } else if (!open) {
+      setQuery('');
+    }
+  }, [open, showSearch]);
+
+  const filtered = React.useMemo(() => {
+    const q = query.trim().toLowerCase();
+    if (!q) return options;
+    return options.filter((o) => (
+      String(o.label ?? '').toLowerCase().includes(q)
+      || String(o.value ?? '').toLowerCase().includes(q)
+      || String(o.meta ?? '').toLowerCase().includes(q)
+    ));
+  }, [options, query]);
+
+  return (
+    <div ref={wrapRef} className="fim-sel" style={style}>
+      <button
+        type="button"
+        className="fim-sel-trigger"
+        data-size={size}
+        aria-haspopup="listbox"
+        aria-expanded={open}
+        aria-label={ariaLabel}
+        disabled={disabled}
+        onClick={toggleOpen}
+      >
+        <span className="fim-sel-val" data-placeholder={!selected ? 'true' : undefined}>
+          {selected ? selected.label : placeholder}
+        </span>
+        <span className="fim-sel-chev">
+          <Icon name="chevronDown" size={14} />
+        </span>
+      </button>
+
+      {open && (
+        <div className="fim-sel-pop" data-dir={dir} data-align={align} role="listbox" aria-label={ariaLabel}>
+          {showSearch && (
+            <div className="fim-sel-search">
+              <div className="fim-input-wrap">
+                <span className="fim-input-icon"><Icon name="search" size={13} /></span>
+                <input
+                  ref={searchRef}
+                  className="fim-input fim-input-sm"
+                  placeholder="筛选选项…"
+                  value={query}
+                  onChange={(e) => setQuery(e.target.value)}
+                />
+              </div>
+            </div>
+          )}
+          <div className="fim-sel-list">
+            {filtered.length === 0 ? (
+              <div className="fim-muted" style={{ padding: '10px 8px', textAlign: 'center' }}>无匹配项</div>
+            ) : filtered.map((opt) => {
+              const isSel = opt.value === value;
+              return (
+                <button
+                  key={String(opt.value)}
+                  type="button"
+                  role="option"
+                  aria-selected={isSel}
+                  className="fim-sel-opt"
+                  disabled={opt.disabled}
+                  onClick={() => {
+                    onChange?.(opt.value);
+                    setOpen(false);
+                  }}
+                >
+                  <span className="fim-sel-opt-label">{opt.label}</span>
+                  {opt.meta && <span className="fim-sel-opt-meta">{opt.meta}</span>}
+                  {isSel && <Icon name="check" size={13} />}
+                </button>
+              );
+            })}
+          </div>
+        </div>
+      )}
+    </div>
+  );
+}
+
+/**
+ * Click-to-copy compact inline button for IDs (e.g. App ID).
+ */
+export function CopyButton({ text, title = '复制' }) {
+  const [copied, setCopied] = React.useState(false);
+  return (
+    <button
+      type="button"
+      className="fim-btn fim-btn-ghost fim-btn-sm fim-btn-icon"
+      title={copied ? '已复制' : title}
+      onClick={() => {
+        navigator?.clipboard?.writeText?.(text).catch(() => {});
+        setCopied(true);
+        setTimeout(() => setCopied(false), 1500);
+      }}
+    >
+      <Icon name={copied ? 'check' : 'copy'} size={13} style={copied ? { color: 'var(--fim-ok)' } : undefined} />
+    </button>
+  );
 }

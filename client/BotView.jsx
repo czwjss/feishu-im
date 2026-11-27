@@ -1,6 +1,6 @@
 import React from 'react';
 import { callRpc } from './rpc.js';
-import { StatusChip, Tip, botStateLabel } from './ui.jsx';
+import { Icon, Segmented, Select, StatusChip, Switch, Tip, botStateLabel } from './ui.jsx';
 
 function toFormState(app) {
   return {
@@ -28,6 +28,21 @@ function toneOf(state) {
   if (state === 'error') return 'err';
   return 'idle';
 }
+
+const BUSY_OPTIONS = [
+  { value: 'queue', label: '排队等待' },
+  { value: 'steer', label: '实时引导' },
+];
+
+const ACCESS_OPTIONS = [
+  { value: 'all', label: '全部成员' },
+  { value: 'allowlist', label: '仅白名单' },
+];
+
+const CHAT_TYPE_OPTIONS = [
+  { value: 'group', label: '群聊' },
+  { value: 'p2p', label: '私聊' },
+];
 
 export function BotView({ connection, snapshot, openSession, onRefresh, onNotify }) {
   const app = snapshot?.app ?? null;
@@ -67,6 +82,45 @@ export function BotView({ connection, snapshot, openSession, onRefresh, onNotify
     return m;
   }, [catalogs.sessions]);
 
+  const sessionBaseOptions = React.useMemo(() => (
+    (catalogs.sessions ?? [])
+      .map((s) => {
+        const id = s?.sessionId ?? s?.id;
+        return id ? { value: id, label: s.title || id } : null;
+      })
+      .filter(Boolean)
+  ), [catalogs.sessions]);
+
+  const modelOptions = React.useMemo(() => [
+    { value: '', label: '跟随 DSH 默认' },
+    ...(catalogs.models ?? [])
+      .map((m) => {
+        const provider = m?.provider ?? '';
+        const model = m?.model ?? m?.id ?? '';
+        if (!provider || !model) return null;
+        return { value: `${provider}::${model}`, label: m.label || `${provider} / ${model}` };
+      })
+      .filter(Boolean),
+  ], [catalogs.models]);
+
+  const permissionOptions = React.useMemo(() => [
+    { value: '', label: '跟随 DSH 默认' },
+    ...(catalogs.permissionPresets ?? []).map((p) => ({
+      value: p.value,
+      label: p.label || p.value,
+    })),
+  ], [catalogs.permissionPresets]);
+
+  const agentPresetOptions = React.useMemo(() => {
+    const list = (catalogs.agentPresets ?? [])
+      .map((p) => {
+        const v = p?.value ?? p?.id ?? p?.name ?? '';
+        return v ? { value: v, label: p?.label || p?.name || v } : null;
+      })
+      .filter(Boolean);
+    return [{ value: '', label: '默认 Agent' }, ...list];
+  }, [catalogs.agentPresets]);
+
   const savePolicy = (e) => {
     e.preventDefault();
     if (!app) return;
@@ -104,12 +158,17 @@ export function BotView({ connection, snapshot, openSession, onRefresh, onNotify
       <section className="fim-card">
         <div className="fim-card-head">
           <h2 className="fim-card-title">
-            会话路由
-            <span className="fim-chip">{bindings.length}</span>
+            <span className="fim-icon-badge"><Icon name="chat" size={14.5} /></span>
+            <span>会话路由</span>
+            <span className="fim-chip fim-chip-sm">{bindings.length}</span>
             <Tip align="left" text="在飞书私聊或 @ 机器人后自动建绑定；可切换目标 Session 或预设 /new 目录" />
           </h2>
           <div className="fim-row">
-            <StatusChip tone={toneOf(bot.state)} tip={`进行中 ${bot.activeTurns ?? 0} 轮 · 待处理卡片 ${bot.pendingInteractions ?? 0}`}>
+            <StatusChip
+              tone={toneOf(bot.state)}
+              pulse={bot.state === 'connected'}
+              tip={`进行中 ${bot.activeTurns ?? 0} 轮 · 待处理卡片 ${bot.pendingInteractions ?? 0}`}
+            >
               {botStateLabel(bot.state)}
             </StatusChip>
             <button
@@ -122,19 +181,25 @@ export function BotView({ connection, snapshot, openSession, onRefresh, onNotify
                 await onRefresh();
               })}
             >
-              {busy === 'reconnect' ? '重连中…' : '重连'}
+              <Icon name="refresh" size={12.5} className={busy === 'reconnect' ? 'fim-spin' : ''} />
+              <span>{busy === 'reconnect' ? '重连中…' : '重连'}</span>
             </button>
             <button
               type="button"
-              className="fim-btn fim-btn-sm fim-btn-ghost"
+              className="fim-btn fim-btn-sm fim-btn-soft"
               onClick={() => setShowAddBind((v) => !v)}
             >
-              {showAddBind ? '收起' : '+ 手动绑定'}
+              <Icon name={showAddBind ? 'x' : 'plus'} size={12.5} />
+              <span>{showAddBind ? '收起' : '手动绑定'}</span>
             </button>
           </div>
         </div>
 
-        {bot.lastError && <div className="fim-toast" data-tone="err"><span>{bot.lastError}</span></div>}
+        {bot.lastError && (
+          <div className="fim-toast" data-tone="err">
+            <span className="fim-toast-body"><Icon name="alert" size={14} /><span>{bot.lastError}</span></span>
+          </div>
+        )}
 
         {showAddBind && (
           <form
@@ -158,33 +223,54 @@ export function BotView({ connection, snapshot, openSession, onRefresh, onNotify
             }}
           >
             <div className="fim-row">
-              <input className="fim-input" style={{ flex: 1, minWidth: 160 }} placeholder="chat_id (oc_...)" value={newChatId} onChange={(e) => setNewChatId(e.target.value)} />
-              <select className="fim-select" style={{ width: 92 }} value={newChatType} onChange={(e) => setNewChatType(e.target.value)}>
-                <option value="group">群聊</option>
-                <option value="p2p">私聊</option>
-              </select>
-              <select className="fim-select" style={{ flex: 1, minWidth: 180 }} value={newSessionId} onChange={(e) => setNewSessionId(e.target.value)}>
-                <option value="">选择 Session</option>
-                {(catalogs.sessions ?? []).map((s) => {
-                  const id = s?.sessionId ?? s?.id;
-                  return id ? <option key={id} value={id}>{s.title || id}</option> : null;
-                })}
-              </select>
-              <button type="submit" className="fim-btn fim-btn-primary fim-btn-sm" disabled={!newChatId.trim() || !newSessionId.trim()}>
-                绑定
+              <input
+                className="fim-input"
+                style={{ flex: 1, minWidth: 160 }}
+                placeholder="chat_id (oc_...)"
+                value={newChatId}
+                onChange={(e) => setNewChatId(e.target.value)}
+              />
+              <Select
+                value={newChatType}
+                options={CHAT_TYPE_OPTIONS}
+                onChange={setNewChatType}
+                searchable={false}
+                style={{ width: 96 }}
+                ariaLabel="会话类型"
+              />
+              <Select
+                value={newSessionId}
+                options={sessionBaseOptions}
+                placeholder="选择目标 Session"
+                onChange={setNewSessionId}
+                searchable
+                style={{ flex: 1.2, minWidth: 190 }}
+                ariaLabel="目标 Session"
+              />
+              <button type="submit" className="fim-btn fim-btn-primary" disabled={!newChatId.trim() || !newSessionId.trim()}>
+                <Icon name="check" size={13.5} />
+                <span>绑定</span>
               </button>
             </div>
           </form>
         )}
 
         {bindings.length === 0 ? (
-          <div className="fim-muted" style={{ padding: '6px 0' }}>暂无会话记录</div>
+          <div className="fim-empty">
+            <span className="fim-empty-icon"><Icon name="chat" size={16} /></span>
+            <span>暂无飞书会话路由，在飞书私聊或 @ 机器人后将自动出现在这里</span>
+          </div>
         ) : (
           <div className="fim-stack" style={{ gap: 8 }}>
             {bindings.map((b) => {
               const sess = b.sessionId ? sessionMap.get(b.sessionId) : null;
               const wsVal = wsDrafts[b.chatId] ?? b.nextWorkspace ?? '';
               const wsChanged = wsVal !== (b.nextWorkspace ?? '');
+              const rowSessionOptions = [
+                { value: '', label: '未绑定（自动新建）' },
+                ...(b.sessionId && !sess ? [{ value: b.sessionId, label: b.sessionId }] : []),
+                ...sessionBaseOptions,
+              ];
               return (
                 <div key={b.chatId} className="fim-binding-row">
                   <div style={{ minWidth: 0 }}>
@@ -192,37 +278,29 @@ export function BotView({ connection, snapshot, openSession, onRefresh, onNotify
                       <strong style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
                         {b.title || '未命名会话'}
                       </strong>
-                      <span className="fim-chip" style={{ padding: '1px 7px', fontSize: 11 }}>{b.chatType}</span>
+                      <span className="fim-chip fim-chip-sm">{b.chatType === 'p2p' ? '私聊' : '群聊'}</span>
                     </div>
-                    <div className="fim-muted"><code>{b.chatId}</code></div>
+                    <div className="fim-muted" style={{ marginTop: 2 }}><code>{b.chatId}</code></div>
                   </div>
 
-                  <select
-                    className="fim-select"
+                  <Select
+                    size="sm"
                     value={b.sessionId ?? ''}
-                    aria-label="绑定 Session"
-                    onChange={(e) => {
-                      const val = e.target.value;
-                      run(`bind:${b.chatId}`, async () => {
-                        await callRpc(connection, 'binding.set', val
-                          ? { action: 'bind', chatId: b.chatId, sessionId: val, chatType: b.chatType }
-                          : { action: 'unbind', chatId: b.chatId });
-                        onNotify('ok', val ? '已切换绑定' : '已解绑');
-                        await onRefresh();
-                      });
-                    }}
-                  >
-                    <option value="">未绑定（自动新建）</option>
-                    {b.sessionId && !sess && <option value={b.sessionId}>{b.sessionId}</option>}
-                    {(catalogs.sessions ?? []).map((s) => {
-                      const id = s?.sessionId ?? s?.id;
-                      return id ? <option key={id} value={id}>{s.title || id}</option> : null;
+                    options={rowSessionOptions}
+                    searchable
+                    ariaLabel="绑定 Session"
+                    onChange={(val) => run(`bind:${b.chatId}`, async () => {
+                      await callRpc(connection, 'binding.set', val
+                        ? { action: 'bind', chatId: b.chatId, sessionId: val, chatType: b.chatType }
+                        : { action: 'unbind', chatId: b.chatId });
+                      onNotify('ok', val ? '已切换绑定' : '已解绑');
+                      await onRefresh();
                     })}
-                  </select>
+                  />
 
                   <div className="fim-row" style={{ gap: 5, flexWrap: 'nowrap' }}>
                     <input
-                      className="fim-input"
+                      className="fim-input fim-input-sm"
                       placeholder="/new 工作目录"
                       value={wsVal}
                       onChange={(e) => setWsDrafts((p) => ({ ...p, [b.chatId]: e.target.value }))}
@@ -249,7 +327,8 @@ export function BotView({ connection, snapshot, openSession, onRefresh, onNotify
                   <div className="fim-row" style={{ justifyContent: 'flex-end' }}>
                     {b.sessionId && typeof openSession === 'function' && (
                       <button type="button" className="fim-btn fim-btn-sm" onClick={() => openSession(b.sessionId)}>
-                        打开
+                        <Icon name="external" size={12} />
+                        <span>打开</span>
                       </button>
                     )}
                     {b.sessionId && (
@@ -277,7 +356,8 @@ export function BotView({ connection, snapshot, openSession, onRefresh, onNotify
       <section className="fim-card">
         <div className="fim-card-head">
           <h2 className="fim-card-title">
-            机器人策略
+            <span className="fim-icon-badge" data-tone="violet"><Icon name="sliders" size={14.5} /></span>
+            <span>机器人策略</span>
             <Tip align="left" text="修改后点击保存统一生效，不会自动提交覆盖草稿" />
           </h2>
         </div>
@@ -297,53 +377,50 @@ export function BotView({ connection, snapshot, openSession, onRefresh, onNotify
 
             <div className="fim-field">
               <span className="fim-label">默认模型</span>
-              <select className="fim-select" value={form.modelKey} onChange={(e) => set('modelKey', e.target.value)} disabled={!app}>
-                <option value="">跟随 DSH 默认</option>
-                {(catalogs.models ?? []).map((m) => {
-                  const provider = m?.provider ?? '';
-                  const model = m?.model ?? m?.id ?? '';
-                  if (!provider || !model) return null;
-                  const key = `${provider}::${model}`;
-                  return <option key={key} value={key}>{m.label || `${provider} / ${model}`}</option>;
-                })}
-              </select>
+              <Select
+                value={form.modelKey}
+                options={modelOptions}
+                onChange={(val) => set('modelKey', val)}
+                disabled={!app}
+                searchable
+                ariaLabel="默认模型"
+              />
             </div>
 
             <div className="fim-field">
               <span className="fim-label">权限档位 <Tip text="只读档位下飞书工具会自动拦截所有写操作" /></span>
-              <select className="fim-select" value={form.permissionPreset} onChange={(e) => set('permissionPreset', e.target.value)} disabled={!app}>
-                <option value="">跟随 DSH 默认</option>
-                {(catalogs.permissionPresets ?? []).map((p) => (
-                  <option key={p.value} value={p.value}>{p.label || p.value}</option>
-                ))}
-              </select>
+              <Select
+                value={form.permissionPreset}
+                options={permissionOptions}
+                onChange={(val) => set('permissionPreset', val)}
+                disabled={!app}
+                ariaLabel="权限档位"
+              />
             </div>
 
             <div className="fim-field">
               <span className="fim-label">Agent 预设</span>
-              <input className="fim-input" list="fim-agent-list" placeholder="默认 Agent" value={form.agentPreset} onChange={(e) => set('agentPreset', e.target.value)} disabled={!app} />
-              <datalist id="fim-agent-list">
-                {(catalogs.agentPresets ?? []).map((p) => {
-                  const v = p?.value ?? p?.id ?? p?.name ?? '';
-                  return v ? <option key={v} value={v} /> : null;
-                })}
-              </datalist>
+              {agentPresetOptions.length > 1 ? (
+                <Select
+                  value={form.agentPreset}
+                  options={agentPresetOptions}
+                  onChange={(val) => set('agentPreset', val)}
+                  disabled={!app}
+                  ariaLabel="Agent 预设"
+                />
+              ) : (
+                <input className="fim-input" placeholder="默认 Agent" value={form.agentPreset} onChange={(e) => set('agentPreset', e.target.value)} disabled={!app} />
+              )}
             </div>
 
             <div className="fim-field">
-              <span className="fim-label">繁忙处理 <Tip text="queue：等待上轮完成后执行；steer：实时插入引导当前轮" /></span>
-              <select className="fim-select" value={form.busyMode} onChange={(e) => set('busyMode', e.target.value)} disabled={!app}>
-                <option value="queue">排队等待 (queue)</option>
-                <option value="steer">实时引导 (steer)</option>
-              </select>
+              <span className="fim-label">繁忙处理 <Tip text="排队等待：等上轮完成后执行；实时引导：插入引导当前轮" /></span>
+              <Segmented value={form.busyMode} options={BUSY_OPTIONS} onChange={(v) => set('busyMode', v)} disabled={!app} ariaLabel="繁忙处理" />
             </div>
 
             <div className="fim-field">
               <span className="fim-label">群聊准入</span>
-              <select className="fim-select" value={form.groupAccess} onChange={(e) => set('groupAccess', e.target.value)} disabled={!app}>
-                <option value="all">全部成员</option>
-                <option value="allowlist">仅白名单</option>
-              </select>
+              <Segmented value={form.groupAccess} options={ACCESS_OPTIONS} onChange={(v) => set('groupAccess', v)} disabled={!app} ariaLabel="群聊准入" />
             </div>
           </div>
 
@@ -360,30 +437,42 @@ export function BotView({ connection, snapshot, openSession, onRefresh, onNotify
             </div>
           </div>
 
-          <div className="fim-row" style={{ gap: 16 }}>
-            <label className="fim-toggle">
-              <input type="checkbox" checked={form.reactionEnabled} onChange={(e) => set('reactionEnabled', e.target.checked)} disabled={!app} />
-              <span>处理中表情</span>
-            </label>
+          <div className="fim-row" style={{ gap: 18 }}>
+            <Switch
+              checked={form.reactionEnabled}
+              onChange={(v) => set('reactionEnabled', v)}
+              disabled={!app}
+              label="处理中表情"
+            />
             {form.reactionEnabled && (
-              <input className="fim-input" style={{ width: 112 }} value={form.reactionEmoji} onChange={(e) => set('reactionEmoji', e.target.value)} disabled={!app} aria-label="表情" />
+              <input
+                className="fim-input fim-input-sm"
+                style={{ width: 112 }}
+                value={form.reactionEmoji}
+                onChange={(e) => set('reactionEmoji', e.target.value)}
+                disabled={!app}
+                aria-label="表情"
+              />
             )}
-            <label className="fim-toggle">
-              <input type="checkbox" checked={form.respondToBotMessages} onChange={(e) => set('respondToBotMessages', e.target.checked)} disabled={!app} />
-              <span>响应其他机器人</span>
-              <Tip text="默认关闭，防止机器人互相循环触发" />
-            </label>
+            <Switch
+              checked={form.respondToBotMessages}
+              onChange={(v) => set('respondToBotMessages', v)}
+              disabled={!app}
+              label="响应其他机器人"
+              tip="默认关闭，防止机器人互相循环触发"
+            />
           </div>
 
           {dirty && (
             <div className="fim-savebar">
-              <span style={{ fontWeight: 560, color: 'var(--fim-brand)' }}>存在未保存修改</span>
+              <span style={{ fontWeight: 580, color: 'var(--fim-brand)' }}>存在未保存修改</span>
               <div className="fim-row">
                 <button type="button" className="fim-btn fim-btn-sm fim-btn-ghost" onClick={() => { setForm(toFormState(app)); setDirty(false); }}>
                   放弃
                 </button>
                 <button type="submit" className="fim-btn fim-btn-sm fim-btn-primary" disabled={busy === 'save'}>
-                  {busy === 'save' ? '保存中…' : '保存策略'}
+                  <Icon name="save" size={13} />
+                  <span>{busy === 'save' ? '保存中…' : '保存策略'}</span>
                 </button>
               </div>
             </div>

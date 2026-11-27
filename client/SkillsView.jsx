@@ -1,6 +1,6 @@
 import React from 'react';
 import { callRpc } from './rpc.js';
-import { Tip } from './ui.jsx';
+import { Icon, Select, Tip } from './ui.jsx';
 
 const NEW_TEMPLATE = (name = 'feishu-custom-skill') => `---
 name: ${name}
@@ -54,6 +54,15 @@ export function SkillsView({ connection, snapshot, onRefresh, onNotify }) {
     return [...set].sort();
   }, [skillData.bundled, skillData.custom]);
 
+  const scopeOptions = React.useMemo(() => [
+    { value: 'default', label: '全部飞书会话（全局）' },
+    ...knownChats.map((b) => ({
+      value: b.chatId,
+      label: b.title || b.chatId,
+      meta: b.chatType === 'p2p' ? '私聊' : '群聊',
+    })),
+  ], [knownChats]);
+
   const run = async (key, fn) => {
     setBusy(key);
     try { await fn(); } catch (err) { onNotify('err', err?.message || String(err)); } finally { setBusy(''); }
@@ -98,7 +107,9 @@ export function SkillsView({ connection, snapshot, onRefresh, onNotify }) {
         <section className="fim-card" style={{ padding: 14, gap: 10 }}>
           <div className="fim-between">
             <span className="fim-section-label">
-              内置技能
+              <Icon name="sparkles" size={12.5} />
+              <span>内置技能</span>
+              <span className="fim-chip fim-chip-sm">{(skillData.bundled ?? []).length}</span>
               <Tip align="left" text="随插件注册到 ctx.skills；同名自定义技能会自动覆盖内置版本" />
             </span>
           </div>
@@ -112,7 +123,7 @@ export function SkillsView({ connection, snapshot, onRefresh, onNotify }) {
                   onClick={() => openSkill(s.name, 'bundled')}
                 >
                   <span className="fim-skill-name">{s.name}</span>
-                  {s.overridden && <span className="fim-chip" data-tone="brand" style={{ padding: '1px 6px', fontSize: 10.5 }}>已覆盖</span>}
+                  {s.overridden && <span className="fim-chip fim-chip-sm" data-tone="brand">已覆盖</span>}
                 </button>
               </Tip>
             ))}
@@ -122,13 +133,17 @@ export function SkillsView({ connection, snapshot, onRefresh, onNotify }) {
 
           <div className="fim-between">
             <span className="fim-section-label">
-              自定义
+              <Icon name="code" size={12.5} />
+              <span>自定义</span>
               <Tip align="left" text={`保存目录：${skillData.customDir}，修改后自动热重载`} />
             </span>
-            <button type="button" className="fim-btn fim-btn-primary fim-btn-sm" onClick={startNew}>+ 新建</button>
+            <button type="button" className="fim-btn fim-btn-primary fim-btn-sm" onClick={startNew}>
+              <Icon name="plus" size={12.5} />
+              <span>新建</span>
+            </button>
           </div>
           {(skillData.custom ?? []).length === 0 ? (
-            <div className="fim-muted" style={{ padding: '2px 4px' }}>暂无自定义技能</div>
+            <div className="fim-muted" style={{ padding: '4px 6px' }}>暂无自定义技能</div>
           ) : (
             <div className="fim-stack" style={{ gap: 3 }}>
               {(skillData.custom ?? []).map((s) => (
@@ -151,25 +166,20 @@ export function SkillsView({ connection, snapshot, onRefresh, onNotify }) {
         <section className="fim-card" style={{ padding: 14, gap: 10 }}>
           <div className="fim-between">
             <span className="fim-section-label">
-              优先技能
+              <Icon name="sliders" size={12.5} />
+              <span>优先技能</span>
               <Tip align="left" text="提示 Agent 在对应飞书会话里优先加载选中的技能；支持全局默认或按单群单独配置" />
             </span>
           </div>
 
-          <select
-            className="fim-select"
+          <Select
+            size="sm"
             value={bindScope}
-            onChange={(e) => setBindScope(e.target.value)}
+            options={scopeOptions}
+            onChange={setBindScope}
             disabled={!app}
-            aria-label="绑定范围"
-          >
-            <option value="default">全部飞书会话（全局）</option>
-            {knownChats.map((b) => (
-              <option key={b.chatId} value={b.chatId}>
-                {b.title || b.chatId} ({b.chatType})
-              </option>
-            ))}
-          </select>
+            ariaLabel="绑定范围"
+          />
 
           <div className="fim-row" style={{ gap: 6 }}>
             {allSkillNames.map((name) => {
@@ -183,7 +193,8 @@ export function SkillsView({ connection, snapshot, onRefresh, onNotify }) {
                   disabled={!app}
                   onClick={() => toggleScopeSkill(name)}
                 >
-                  {active ? '✓ ' : ''}{name}
+                  {active && <Icon name="check" size={11.5} />}
+                  <span>{name}</span>
                 </button>
               );
             })}
@@ -196,7 +207,8 @@ export function SkillsView({ connection, snapshot, onRefresh, onNotify }) {
               disabled={!app || busy === 'bind'}
               onClick={saveScopeBindings}
             >
-              {busy === 'bind' ? '保存中…' : '保存绑定'}
+              <Icon name="save" size={12.5} />
+              <span>{busy === 'bind' ? '保存中…' : '保存绑定'}</span>
             </button>
           )}
         </section>
@@ -205,9 +217,13 @@ export function SkillsView({ connection, snapshot, onRefresh, onNotify }) {
       {/* Right Pane: Skill Editor */}
       <section className="fim-card">
         {!selected ? (
-          <div className="fim-stack" style={{ alignItems: 'center', justifyContent: 'center', minHeight: 360, gap: 10 }}>
-            <span className="fim-muted">选择左侧技能查看或编辑</span>
-            <button type="button" className="fim-btn fim-btn-primary fim-btn-sm" onClick={startNew}>+ 新建技能</button>
+          <div className="fim-empty" style={{ minHeight: 380 }}>
+            <span className="fim-empty-icon"><Icon name="sparkles" size={18} /></span>
+            <span>选择左侧技能查看源码、派生覆盖，或新建自定义技能</span>
+            <button type="button" className="fim-btn fim-btn-primary fim-btn-sm" onClick={startNew}>
+              <Icon name="plus" size={12.5} />
+              <span>新建技能</span>
+            </button>
           </div>
         ) : (
           <form
@@ -247,7 +263,8 @@ export function SkillsView({ connection, snapshot, onRefresh, onNotify }) {
                 {loadedSource === 'custom' && !selected.isNew && (
                   !confirmDelete ? (
                     <button type="button" className="fim-btn fim-btn-sm fim-btn-danger" onClick={() => setConfirmDelete(true)}>
-                      删除
+                      <Icon name="trash" size={12.5} />
+                      <span>删除</span>
                     </button>
                   ) : (
                     <>
@@ -272,7 +289,8 @@ export function SkillsView({ connection, snapshot, onRefresh, onNotify }) {
                   )
                 )}
                 <button type="submit" className="fim-btn fim-btn-sm fim-btn-primary" disabled={busy === 'save'}>
-                  {busy === 'save' ? '保存中…' : (loadedSource === 'bundled' ? '派生覆盖' : '保存')}
+                  <Icon name="save" size={12.5} />
+                  <span>{busy === 'save' ? '保存中…' : (loadedSource === 'bundled' ? '派生覆盖' : '保存')}</span>
                 </button>
               </div>
             </div>

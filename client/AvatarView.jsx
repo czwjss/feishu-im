@@ -1,6 +1,6 @@
 import React from 'react';
 import { callRpc } from './rpc.js';
-import { StatusChip, Tip } from './ui.jsx';
+import { Icon, Select, StatusChip, Switch, Tip } from './ui.jsx';
 
 function shortClock(ms) {
   if (!ms) return '—';
@@ -22,6 +22,12 @@ function toWorkerForm(avatar) {
     agentPreset: w.agentPreset ?? '',
   };
 }
+
+const GROUP_MODE_OPTIONS = [
+  { value: 'mention', label: '仅 @我' },
+  { value: 'keyword', label: '关键词' },
+  { value: 'all', label: '全部消息' },
+];
 
 export function AvatarView({ connection, snapshot, openSession, onRefresh, onNotify }) {
   const avatar = snapshot?.avatar ?? null;
@@ -59,6 +65,26 @@ export function AvatarView({ connection, snapshot, openSession, onRefresh, onNot
     if (okText) onNotify('ok', okText);
     await onRefresh();
   });
+
+  const modelOptions = React.useMemo(() => [
+    { value: '', label: '跟随默认模型' },
+    ...(catalogs.models ?? [])
+      .map((m) => {
+        const provider = m?.provider ?? '';
+        const model = m?.model ?? m?.id ?? '';
+        if (!provider || !model) return null;
+        return { value: `${provider}::${model}`, label: m.label || `${provider} / ${model}` };
+      })
+      .filter(Boolean),
+  ], [catalogs.models]);
+
+  const permissionOptions = React.useMemo(() => [
+    { value: '', label: '跟随机器人默认' },
+    ...(catalogs.permissionPresets ?? []).map((p) => ({
+      value: p.value,
+      label: p.label || p.value,
+    })),
+  ], [catalogs.permissionPresets]);
 
   const saveAdvanced = (e) => {
     e.preventDefault();
@@ -103,12 +129,14 @@ export function AvatarView({ connection, snapshot, openSession, onRefresh, onNot
       <section className="fim-card">
         <div className="fim-card-head">
           <h2 className="fim-card-title">
-            分身轮询
+            <span className="fim-icon-badge" data-tone="ok"><Icon name="radio" size={14.5} /></span>
+            <span>分身轮询</span>
             <Tip align="left" text="以个人身份轮询新消息并防抖合批派给专属 DSH 会话；回复策略由 feishu-avatar-reply 技能驱动" />
           </h2>
           <div className="fim-row">
             <StatusChip
               tone={!authorized ? 'idle' : (avatar?.enabled ? 'ok' : 'idle')}
+              pulse={Boolean(authorized && avatar?.enabled)}
               align="right"
               tip={avatar?.lastCycleAt ? `上次轮询 ${shortClock(avatar.lastCycleAt)}` : '尚未执行轮询'}
             >
@@ -116,7 +144,7 @@ export function AvatarView({ connection, snapshot, openSession, onRefresh, onNot
             </StatusChip>
             <button
               type="button"
-              className="fim-btn fim-btn-sm"
+              className="fim-btn fim-btn-sm fim-btn-soft"
               disabled={!authorized || !avatar?.enabled || busy === 'poll'}
               onClick={() => run('poll', async () => {
                 const res = await callRpc(connection, 'avatar.manage', { action: 'poll' });
@@ -125,7 +153,8 @@ export function AvatarView({ connection, snapshot, openSession, onRefresh, onNot
                 await onRefresh();
               })}
             >
-              {busy === 'poll' ? '轮询中…' : '立即轮询'}
+              <Icon name="refresh" size={12.5} className={busy === 'poll' ? 'fim-spin' : ''} />
+              <span>{busy === 'poll' ? '轮询中…' : '立即轮询'}</span>
             </button>
             {totalPending > 0 && (
               <button
@@ -138,7 +167,8 @@ export function AvatarView({ connection, snapshot, openSession, onRefresh, onNot
                   await onRefresh();
                 })}
               >
-                派发全部 ({totalPending})
+                <Icon name="send" size={12.5} />
+                <span>派发全部 ({totalPending})</span>
               </button>
             )}
             <button
@@ -146,46 +176,48 @@ export function AvatarView({ connection, snapshot, openSession, onRefresh, onNot
               className="fim-btn fim-btn-sm fim-btn-ghost"
               onClick={() => setShowAdvanced((v) => !v)}
             >
-              {showAdvanced ? '收起参数' : '节拍与 Worker'}
+              <Icon name="sliders" size={12.5} />
+              <span>{showAdvanced ? '收起参数' : '节拍与 Worker'}</span>
             </button>
           </div>
         </div>
 
         {avatar?.lastCycleError && (
-          <div className="fim-toast" data-tone="err"><span>{avatar.lastCycleError}</span></div>
+          <div className="fim-toast" data-tone="err">
+            <span className="fim-toast-body"><Icon name="alert" size={14} /><span>{avatar.lastCycleError}</span></span>
+          </div>
         )}
 
-        <div className="fim-row" style={{ gap: 18 }}>
-          <label className="fim-toggle">
-            <input
-              type="checkbox"
+        <div className="fim-grid-3">
+          <div className="fim-switch-card" data-active={avatar?.enabled === true ? 'true' : undefined}>
+            <span style={{ fontWeight: 560 }}>总开关</span>
+            <Switch
               checked={avatar?.enabled === true}
               disabled={!authorized || busy === 'cfg'}
-              onChange={(e) => toggleConfig({ enabled: e.target.checked }, e.target.checked ? '已开启分身轮询' : '已暂停分身轮询')}
+              onChange={(checked) => toggleConfig({ enabled: checked }, checked ? '已开启分身轮询' : '已暂停分身轮询')}
             />
-            <span>总开关</span>
-          </label>
+          </div>
 
-          <label className="fim-toggle">
-            <input
-              type="checkbox"
+          <div className="fim-switch-card" data-active={avatar?.directEnabled === true ? 'true' : undefined}>
+            <span className="fim-row" style={{ gap: 5, fontWeight: 560 }}>
+              <span>监听活跃私聊</span>
+              <Tip text="按最近活跃时间自动发现私聊，从开启时刻起算；本人回复后自动清积压不抢答" />
+            </span>
+            <Switch
               checked={avatar?.directEnabled === true}
               disabled={!authorized || busy === 'cfg'}
-              onChange={(e) => toggleConfig({ directEnabled: e.target.checked }, e.target.checked ? '已开启活跃私聊监听（从当前时刻起）' : '已关闭私聊监听')}
+              onChange={(checked) => toggleConfig({ directEnabled: checked }, checked ? '已开启活跃私聊监听（从当前时刻起）' : '已关闭私聊监听')}
             />
-            <span>监听活跃私聊</span>
-            <Tip text="按最近活跃时间自动发现私聊，从开启时刻起算；本人回复后自动清积压不抢答" />
-          </label>
+          </div>
 
-          <label className="fim-toggle">
-            <input
-              type="checkbox"
+          <div className="fim-switch-card">
+            <span style={{ fontWeight: 560 }}>跳过免打扰</span>
+            <Switch
               checked={avatar?.excludeMuted !== false}
               disabled={!authorized || busy === 'cfg'}
-              onChange={(e) => toggleConfig({ excludeMuted: e.target.checked })}
+              onChange={(checked) => toggleConfig({ excludeMuted: checked })}
             />
-            <span>跳过免打扰</span>
-          </label>
+          </div>
         </div>
 
         {showAdvanced && (
@@ -205,12 +237,12 @@ export function AvatarView({ connection, snapshot, openSession, onRefresh, onNot
               </div>
               <div className="fim-field">
                 <span className="fim-label">Worker 权限档位 <Tip text="选择审批档位可在以本人名义发消息前先经确认" /></span>
-                <select className="fim-select" value={form.permissionPreset} onChange={(e) => set('permissionPreset', e.target.value)}>
-                  <option value="">跟随机器人默认</option>
-                  {(catalogs.permissionPresets ?? []).map((p) => (
-                    <option key={p.value} value={p.value}>{p.label || p.value}</option>
-                  ))}
-                </select>
+                <Select
+                  value={form.permissionPreset}
+                  options={permissionOptions}
+                  onChange={(val) => set('permissionPreset', val)}
+                  ariaLabel="Worker 权限档位"
+                />
               </div>
               <div className="fim-field">
                 <span className="fim-label">Worker 工作目录</span>
@@ -224,25 +256,25 @@ export function AvatarView({ connection, snapshot, openSession, onRefresh, onNot
               </div>
               <div className="fim-field">
                 <span className="fim-label">Worker 模型</span>
-                <select className="fim-select" value={form.modelKey} onChange={(e) => set('modelKey', e.target.value)}>
-                  <option value="">跟随默认模型</option>
-                  {(catalogs.models ?? []).map((m) => {
-                    const provider = m?.provider ?? '';
-                    const model = m?.model ?? m?.id ?? '';
-                    if (!provider || !model) return null;
-                    const key = `${provider}::${model}`;
-                    return <option key={key} value={key}>{m.label || `${provider} / ${model}`}</option>;
-                  })}
-                </select>
+                <Select
+                  value={form.modelKey}
+                  options={modelOptions}
+                  onChange={(val) => set('modelKey', val)}
+                  searchable
+                  ariaLabel="Worker 模型"
+                />
               </div>
             </div>
 
             {dirty && (
               <div className="fim-savebar">
-                <span style={{ fontWeight: 560, color: 'var(--fim-brand)' }}>参数未保存</span>
+                <span style={{ fontWeight: 580, color: 'var(--fim-brand)' }}>参数未保存</span>
                 <div className="fim-row">
                   <button type="button" className="fim-btn fim-btn-sm fim-btn-ghost" onClick={() => { setForm(toWorkerForm(avatar)); setDirty(false); }}>放弃</button>
-                  <button type="submit" className="fim-btn fim-btn-sm fim-btn-primary" disabled={busy === 'save-adv'}>保存参数</button>
+                  <button type="submit" className="fim-btn fim-btn-sm fim-btn-primary" disabled={busy === 'save-adv'}>
+                    <Icon name="save" size={13} />
+                    <span>保存参数</span>
+                  </button>
                 </div>
               </div>
             )}
@@ -254,8 +286,9 @@ export function AvatarView({ connection, snapshot, openSession, onRefresh, onNot
       <section className="fim-card">
         <div className="fim-card-head">
           <h2 className="fim-card-title">
-            监听列表
-            <span className="fim-chip">{chats.length}</span>
+            <span className="fim-icon-badge"><Icon name="chat" size={14.5} /></span>
+            <span>监听列表</span>
+            <span className="fim-chip fim-chip-sm">{chats.length}</span>
             <Tip align="left" text="群聊手动添加（最多 20 个）；私聊开启上方开关后自动按活跃度跟踪" />
           </h2>
           <button
@@ -268,37 +301,40 @@ export function AvatarView({ connection, snapshot, openSession, onRefresh, onNot
               if (next && candidates.length === 0) searchGroups();
             }}
           >
-            {showAddGroup ? '收起' : '+ 添加关注群'}
+            <Icon name={showAddGroup ? 'x' : 'plus'} size={13} />
+            <span>{showAddGroup ? '收起' : '添加关注群'}</span>
           </button>
         </div>
 
         {showAddGroup && (
           <div className="fim-drawer">
             <form className="fim-row" onSubmit={searchGroups}>
-              <input
-                className="fim-input"
-                style={{ flex: 1 }}
-                placeholder="搜索群名（留空列最近活跃群）"
-                value={groupQuery}
-                onChange={(e) => setGroupQuery(e.target.value)}
-              />
-              <button type="submit" className="fim-btn fim-btn-sm" disabled={busy === 'discover'}>
+              <div className="fim-input-wrap" style={{ flex: 1 }}>
+                <span className="fim-input-icon"><Icon name="search" size={13.5} /></span>
+                <input
+                  className="fim-input"
+                  placeholder="搜索群名（留空列最近活跃群）"
+                  value={groupQuery}
+                  onChange={(e) => setGroupQuery(e.target.value)}
+                />
+              </div>
+              <button type="submit" className="fim-btn" disabled={busy === 'discover'}>
                 {busy === 'discover' ? '搜索中…' : '搜索'}
               </button>
             </form>
             {candidates.length > 0 && (
-              <div className="fim-stack" style={{ gap: 5, maxHeight: 220, overflow: 'auto' }}>
+              <div className="fim-stack" style={{ gap: 6, maxHeight: 230, overflow: 'auto' }}>
                 {candidates.map((g) => {
                   const added = existingIds.has(g.chatId);
                   return (
-                    <div key={g.chatId} className="fim-between" style={{ padding: '6px 8px', borderRadius: 7, background: 'var(--fim-surface)' }}>
+                    <div key={g.chatId} className="fim-between" style={{ padding: '8px 10px', borderRadius: 8, background: 'var(--fim-surface)', border: '1px solid var(--fim-border)' }}>
                       <div style={{ minWidth: 0 }}>
                         <strong>{g.title || g.chatId}</strong>
                         <span className="fim-muted" style={{ marginLeft: 8 }}><code>{g.chatId}</code></span>
                       </div>
                       <button
                         type="button"
-                        className="fim-btn fim-btn-sm fim-btn-primary"
+                        className={`fim-btn fim-btn-sm ${added ? '' : 'fim-btn-primary'}`}
                         disabled={added || busy === `add:${g.chatId}`}
                         onClick={() => run(`add:${g.chatId}`, async () => {
                           await callRpc(connection, 'avatar.manage', {
@@ -322,7 +358,10 @@ export function AvatarView({ connection, snapshot, openSession, onRefresh, onNot
         )}
 
         {chats.length === 0 ? (
-          <div className="fim-muted" style={{ padding: '6px 0' }}>暂无监听会话</div>
+          <div className="fim-empty">
+            <span className="fim-empty-icon"><Icon name="radio" size={16} /></span>
+            <span>暂无监听会话，开启「监听活跃私聊」或点击右上角添加关注群</span>
+          </div>
         ) : (
           <div className="fim-stack" style={{ gap: 8 }}>
             {chats.map((c) => {
@@ -336,53 +375,50 @@ export function AvatarView({ connection, snapshot, openSession, onRefresh, onNot
                       <strong style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
                         {c.title || '未命名会话'}
                       </strong>
-                      <span className="fim-chip" style={{ padding: '1px 7px', fontSize: 11 }}>{c.chatType}</span>
+                      <span className="fim-chip fim-chip-sm">{isGroup ? '群聊' : '私聊'}</span>
                       {c.pendingCount > 0 && (
-                        <span className="fim-chip" data-tone="brand" style={{ padding: '1px 7px', fontSize: 11 }}>
+                        <span className="fim-chip fim-chip-sm" data-tone="brand">
                           待派发 {c.pendingCount}
                         </span>
                       )}
                     </div>
-                    <div className="fim-muted">
+                    <div className="fim-muted" style={{ marginTop: 2 }}>
                       <code>{c.chatId}</code>
                       {c.lastError && <span style={{ color: 'var(--fim-err)', marginLeft: 6 }}>{c.lastError}</span>}
                     </div>
                   </div>
 
                   {isGroup ? (
-                    <div className="fim-row" style={{ gap: 6 }}>
-                      <select
-                        className="fim-select"
-                        style={{ width: 110 }}
+                    <div className="fim-row" style={{ gap: 10 }}>
+                      <Select
+                        size="sm"
+                        style={{ width: 108 }}
                         value={c.mode}
-                        onChange={(e) => run(`mode:${c.chatId}`, async () => {
+                        options={GROUP_MODE_OPTIONS}
+                        searchable={false}
+                        ariaLabel="触发模式"
+                        onChange={(val) => run(`mode:${c.chatId}`, async () => {
                           await callRpc(connection, 'avatar.manage', {
                             action: 'update_group',
                             chatId: c.chatId,
-                            mode: e.target.value,
+                            mode: val,
                           });
                           await onRefresh();
                         })}
-                      >
-                        <option value="mention">仅 @我</option>
-                        <option value="keyword">关键词</option>
-                        <option value="all">全部消息</option>
-                      </select>
-                      <label className="fim-toggle" style={{ fontSize: 11.5 }}>
-                        <input
-                          type="checkbox"
-                          checked={c.replyToBots === true}
-                          onChange={(e) => run(`bot:${c.chatId}`, async () => {
-                            await callRpc(connection, 'avatar.manage', {
-                              action: 'update_group',
-                              chatId: c.chatId,
-                              replyToBots: e.target.checked,
-                            });
-                            await onRefresh();
-                          })}
-                        />
-                        <span>含机器人</span>
-                      </label>
+                      />
+                      <Switch
+                        size="sm"
+                        checked={c.replyToBots === true}
+                        label={<span style={{ fontSize: 12 }}>含机器人</span>}
+                        onChange={(checked) => run(`bot:${c.chatId}`, async () => {
+                          await callRpc(connection, 'avatar.manage', {
+                            action: 'update_group',
+                            chatId: c.chatId,
+                            replyToBots: checked,
+                          });
+                          await onRefresh();
+                        })}
+                      />
                     </div>
                   ) : (
                     <span className="fim-muted">私聊全部真人消息</span>
@@ -391,7 +427,7 @@ export function AvatarView({ connection, snapshot, openSession, onRefresh, onNot
                   {isGroup && c.mode === 'keyword' ? (
                     <div className="fim-row" style={{ gap: 4, flexWrap: 'nowrap' }}>
                       <input
-                        className="fim-input"
+                        className="fim-input fim-input-sm"
                         placeholder="关键词，逗号分隔"
                         value={kwVal}
                         onChange={(e) => setKwDrafts((p) => ({ ...p, [c.chatId]: e.target.value }))}
@@ -433,12 +469,14 @@ export function AvatarView({ connection, snapshot, openSession, onRefresh, onNot
                           await onRefresh();
                         })}
                       >
-                        立即处理
+                        <Icon name="send" size={12} />
+                        <span>处理</span>
                       </button>
                     )}
                     {c.sessionId && typeof openSession === 'function' && (
                       <button type="button" className="fim-btn fim-btn-sm" onClick={() => openSession(c.sessionId)}>
-                        打开
+                        <Icon name="external" size={12} />
+                        <span>打开</span>
                       </button>
                     )}
                     {isGroup && (

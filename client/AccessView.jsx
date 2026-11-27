@@ -1,6 +1,6 @@
 import React from 'react';
 import { callRpc } from './rpc.js';
-import { StatusChip, Tip } from './ui.jsx';
+import { CopyButton, Icon, Segmented, Select, StatusChip, Switch, Tip } from './ui.jsx';
 
 function shortTime(v) {
   if (!v) return '—';
@@ -8,6 +8,11 @@ function shortTime(v) {
   if (Number.isNaN(d.getTime())) return String(v);
   return `${d.getMonth() + 1}/${d.getDate()} ${String(d.getHours()).padStart(2, '0')}:${String(d.getMinutes()).padStart(2, '0')}`;
 }
+
+const BRAND_OPTIONS = [
+  { value: 'feishu', label: '飞书中国' },
+  { value: 'lark', label: 'Lark 国际' },
+];
 
 export function AccessView({ connection, snapshot, onRefresh, onNotify }) {
   const app = snapshot?.app ?? null;
@@ -82,17 +87,34 @@ export function AccessView({ connection, snapshot, onRefresh, onNotify }) {
   const launcherUrls = health?.launcherUrls ?? snapshot?.launcherUrls ?? null;
   const activePresetMeta = presets.find((p) => p.id === preset);
 
+  const appPresetOptions = React.useMemo(() => [
+    { value: 'quick', label: '扫码速配（推荐）', meta: '平台模板' },
+    ...presets.map((p) => ({
+      value: p.id,
+      label: p.label,
+      meta: `${p.tenantScopes}T / ${includeSendAsUser ? p.userScopes : p.userScopesWithoutSendAsUser}U`,
+    })),
+  ], [presets, includeSendAsUser]);
+
+  const userPresetOptions = React.useMemo(() => presets.map((p) => ({
+    value: p.id,
+    label: p.label,
+    meta: `${userSendAsUser ? p.userScopes : p.userScopesWithoutSendAsUser} 项`,
+  })), [presets, userSendAsUser]);
+
   return (
     <div className="fim-grid-2">
       {/* Card 1: App & Bot Identity */}
       <section className="fim-card">
         <div className="fim-card-head">
           <h2 className="fim-card-title">
-            飞书应用
+            <span className="fim-icon-badge"><Icon name="bot" size={15} /></span>
+            <span>飞书应用</span>
             <Tip align="left" text={`单一飞书应用承载机器人长连接与全 21 域 OpenAPI（目录 ${snapshot?.presets?.catalogVersion || 'v1'}）`} />
           </h2>
           <StatusChip
             tone={app ? 'ok' : 'idle'}
+            pulse={Boolean(app && snapshot?.bot?.state === 'connected')}
             align="right"
             tip={app ? (snapshot?.hasSecret ? '凭证已加密存入 DSH Credentials' : '缺少 App Secret') : '扫码一键创建或手动填写凭证'}
           >
@@ -112,7 +134,10 @@ export function AccessView({ connection, snapshot, onRefresh, onNotify }) {
             </div>
             <div className="fim-kv-item" style={{ gridColumn: '1 / -1' }}>
               <span className="fim-kv-label">App ID</span>
-              <span className="fim-kv-val"><code>{app.appId}</code></span>
+              <span className="fim-kv-val">
+                <code>{app.appId}</code>
+                <CopyButton text={app.appId} title="复制 App ID" />
+              </span>
             </div>
           </div>
         )}
@@ -133,12 +158,14 @@ export function AccessView({ connection, snapshot, onRefresh, onNotify }) {
               setReg(res.registration);
             })}
           >
-            {busy === 'reg' ? '生成中…' : (app ? '扫码升级权限' : '扫码一键接入')}
+            <Icon name="qr" size={14} />
+            <span>{busy === 'reg' ? '生成中…' : (app ? '扫码升级权限' : '扫码一键接入')}</span>
           </button>
 
           {app && launcherUrls?.all && (
-            <a className="fim-btn" href={launcherUrls.all} target="_blank" rel="noreferrer">
-              一键开通全量权限
+            <a className="fim-btn fim-btn-soft" href={launcherUrls.all} target="_blank" rel="noreferrer">
+              <Icon name="external" size={13.5} />
+              <span>一键开通全量</span>
             </a>
           )}
 
@@ -154,7 +181,8 @@ export function AccessView({ connection, snapshot, onRefresh, onNotify }) {
                 if (res.apiOk) await onRefresh();
               })}
             >
-              {busy === 'health' ? '检测中…' : '连通检测'}
+              <Icon name="activity" size={13.5} />
+              <span>{busy === 'health' ? '检测中…' : '连通检测'}</span>
             </button>
           )}
 
@@ -163,7 +191,8 @@ export function AccessView({ connection, snapshot, onRefresh, onNotify }) {
             className="fim-btn fim-btn-ghost fim-btn-sm"
             onClick={() => setShowAppAdvanced((v) => !v)}
           >
-            {showAppAdvanced ? '收起选项' : '权限与环境'}
+            <Icon name="sliders" size={13} />
+            <span>{showAppAdvanced ? '收起选项' : '权限与环境'}</span>
           </button>
 
           <button
@@ -171,7 +200,8 @@ export function AccessView({ connection, snapshot, onRefresh, onNotify }) {
             className="fim-btn fim-btn-ghost fim-btn-sm"
             onClick={() => setShowManual((v) => !v)}
           >
-            手动凭证
+            <Icon name="key" size={13} />
+            <span>手动凭证</span>
           </button>
         </div>
 
@@ -180,8 +210,8 @@ export function AccessView({ connection, snapshot, onRefresh, onNotify }) {
             {reg.qrDataUrl && (!reg.qrTooDense || showDenseQr) && (
               <img src={reg.qrDataUrl} alt="应用扫码二维码" />
             )}
-            <div className="fim-stack" style={{ gap: 6 }}>
-              <strong>{reg.qrTooDense ? '在浏览器打开确认页' : '飞书扫码确认'}</strong>
+            <div className="fim-stack" style={{ gap: 8 }}>
+              <strong style={{ fontSize: 13.5 }}>{reg.qrTooDense ? '在浏览器打开确认页' : '飞书扫码确认'}</strong>
               <span className="fim-muted">
                 {reg.qrTooDense
                   ? '全量权限链接较长，直接点击网页打开更快'
@@ -197,7 +227,8 @@ export function AccessView({ connection, snapshot, onRefresh, onNotify }) {
                     target="_blank"
                     rel="noreferrer"
                   >
-                    网页打开
+                    <Icon name="external" size={13} />
+                    <span>网页打开</span>
                   </a>
                 )}
                 {reg.qrTooDense && (
@@ -230,67 +261,77 @@ export function AccessView({ connection, snapshot, onRefresh, onNotify }) {
             <div className="fim-grid-2">
               <div className="fim-field">
                 <span className="fim-label">开放平台</span>
-                <select className="fim-select" value={brand} onChange={(e) => setBrand(e.target.value)}>
-                  <option value="feishu">飞书中国</option>
-                  <option value="lark">Lark 国际</option>
-                </select>
+                <Segmented value={brand} options={BRAND_OPTIONS} onChange={setBrand} ariaLabel="开放平台" />
               </div>
               <div className="fim-field">
                 <span className="fim-label">
                   权限档位
-                  {activePresetMeta && <Tip text={`租户 ${activePresetMeta.tenantScopes} 项 · 用户 ${includeSendAsUser ? activePresetMeta.userScopes : activePresetMeta.userScopesWithoutSendAsUser} 项 · 事件 ${activePresetMeta.events} 项`} />}
+                  {activePresetMeta && (
+                    <Tip text={`租户 ${activePresetMeta.tenantScopes} 项 · 用户 ${includeSendAsUser ? activePresetMeta.userScopes : activePresetMeta.userScopesWithoutSendAsUser} 项 · 事件 ${activePresetMeta.events} 项`} />
+                  )}
                 </span>
-                <select className="fim-select" value={preset} onChange={(e) => setPreset(e.target.value)}>
-                  <option value="quick">扫码速配（推荐 · 平台默认模板）</option>
-                  {presets.map((p) => <option key={p.id} value={p.id}>{p.label}</option>)}
-                </select>
+                <Select
+                  value={preset}
+                  options={appPresetOptions}
+                  onChange={setPreset}
+                  ariaLabel="权限档位"
+                />
               </div>
             </div>
 
-            <label className="fim-toggle">
-              <input type="checkbox" checked={includeSendAsUser} onChange={(e) => setIncludeSendAsUser(e.target.checked)} />
-              <span>包含 <code>im:message.send_as_user</code></span>
-              <Tip text="允许以个人身份对外发消息；若企业限制该权限审核可取消勾选" />
-            </label>
+            <div className="fim-between">
+              <Switch
+                checked={includeSendAsUser}
+                onChange={setIncludeSendAsUser}
+                label={<span>包含 <code>im:message.send_as_user</code></span>}
+                tip="允许以个人身份对外发消息；若企业限制该权限审核可关闭"
+              />
+            </div>
 
             {app && (
-              <div className="fim-row">
-                {launcherUrls?.all && (
-                  <a className="fim-btn fim-btn-sm" href={launcherUrls.all} target="_blank" rel="noreferrer">
-                    一键开通全量
-                  </a>
-                )}
-                {launcherUrls?.core && (
-                  <a className="fim-btn fim-btn-sm" href={launcherUrls.core} target="_blank" rel="noreferrer">
-                    一键开通核心
-                  </a>
-                )}
-                {!confirmClear ? (
-                  <button type="button" className="fim-btn fim-btn-sm fim-btn-danger" onClick={() => setConfirmClear(true)}>
-                    解绑应用
-                  </button>
-                ) : (
-                  <>
-                    <button
-                      type="button"
-                      className="fim-btn fim-btn-sm fim-btn-danger"
-                      disabled={busy === 'clear'}
-                      onClick={() => run('clear', async () => {
-                        await callRpc(connection, 'app.update', { clear: true });
-                        setConfirmClear(false);
-                        setHealth(null);
-                        onNotify('ok', '已清除应用配置');
-                        await onRefresh();
-                      })}
-                    >
-                      确认解绑
+              <>
+                <div className="fim-divider" />
+                <div className="fim-row">
+                  {launcherUrls?.all && (
+                    <a className="fim-btn fim-btn-sm" href={launcherUrls.all} target="_blank" rel="noreferrer">
+                      <Icon name="external" size={12.5} />
+                      <span>一键开通全量</span>
+                    </a>
+                  )}
+                  {launcherUrls?.core && (
+                    <a className="fim-btn fim-btn-sm" href={launcherUrls.core} target="_blank" rel="noreferrer">
+                      <Icon name="external" size={12.5} />
+                      <span>一键开通核心</span>
+                    </a>
+                  )}
+                  {!confirmClear ? (
+                    <button type="button" className="fim-btn fim-btn-sm fim-btn-danger" onClick={() => setConfirmClear(true)}>
+                      <Icon name="trash" size={12.5} />
+                      <span>解绑应用</span>
                     </button>
-                    <button type="button" className="fim-btn fim-btn-sm fim-btn-ghost" onClick={() => setConfirmClear(false)}>
-                      取消
-                    </button>
-                  </>
-                )}
-              </div>
+                  ) : (
+                    <>
+                      <button
+                        type="button"
+                        className="fim-btn fim-btn-sm fim-btn-danger"
+                        disabled={busy === 'clear'}
+                        onClick={() => run('clear', async () => {
+                          await callRpc(connection, 'app.update', { clear: true });
+                          setConfirmClear(false);
+                          setHealth(null);
+                          onNotify('ok', '已清除应用配置');
+                          await onRefresh();
+                        })}
+                      >
+                        确认解绑
+                      </button>
+                      <button type="button" className="fim-btn fim-btn-sm fim-btn-ghost" onClick={() => setConfirmClear(false)}>
+                        取消
+                      </button>
+                    </>
+                  )}
+                </div>
+              </>
             )}
           </div>
         )}
@@ -322,7 +363,10 @@ export function AccessView({ connection, snapshot, onRefresh, onNotify }) {
               <input className="fim-input" type="password" placeholder="输入 App Secret" value={manualSecret} onChange={(e) => setManualSecret(e.target.value)} />
             </div>
             <div className="fim-row">
-              <button type="submit" className="fim-btn fim-btn-primary fim-btn-sm" disabled={busy === 'manual'}>保存并连接</button>
+              <button type="submit" className="fim-btn fim-btn-primary fim-btn-sm" disabled={busy === 'manual'}>
+                <Icon name="save" size={13} />
+                <span>保存并连接</span>
+              </button>
               <button type="button" className="fim-btn fim-btn-ghost fim-btn-sm" onClick={() => setShowManual(false)}>取消</button>
             </div>
           </form>
@@ -333,8 +377,9 @@ export function AccessView({ connection, snapshot, onRefresh, onNotify }) {
       <section className="fim-card">
         <div className="fim-card-head">
           <h2 className="fim-card-title">
-            个人身份
-            <Tip align="left" text="复用同一应用 OAuth v3，供搜人、跨群搜消息、读写个人文档与日程使用，自动保活刷新" />
+            <span className="fim-icon-badge" data-tone="ok"><Icon name="user" size={15} /></span>
+            <span>个人身份</span>
+            <Tip align="left" text="复用同一应用 OAuth v3，供搜人、跨群搜消息、读写个人文档与分身轮询使用，自动保活刷新" />
           </h2>
           <StatusChip
             tone={userAuth?.authorized ? 'ok' : 'idle'}
@@ -389,7 +434,8 @@ export function AccessView({ connection, snapshot, onRefresh, onNotify }) {
               setUserAuth(res.userAuth);
             })}
           >
-            {busy === 'user-begin' ? '发起中…' : (userAuth?.authorized ? '补签 / 重新授权' : '扫码授权')}
+            <Icon name="qr" size={14} />
+            <span>{busy === 'user-begin' ? '发起中…' : (userAuth?.authorized ? '补签 / 重新授权' : '扫码授权')}</span>
           </button>
 
           {userAuth?.authorized && (
@@ -404,7 +450,8 @@ export function AccessView({ connection, snapshot, onRefresh, onNotify }) {
                   onNotify('ok', 'Token 已刷新');
                 })}
               >
-                刷新
+                <Icon name="refresh" size={13.5} className={busy === 'user-refresh' ? 'fim-spin' : ''} />
+                <span>刷新</span>
               </button>
               <button
                 type="button"
@@ -428,20 +475,22 @@ export function AccessView({ connection, snapshot, onRefresh, onNotify }) {
             disabled={!app}
             onClick={() => setShowUserAdvanced((v) => !v)}
           >
-            {showUserAdvanced ? '收起选项' : '权限范围'}
+            <Icon name="shield" size={13} />
+            <span>{showUserAdvanced ? '收起选项' : '权限范围'}</span>
           </button>
         </div>
 
         {userAuth?.login?.state === 'pending' && (
           <div className="fim-qr">
             {userAuth.login.qrDataUrl && <img src={userAuth.login.qrDataUrl} alt="用户授权二维码" />}
-            <div className="fim-stack" style={{ gap: 6 }}>
-              <strong>飞书扫码授权</strong>
+            <div className="fim-stack" style={{ gap: 8 }}>
+              <strong style={{ fontSize: 13.5 }}>飞书扫码授权</strong>
               {userAuth.login.userCode && <span className="fim-muted">确认码：<code>{userAuth.login.userCode}</code></span>}
               <div className="fim-row">
                 {userAuth.login.qrUrl && (
                   <a className="fim-btn fim-btn-sm" href={userAuth.login.qrUrl} target="_blank" rel="noreferrer">
-                    网页打开
+                    <Icon name="external" size={13} />
+                    <span>网页打开</span>
                   </a>
                 )}
                 <button
@@ -463,14 +512,19 @@ export function AccessView({ connection, snapshot, onRefresh, onNotify }) {
           <div className="fim-drawer">
             <div className="fim-field">
               <span className="fim-label">授权档位</span>
-              <select className="fim-select" value={userPreset} onChange={(e) => setUserPreset(e.target.value)}>
-                {presets.map((p) => <option key={p.id} value={p.id}>{p.label}</option>)}
-              </select>
+              <Select
+                value={userPreset}
+                options={userPresetOptions}
+                onChange={setUserPreset}
+                ariaLabel="授权档位"
+              />
             </div>
-            <label className="fim-toggle">
-              <input type="checkbox" checked={userSendAsUser} onChange={(e) => setUserSendAsUser(e.target.checked)} />
-              <span>请求 <code>im:message.send_as_user</code></span>
-            </label>
+            <Switch
+              checked={userSendAsUser}
+              onChange={setUserSendAsUser}
+              label={<span>请求 <code>im:message.send_as_user</code></span>}
+              tip="允许分身或工具以你的身份发送消息"
+            />
             <div className="fim-field">
               <span className="fim-label">增量权限 <Tip text="空格或逗号分隔，用于按需补签单个缺失 scope" /></span>
               <input
