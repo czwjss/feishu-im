@@ -30,7 +30,7 @@ async function setupAvatarEnv({
   const configStore = await new AppConfigStore({ path: join(dir, 'config.json'), credentials: creds }).load();
   await configStore.saveApp({
     appId: 'cli_a1',
-    boundSkills: { default: ['feishu-reply-style'], chats: { oc_g1: ['feishu-im'] } },
+    boundSkills: { default: ['feishu-im-reply'], chats: { oc_g1: ['feishu-docs'] } },
   }, { appSecret: 'sec_1' });
 
   const core = {
@@ -183,10 +183,11 @@ test('avatar: active P2P polling skips muted chats, batches messages + images, a
     // Context injected ONLY for Avatar Worker session
     assert.equal(env.dispatcher.contextForSession('unrelated_session'), '');
     const ctxText = env.dispatcher.contextForSession('avatar_sess_1');
-    assert.ok(ctxText.includes('<feishu_avatar_source chatId=oc_p2p_active'));
-    assert.ok(ctxText.includes('ownerOpenId=ou_owner'));
-    assert.ok(ctxText.includes('feishu-avatar-reply'));
-    assert.ok(ctxText.includes('feishu-reply-style'));
+    assert.ok(ctxText.includes('## Feishu Session Context (Personal Avatar)'));
+    assert.ok(ctxText.includes('- Channel: P2P · 李四 (`oc_p2p_active`)'));
+    assert.ok(ctxText.includes('- Owner: `ou_owner`'));
+    assert.ok(ctxText.includes('`feishu-avatar`'));
+    assert.ok(ctxText.includes('`feishu-im-reply`'));
   } finally {
     await env.cleanup();
   }

@@ -72,7 +72,10 @@ export function BotView({ connection, snapshot, openSession, onRefresh, onNotify
   const [newChatType, setNewChatType] = React.useState('group');
   const [busy, setBusy] = React.useState('');
 
-  const allSkillNames = React.useMemo(() => buildAllSkillNames(snapshot?.skills), [snapshot?.skills]);
+  const allSkillNames = React.useMemo(
+    () => buildAllSkillNames(snapshot?.skills).filter((s) => s !== 'feishu-avatar'),
+    [snapshot?.skills],
+  );
   const chatBoundSkills = app?.boundSkills?.chats ?? {};
 
   const loadBindTargets = () => run('discover-bind', async () => {

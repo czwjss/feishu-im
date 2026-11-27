@@ -56,7 +56,7 @@ test('session-router: binds chats, rebuilds archived sessions, injects source he
   const configStore = await new AppConfigStore({ path: join(dir, 'config.json'), credentials: creds }).load();
   await configStore.saveApp({
     appId: 'cli_r1',
-    boundSkills: { default: ['feishu-im'], chats: { oc_g1: ['feishu-oncall'] } },
+    boundSkills: { default: ['feishu-im-reply', 'feishu-avatar'], chats: { oc_g1: ['feishu-oncall'] } },
   }, { appSecret: 'sec_r1' });
 
   let createdIdx = 0;
@@ -87,8 +87,11 @@ test('session-router: binds chats, rebuilds archived sessions, injects source he
       chatId: 'oc_g1', chatType: 'group', senderId: 'ou_1', senderName: 'Bob', messageId: 'om_9',
     });
     const ctx = router.contextForSession('sess_2');
-    assert.ok(ctx.includes('<feishu_source chatId=oc_g1'));
-    assert.ok(ctx.includes('feishu-im, feishu-oncall'));
+    assert.ok(ctx.includes('## Feishu Session Context (Bot)'));
+    assert.ok(ctx.includes('- Channel: Group · 研发群 (`oc_g1`)'));
+    assert.ok(ctx.includes('- Sender: Bob (`ou_1`)'));
+    assert.ok(ctx.includes('`feishu-im-reply`, `feishu-oncall`'));
+    assert.equal(ctx.includes('feishu-avatar'), false);
   } finally {
     await rm(dir, { recursive: true, force: true });
   }

@@ -5,7 +5,7 @@ DeepSeek Harness（DSH）新一代飞书插件（npm `@czwjss/feishu-im`）。�
 ## 四层架构铁律
 
 1. **Layer 1 · 技能层（`skills/` + `src/skills/`）**
-   - 接入 DSH 原生 `ctx.skills`，随包提供 6 个精简通用技能（`feishu-shared`, `feishu-im`, `feishu-reply-style`, `feishu-avatar-reply`, `feishu-docs-wiki`, `feishu-openapi-explorer`，`rank=600`），并监听 `~/.dsh/feishu-skills/`（`rank=350`）支持自定义扩展与同名覆盖。
+   - 接入 DSH 原生 `ctx.skills`，随包提供 4 个按工作流划分的高内聚技能（`feishu-im-reply`, `feishu-docs`, `feishu-workspace-ops`, `feishu-avatar`，`rank=600`，含 `references/` 深度手册），并监听 `~/.dsh/feishu-skills/`（`rank=350`）支持自定义扩展与同名覆盖。
    - 严禁向无关 DSH 会话常驻注入全局 System Prompt。
 2. **Layer 2 · 工具层（`src/tools/`）**
    - 仅暴露 4 个业务域工具：`feishu_contact`、`feishu_im`、`feishu_docs`、`feishu_api`（全 21 域 OpenAPI 通用入口），并在工具层按当前会话权限（`read-only`）统一拦截写操作。

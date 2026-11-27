@@ -292,28 +292,31 @@ export class AvatarDispatcher {
   }
 
   /**
-   * Minimal 2-line source + priority skills header strictly scoped to Avatar Worker Sessions.
+   * Clean Markdown session context strictly scoped to Avatar Worker Sessions.
    */
   contextForSession(sessionId) {
     const entry = this.#store.findChatBySession(sessionId);
     if (!entry) return '';
     const app = this.#core.configStore.app;
     const ownerOpenId = this.#store.state.ownerOpenId || this.#core.userAuth?.status()?.user?.openId || '';
-    const boundSkills = [
-      'feishu-avatar-reply',
+    const uniqueSkills = [...new Set([
+      'feishu-avatar',
       ...(app?.boundSkills?.default ?? []),
       ...(app?.boundSkills?.chats?.[entry.chatId] ?? []),
-    ];
-    const uniqueSkills = [...new Set(boundSkills)];
-    const attrs = [
-      `chatId=${entry.chatId}`,
-      `chatType=${entry.chatType}`,
-      ...(entry.title ? [`title=${JSON.stringify(entry.title)}`] : []),
-      ...(ownerOpenId ? [`ownerOpenId=${ownerOpenId}`] : []),
-    ];
+    ])].filter((s) => s !== 'feishu-avatar-reply');
+
+    const channelKind = entry.chatType === 'group' ? 'Group' : 'P2P';
+    const title = typeof entry.title === 'string' && entry.title.trim() ? entry.title.trim() : '';
+    const channelLabel = title
+      ? `${channelKind} · ${title} (\`${entry.chatId}\`)`
+      : `${channelKind} (\`${entry.chatId}\`)`;
+
     return [
-      `<feishu_avatar_source ${attrs.join(' ')} />`,
-      `<feishu_bound_skills>优先加载技能: ${uniqueSkills.join(', ')}</feishu_bound_skills>`,
+      '## Feishu Session Context (Personal Avatar)',
+      `- Channel: ${channelLabel}`,
+      ...(ownerOpenId ? [`- Owner: \`${ownerOpenId}\``] : []),
+      '- Delivery: You act on behalf of the owner. Reply via `feishu_im(action="send", identity="user")` only when needed; escalate sensitive matters to Owner via `identity="bot"`.',
+      `- Priority skills: ${uniqueSkills.map((s) => `\`${s}\``).join(', ')}`,
     ].join('\n');
   }
 

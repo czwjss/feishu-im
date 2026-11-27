@@ -204,32 +204,44 @@ export class SessionRouter {
   }
 
   /**
-   * Build minimal single-line source header + bound skill hint for the active Feishu Session only.
+   * Build clean Markdown session context strictly scoped to the active Feishu Bot Session.
    * Returns empty string for non-Feishu sessions (zero pollution).
    */
   contextForSession(sessionId) {
     const meta = this.#lastSourceBySession.get(sessionId);
     if (!meta) return '';
     const app = this.#configStore.app;
-    const boundSkills = [
+    const bindingTitle = cleanDisplayTitle(this.getBinding(meta.chatId)?.title);
+    const channelKind = meta.chatType === 'group' ? 'Group' : 'P2P';
+    const channelLabel = bindingTitle
+      ? `${channelKind} · ${bindingTitle} (\`${meta.chatId}\`)`
+      : `${channelKind} (\`${meta.chatId}\`)`;
+
+    const senderName = typeof meta.senderName === 'string' ? meta.senderName.trim() : '';
+    const senderId = typeof meta.senderId === 'string' ? meta.senderId.trim() : '';
+    const senderLabel = senderName && senderId && senderName !== senderId
+      ? `${senderName} (\`${senderId}\`)`
+      : (senderName || (senderId ? `\`${senderId}\`` : ''));
+
+    const msgExtras = [
+      ...(meta.replyToMessageId ? [`replyTo: \`${meta.replyToMessageId}\``] : []),
+      ...(meta.threadId ? [`thread: \`${meta.threadId}\``] : []),
+    ];
+
+    // Never inject avatar-only persona skills into Bot sessions
+    const uniqueSkills = [...new Set([
       ...(app?.boundSkills?.default ?? []),
       ...(app?.boundSkills?.chats?.[meta.chatId] ?? []),
-    ];
-    const uniqueSkills = [...new Set(boundSkills)];
+    ])].filter((s) => s !== 'feishu-avatar' && s !== 'feishu-avatar-reply');
 
-    const attrs = [
-      `chatId=${meta.chatId}`,
-      `chatType=${meta.chatType}`,
-      `sender=${meta.senderName || meta.senderId}`,
-      `senderId=${meta.senderId}`,
-      `messageId=${meta.messageId}`,
-      ...(meta.replyToMessageId ? [`replyTo=${meta.replyToMessageId}`] : []),
-      ...(meta.threadId ? [`threadId=${meta.threadId}`] : []),
+    const lines = [
+      '## Feishu Session Context (Bot)',
+      `- Channel: ${channelLabel}`,
+      ...(senderLabel ? [`- Sender: ${senderLabel}`] : []),
+      ...(meta.messageId ? [`- Message: \`${meta.messageId}\`${msgExtras.length ? ` (${msgExtras.join(', ')})` : ''}`] : []),
+      '- Delivery: Your direct reply streams to this chat automatically; call `feishu_im` only for other chats or interactive cards.',
+      ...(uniqueSkills.length ? [`- Priority skills: ${uniqueSkills.map((s) => `\`${s}\``).join(', ')}`] : []),
     ];
-    const lines = [`<feishu_source ${attrs.join(' ')} />`];
-    if (uniqueSkills.length) {
-      lines.push(`<feishu_bound_skills>优先加载技能: ${uniqueSkills.join(', ')}</feishu_bound_skills>`);
-    }
     return lines.join('\n');
   }
 }

@@ -163,15 +163,39 @@ function normalizeAccess(value) {
   });
 }
 
+const LEGACY_SKILL_MAP = Object.freeze({
+  'feishu-shared': null,
+  'feishu-im': 'feishu-im-reply',
+  'feishu-reply-style': 'feishu-im-reply',
+  'feishu-docs-wiki': 'feishu-docs',
+  'feishu-openapi-explorer': 'feishu-workspace-ops',
+  'feishu-avatar-reply': 'feishu-avatar',
+});
+
+function cleanSkillList(value, limit = 20) {
+  if (!Array.isArray(value)) return [];
+  const mapped = [];
+  for (const raw of value) {
+    const s = cleanString(raw);
+    if (!s) continue;
+    if (Object.hasOwn(LEGACY_SKILL_MAP, s)) {
+      if (LEGACY_SKILL_MAP[s]) mapped.push(LEGACY_SKILL_MAP[s]);
+    } else {
+      mapped.push(s);
+    }
+  }
+  return [...new Set(mapped)].slice(0, limit);
+}
+
 function normalizeBoundSkills(value) {
   if (!value || typeof value !== 'object') return Object.freeze({ default: Object.freeze([]), chats: Object.freeze({}) });
-  const def = Object.freeze(cleanStringList(value.default, 20));
+  const def = Object.freeze(cleanSkillList(value.default, 20));
   const chats = {};
   if (value.chats && typeof value.chats === 'object') {
     for (const [chatId, skills] of Object.entries(value.chats)) {
       const id = cleanString(chatId);
       if (!id) continue;
-      const list = cleanStringList(skills, 20);
+      const list = cleanSkillList(skills, 20);
       if (list.length) chats[id] = Object.freeze(list);
     }
   }

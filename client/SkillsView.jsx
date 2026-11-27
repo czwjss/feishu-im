@@ -32,7 +32,10 @@ export function SkillsView({ connection, snapshot, onRefresh, onNotify }) {
     setBindDirty(false);
   }, [app?.boundSkills]);
 
-  const allSkillNames = React.useMemo(() => buildAllSkillNames(skillData), [skillData]);
+  const defaultSelectableSkills = React.useMemo(
+    () => buildAllSkillNames(skillData).filter((s) => s !== 'feishu-avatar'),
+    [skillData],
+  );
 
   const run = async (key, fn) => {
     setBusy(key);
@@ -141,7 +144,7 @@ export function SkillsView({ connection, snapshot, onRefresh, onNotify }) {
           </div>
 
           <div className="fim-row" style={{ gap: 6 }}>
-            {allSkillNames.map((name) => {
+            {defaultSelectableSkills.map((name) => {
               const active = defaultSkills.includes(name);
               return (
                 <button

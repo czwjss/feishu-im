@@ -192,7 +192,7 @@ test('console RPC handles snapshot, app.register, app.update, app.health, app.re
     assert.equal(snap.ok, true);
     assert.equal(snap.value.app, null);
     assert.equal(snap.value.presets.items.length, 3);
-    assert.equal(snap.value.skills.bundled.length, 6);
+    assert.equal(snap.value.skills.bundled.length, 4);
     assert.equal(snap.value.catalogs.sessions.length, 1);
     assert.equal(snap.value.catalogs.models[0].provider, 'deepseek');
     assert.equal(snap.value.catalogs.models[0].model, 'deepseek-chat');
@@ -325,7 +325,7 @@ test('console RPC handles binding.list/set and skill.manage CRUD + bindings', as
     // Skill management: read bundled, save custom override, bind defaults, delete custom
     const readBundled = await env.handler(RPC_METHODS.SKILL_MANAGE, {
       action: 'read',
-      name: 'feishu-im',
+      name: 'feishu-im-reply',
       prefer: 'bundled',
     });
     assert.equal(readBundled.ok, true);
@@ -341,13 +341,13 @@ test('console RPC handles binding.list/set and skill.manage CRUD + bindings', as
 
     const bound = await env.handler(RPC_METHODS.SKILL_MANAGE, {
       action: 'bind',
-      defaultSkills: ['feishu-im', 'feishu-weekly'],
+      defaultSkills: ['feishu-im-reply', 'feishu-weekly'],
       chatId: 'oc_chat_1',
-      chatSkills: ['feishu-docs-wiki'],
+      chatSkills: ['feishu-docs'],
     });
     assert.equal(bound.ok, true);
-    assert.deepEqual(bound.value.boundSkills.default, ['feishu-im', 'feishu-weekly']);
-    assert.deepEqual(bound.value.boundSkills.chats.oc_chat_1, ['feishu-docs-wiki']);
+    assert.deepEqual(bound.value.boundSkills.default, ['feishu-im-reply', 'feishu-weekly']);
+    assert.deepEqual(bound.value.boundSkills.chats.oc_chat_1, ['feishu-docs']);
 
     const del = await env.handler(RPC_METHODS.SKILL_MANAGE, {
       action: 'delete',

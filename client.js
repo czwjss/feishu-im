@@ -1728,7 +1728,10 @@ function BotView({ connection, snapshot, openSession, onRefresh, onNotify }) {
   const [newSessionId, setNewSessionId] = import_react3.default.useState("");
   const [newChatType, setNewChatType] = import_react3.default.useState("group");
   const [busy, setBusy] = import_react3.default.useState("");
-  const allSkillNames = import_react3.default.useMemo(() => buildAllSkillNames(snapshot?.skills), [snapshot?.skills]);
+  const allSkillNames = import_react3.default.useMemo(
+    () => buildAllSkillNames(snapshot?.skills).filter((s) => s !== "feishu-avatar"),
+    [snapshot?.skills]
+  );
   const chatBoundSkills = app?.boundSkills?.chats ?? {};
   const loadBindTargets = () => run("discover-bind", async () => {
     const res = await callRpc(connection, "binding.list", { action: "discover" });
@@ -2220,7 +2223,7 @@ function AvatarView({ connection, snapshot, openSession, onRefresh, onNotify }) 
     });
   };
   const existingIds = new Set(chats.filter((c) => c.chatType === "group").map((c) => c.chatId));
-  return /* @__PURE__ */ import_react4.default.createElement("div", { className: "fim-stack", style: { gap: 16 } }, /* @__PURE__ */ import_react4.default.createElement("section", { className: "fim-card" }, /* @__PURE__ */ import_react4.default.createElement("div", { className: "fim-card-head" }, /* @__PURE__ */ import_react4.default.createElement("h2", { className: "fim-card-title" }, /* @__PURE__ */ import_react4.default.createElement("span", { className: "fim-icon-badge", "data-tone": "ok" }, /* @__PURE__ */ import_react4.default.createElement(Icon, { name: "radio", size: 14.5 })), /* @__PURE__ */ import_react4.default.createElement("span", null, "\u5206\u8EAB\u8F6E\u8BE2"), /* @__PURE__ */ import_react4.default.createElement(Tip, { align: "left", text: "\u4EE5\u4E2A\u4EBA\u8EAB\u4EFD\u8F6E\u8BE2\u65B0\u6D88\u606F\u5E76\u9632\u6296\u5408\u6279\u6D3E\u7ED9\u4E13\u5C5E DSH \u4F1A\u8BDD\uFF1B\u56DE\u590D\u7B56\u7565\u7531 feishu-avatar-reply \u6280\u80FD\u9A71\u52A8" })), /* @__PURE__ */ import_react4.default.createElement("div", { className: "fim-row" }, /* @__PURE__ */ import_react4.default.createElement(
+  return /* @__PURE__ */ import_react4.default.createElement("div", { className: "fim-stack", style: { gap: 16 } }, /* @__PURE__ */ import_react4.default.createElement("section", { className: "fim-card" }, /* @__PURE__ */ import_react4.default.createElement("div", { className: "fim-card-head" }, /* @__PURE__ */ import_react4.default.createElement("h2", { className: "fim-card-title" }, /* @__PURE__ */ import_react4.default.createElement("span", { className: "fim-icon-badge", "data-tone": "ok" }, /* @__PURE__ */ import_react4.default.createElement(Icon, { name: "radio", size: 14.5 })), /* @__PURE__ */ import_react4.default.createElement("span", null, "\u5206\u8EAB\u8F6E\u8BE2"), /* @__PURE__ */ import_react4.default.createElement(Tip, { align: "left", text: "\u4EE5\u4E2A\u4EBA\u8EAB\u4EFD\u8F6E\u8BE2\u65B0\u6D88\u606F\u5E76\u9632\u6296\u5408\u6279\u6D3E\u7ED9\u4E13\u5C5E DSH \u4F1A\u8BDD\uFF1B\u56DE\u590D\u7B56\u7565\u7531 feishu-avatar \u6280\u80FD\u9A71\u52A8" })), /* @__PURE__ */ import_react4.default.createElement("div", { className: "fim-row" }, /* @__PURE__ */ import_react4.default.createElement(
     StatusChip,
     {
       tone: !authorized ? "idle" : avatar?.enabled ? "ok" : "idle",
@@ -2495,7 +2498,10 @@ function SkillsView({ connection, snapshot, onRefresh, onNotify }) {
     setDefaultSkills(boundSkills.default ?? []);
     setBindDirty(false);
   }, [app?.boundSkills]);
-  const allSkillNames = import_react5.default.useMemo(() => buildAllSkillNames(skillData), [skillData]);
+  const defaultSelectableSkills = import_react5.default.useMemo(
+    () => buildAllSkillNames(skillData).filter((s) => s !== "feishu-avatar"),
+    [skillData]
+  );
   const run = async (key, fn) => {
     setBusy(key);
     try {
@@ -2550,7 +2556,7 @@ function SkillsView({ connection, snapshot, onRefresh, onNotify }) {
       onClick: () => openSkill(s.name, "custom")
     },
     /* @__PURE__ */ import_react5.default.createElement("span", { className: "fim-skill-name" }, s.name)
-  ))))), /* @__PURE__ */ import_react5.default.createElement("section", { className: "fim-card", style: { padding: 14, gap: 10 } }, /* @__PURE__ */ import_react5.default.createElement("div", { className: "fim-between" }, /* @__PURE__ */ import_react5.default.createElement("span", { className: "fim-section-label" }, /* @__PURE__ */ import_react5.default.createElement(Icon, { name: "sliders", size: 12.5 }), /* @__PURE__ */ import_react5.default.createElement("span", null, "\u5168\u5C40\u9ED8\u8BA4\u6280\u80FD"), /* @__PURE__ */ import_react5.default.createElement(Tip, { align: "left", text: "\u5BF9\u6240\u6709\u98DE\u4E66\u4F1A\u8BDD\u9ED8\u8BA4\u751F\u6548\uFF1B\u5355\u4E2A\u4F1A\u8BDD\u7684\u4E13\u5C5E\u6280\u80FD\u8BF7\u76F4\u63A5\u5728\u300C\u4F1A\u8BDD\u4E0E\u7B56\u7565\u300D\u6216\u300C\u5206\u8EAB\u300D\u7684\u5BF9\u5E94\u884C\u91CC\u70B9\u300C\u6280\u80FD\u300D\u914D\u7F6E" }))), /* @__PURE__ */ import_react5.default.createElement("div", { className: "fim-row", style: { gap: 6 } }, allSkillNames.map((name) => {
+  ))))), /* @__PURE__ */ import_react5.default.createElement("section", { className: "fim-card", style: { padding: 14, gap: 10 } }, /* @__PURE__ */ import_react5.default.createElement("div", { className: "fim-between" }, /* @__PURE__ */ import_react5.default.createElement("span", { className: "fim-section-label" }, /* @__PURE__ */ import_react5.default.createElement(Icon, { name: "sliders", size: 12.5 }), /* @__PURE__ */ import_react5.default.createElement("span", null, "\u5168\u5C40\u9ED8\u8BA4\u6280\u80FD"), /* @__PURE__ */ import_react5.default.createElement(Tip, { align: "left", text: "\u5BF9\u6240\u6709\u98DE\u4E66\u4F1A\u8BDD\u9ED8\u8BA4\u751F\u6548\uFF1B\u5355\u4E2A\u4F1A\u8BDD\u7684\u4E13\u5C5E\u6280\u80FD\u8BF7\u76F4\u63A5\u5728\u300C\u4F1A\u8BDD\u4E0E\u7B56\u7565\u300D\u6216\u300C\u5206\u8EAB\u300D\u7684\u5BF9\u5E94\u884C\u91CC\u70B9\u300C\u6280\u80FD\u300D\u914D\u7F6E" }))), /* @__PURE__ */ import_react5.default.createElement("div", { className: "fim-row", style: { gap: 6 } }, defaultSelectableSkills.map((name) => {
     const active = defaultSkills.includes(name);
     return /* @__PURE__ */ import_react5.default.createElement(
       "button",
