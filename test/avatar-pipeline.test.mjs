@@ -323,3 +323,86 @@ test('avatar: handles 429 rate-limit backoff, account switch reset, and console 
     await env.cleanup();
   }
 });
+
+test('avatar: streams replies as interactive AI cards, respects [NO_REPLY], and falls back to post+PUT', async () => {
+  const apiCalls = [];
+  let failInteractive = false;
+  const env = await setupAvatarEnv({
+    requestImpl: async (req) => {
+      apiCalls.push(req);
+      if (req.method === 'POST' && req.path === '/open-apis/im/v1/messages') {
+        if (failInteractive && req.body?.msg_type === 'interactive') {
+          throw new Error('interactive not allowed');
+        }
+        return { data: { message_id: `om_stream_${apiCalls.length}` } };
+      }
+      return { data: {} };
+    },
+  });
+
+  try {
+    await env.store.updateChatState('oc_p2p_stream', () => ({
+      chatType: 'p2p',
+      title: '王五',
+      pending: [{
+        messageId: 'om_in_1',
+        createTimeMs: 1_700_000_001_000,
+        senderId: 'ou_wang',
+        senderName: '王五',
+        senderType: 'user',
+        msgType: 'text',
+        text: '下午两点开会吗？',
+        imageKeys: [],
+      }],
+      firstPendingAt: 1_700_000_001_000,
+    }));
+
+    // 1. Streaming card flow (interactive POST + final PATCH + self message recorded in recentIds)
+    await env.dispatcher.flush('oc_p2p_stream');
+    env.dispatcher.dispatchAssistantStream({ session: { id: 'avatar_sess_1' } }, { type: 'chunk', chunk: { type: 'text-delta', text: '两点准时开，' } });
+    env.dispatcher.dispatchAssistantStream({ session: { id: 'avatar_sess_1' } }, { type: 'chunk', chunk: { type: 'text-delta', text: '会议室在 302。' } });
+    env.dispatcher.dispatchSessionEvent({ id: 'avatar_sess_1' }, { type: 'turn/end' });
+    await new Promise((r) => setTimeout(r, 20));
+
+    assert.equal(apiCalls.length, 2);
+    assert.equal(apiCalls[0].method, 'POST');
+    assert.equal(apiCalls[0].identity, 'user');
+    assert.equal(apiCalls[0].body.msg_type, 'interactive');
+    assert.ok(apiCalls[0].body.content.includes('▍'));
+    assert.equal(apiCalls[1].method, 'PATCH');
+    assert.equal(apiCalls[1].identity, 'user');
+    assert.ok(apiCalls[1].body.content.includes('两点准时开，会议室在 302。'));
+    assert.equal(apiCalls[1].body.content.includes('▍'), false);
+    assert.ok(env.store.state.chats.oc_p2p_stream.recentIds.includes('om_stream_1'));
+
+    // 2. [NO_REPLY] suppresses all outbound messages
+    apiCalls.length = 0;
+    await env.store.updateChatState('oc_p2p_stream', () => ({
+      pending: [{ messageId: 'om_in_2', createTimeMs: 1_700_000_005_000, senderId: 'ou_wang', senderName: '王五', senderType: 'user', msgType: 'text', text: '好的', imageKeys: [] }],
+      firstPendingAt: 1_700_000_005_000,
+    }));
+    await env.dispatcher.flush('oc_p2p_stream');
+    env.dispatcher.dispatchAssistantStream({ session: { id: 'avatar_sess_1' } }, { type: 'chunk', chunk: { type: 'text-delta', text: '[NO_' } });
+    env.dispatcher.dispatchAssistantStream({ session: { id: 'avatar_sess_1' } }, { type: 'chunk', chunk: { type: 'text-delta', text: 'REPLY]' } });
+    env.dispatcher.dispatchSessionEvent({ id: 'avatar_sess_1' }, { type: 'turn/end' });
+    await new Promise((r) => setTimeout(r, 20));
+    assert.equal(apiCalls.length, 0);
+
+    // 3. Interactive failure falls back cleanly to post + PUT
+    failInteractive = true;
+    await env.store.updateChatState('oc_p2p_stream', () => ({
+      pending: [{ messageId: 'om_in_3', createTimeMs: 1_700_000_010_000, senderId: 'ou_wang', senderName: '王五', senderType: 'user', msgType: 'text', text: '文档发我下', imageKeys: [] }],
+      firstPendingAt: 1_700_000_010_000,
+    }));
+    await env.dispatcher.flush('oc_p2p_stream');
+    env.dispatcher.dispatchAssistantStream({ session: { id: 'avatar_sess_1' } }, { type: 'chunk', chunk: { type: 'text-delta', text: '已发到群里' } });
+    env.dispatcher.dispatchAssistantStream({ session: { id: 'avatar_sess_1' } }, { type: 'chunk', chunk: { type: 'text-delta', text: '了。' } });
+    env.dispatcher.dispatchSessionEvent({ id: 'avatar_sess_1' }, { type: 'turn/end' });
+    await new Promise((r) => setTimeout(r, 20));
+
+    assert.equal(apiCalls.some((c) => c.method === 'POST' && c.body?.msg_type === 'post'), true);
+    assert.equal(apiCalls.some((c) => c.method === 'PUT' && c.body?.msg_type === 'post'), true);
+  } finally {
+    await env.cleanup();
+  }
+});

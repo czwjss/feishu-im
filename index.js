@@ -92,13 +92,15 @@ export async function apply(ctx, config = {}) {
   });
   ctx.effect(() => installConsoleRpc(ctx, rpcHandler), 'feishu-im: console rpc');
 
-  // Host event bindings for streaming replies & Card 2.0 interactive approvals/questions
+  // Host event bindings for streaming replies (Bot + Avatar) & Card 2.0 interactive approvals/questions
   ctx.effect(() => ctx.on('agent/assistant-stream', ({ agent, frame }) => {
     connectors.bot.dispatchAssistantStream(agent, frame);
+    connectors.avatar.dispatcher.dispatchAssistantStream(agent, frame);
   }, { global: true }), 'feishu-im: assistant stream');
 
   ctx.effect(() => ctx.on('session/event', (session, event) => {
     connectors.bot.dispatchSessionEvent(session, event);
+    connectors.avatar.dispatcher.dispatchSessionEvent(session, event);
   }, { global: true }), 'feishu-im: session events');
 
   ctx.effect(() => ctx.on('approval/request', (request, next) => (

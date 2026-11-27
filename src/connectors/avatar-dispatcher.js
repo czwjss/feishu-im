@@ -5,11 +5,47 @@
 import { createHash } from 'node:crypto';
 import { readFile } from 'node:fs/promises';
 import { join } from 'node:path';
-import { AVATAR_MAX_BATCH_SIZE } from './avatar-store.js';
-import { sniffImageMediaType } from '../tools/im.js';
+import { AVATAR_MAX_BATCH_SIZE, AVATAR_MAX_RECENT_IDS } from './avatar-store.js';
+import { sanitizeCardMarkdown, sniffImageMediaType } from '../tools/im.js';
 
 const MAX_BATCH_IMAGE_BYTES = 10 * 1024 * 1024;
 const MAX_IMAGES_PER_BATCH = 6;
+const STREAM_THROTTLE_MS = 450;
+const MAX_POST_EDITS = 18;
+export const NO_REPLY_TOKEN = '[NO_REPLY]';
+
+function buildAvatarStreamCard(markdown, { streaming = false } = {}) {
+  const safe = sanitizeCardMarkdown(markdown || '…');
+  return {
+    schema: '2.0',
+    config: { update_multi: true, wide_screen_mode: true },
+    body: {
+      elements: [
+        { tag: 'markdown', content: streaming ? `${safe} ▍` : safe },
+      ],
+    },
+  };
+}
+
+function buildPostMarkdownContent(markdown) {
+  return {
+    zh_cn: {
+      content: [[{ tag: 'md', text: String(markdown ?? '') }]],
+    },
+  };
+}
+
+function extractAssistantMessageText(message) {
+  if (!message || typeof message !== 'object') return '';
+  if (typeof message.content === 'string') return message.content;
+  if (Array.isArray(message.content)) {
+    return message.content
+      .filter((p) => p && (p.type === 'text' || p.type === 'output_text') && typeof p.text === 'string')
+      .map((p) => p.text)
+      .join('');
+  }
+  return '';
+}
 
 function formatClock(ms) {
   if (!ms) return '';
@@ -51,6 +87,7 @@ export class AvatarDispatcher {
   #timers = new Map();       // chatId -> timer
   #scheduledAt = new Map();  // chatId -> epoch ms
   #inflight = new Map();     // chatId -> Promise
+  #activeTurns = new Map();  // sessionId -> AvatarStreamTurn
   #paused = false;
   #disposed = false;
 
@@ -264,6 +301,7 @@ export class AvatarDispatcher {
       const digest = createHash('sha256').update(`${chatId}:${batchIds.join(',')}`).digest('hex').slice(0, 16);
       const requestId = `feishu-avatar-${digest}`;
 
+      this.#beginTurn(sessionId, { chatId });
       await this.#harness.prompt(sessionId, parts, { mode: 'queue', requestId });
 
       // Remove only the dispatched IDs; preserve any messages that arrived concurrently.
@@ -291,6 +329,209 @@ export class AvatarDispatcher {
     }
   }
 
+  #beginTurn(sessionId, { chatId }) {
+    const prev = this.#activeTurns.get(sessionId);
+    if (prev?.throttleTimer) this.#clearTimeout(prev.throttleTimer);
+    this.#activeTurns.set(sessionId, {
+      sessionId,
+      chatId,
+      buffer: '',
+      fallbackText: '',
+      started: false,
+      suppressed: false,
+      ended: false,
+      mode: 'card',        // 'card' (interactive + PATCH) | 'post' (post + PUT fallback)
+      messageId: null,
+      editCount: 0,
+      lastFlushedText: '',
+      throttleTimer: null,
+      queue: Promise.resolve(),
+    });
+  }
+
+  async #recordSelfMessageId(chatId, messageId) {
+    if (!chatId || !messageId) return;
+    await this.#store.updateChatState(chatId, (cur) => {
+      const nextIds = cur.recentIds.includes(messageId)
+        ? cur.recentIds
+        : [...cur.recentIds, messageId].slice(-AVATAR_MAX_RECENT_IDS);
+      return { recentIds: nextIds };
+    }).catch(() => undefined);
+  }
+
+  async #sendOrUpdateTurn(turn, text, { final = false } = {}) {
+    const bodyText = text.trim();
+    if (!bodyText) return;
+    if (!final && bodyText === turn.lastFlushedText) return;
+
+    if (!turn.messageId) {
+      // First send: prefer Card 2.0 interactive card as user so recipients clearly see AI streaming
+      try {
+        const res = await this.#core.client.request({
+          method: 'POST',
+          path: '/open-apis/im/v1/messages',
+          params: { receive_id_type: 'chat_id' },
+          body: {
+            receive_id: turn.chatId,
+            msg_type: 'interactive',
+            content: JSON.stringify(buildAvatarStreamCard(bodyText, { streaming: !final })),
+          },
+          identity: 'user',
+        });
+        turn.messageId = res?.data?.message_id ?? null;
+        turn.mode = 'card';
+        turn.lastFlushedText = bodyText;
+        await this.#recordSelfMessageId(turn.chatId, turn.messageId);
+        return;
+      } catch (err) {
+        this.#logger.warn?.('[feishu-im] avatar interactive stream send failed, falling back to post:', err?.message || err);
+      }
+
+      // Single-level fallback: post markdown message as user
+      try {
+        const res = await this.#core.client.request({
+          method: 'POST',
+          path: '/open-apis/im/v1/messages',
+          params: { receive_id_type: 'chat_id' },
+          body: {
+            receive_id: turn.chatId,
+            msg_type: 'post',
+            content: JSON.stringify(buildPostMarkdownContent(bodyText)),
+          },
+          identity: 'user',
+        });
+        turn.messageId = res?.data?.message_id ?? null;
+        turn.mode = 'post';
+        turn.lastFlushedText = bodyText;
+        await this.#recordSelfMessageId(turn.chatId, turn.messageId);
+      } catch (err) {
+        this.#logger.warn?.('[feishu-im] avatar fallback post send failed:', err?.message || err);
+      }
+      return;
+    }
+
+    // Subsequent streaming or final update
+    if (turn.mode === 'card') {
+      try {
+        await this.#core.client.request({
+          method: 'PATCH',
+          path: `/open-apis/im/v1/messages/${encodeURIComponent(turn.messageId)}`,
+          body: {
+            content: JSON.stringify(buildAvatarStreamCard(bodyText, { streaming: !final })),
+          },
+          identity: 'user',
+        });
+        turn.lastFlushedText = bodyText;
+      } catch (err) {
+        this.#logger.warn?.('[feishu-im] avatar card patch failed:', err?.message || err);
+      }
+      return;
+    }
+
+    // Post fallback: Feishu caps PUT edits at 20 per message; keep <= 18 mid-stream + 1 final
+    if (!final && turn.editCount >= MAX_POST_EDITS) return;
+    if (turn.editCount >= MAX_POST_EDITS + 1) return;
+    try {
+      await this.#core.client.request({
+        method: 'PUT',
+        path: `/open-apis/im/v1/messages/${encodeURIComponent(turn.messageId)}`,
+        body: {
+          msg_type: 'post',
+          content: JSON.stringify(buildPostMarkdownContent(bodyText)),
+        },
+        identity: 'user',
+      });
+      turn.editCount += 1;
+      turn.lastFlushedText = bodyText;
+    } catch (err) {
+      this.#logger.warn?.('[feishu-im] avatar post edit failed:', err?.message || err);
+    }
+  }
+
+  #enqueueTurnUpdate(turn, { final = false } = {}) {
+    const snapshot = turn.buffer || turn.fallbackText;
+    turn.queue = turn.queue
+      .then(() => this.#sendOrUpdateTurn(turn, snapshot, { final }))
+      .catch(() => undefined);
+    return turn.queue;
+  }
+
+  #scheduleTurnThrottle(turn) {
+    if (turn.throttleTimer || turn.ended || turn.suppressed) return;
+    turn.throttleTimer = this.#setTimeout(() => {
+      turn.throttleTimer = null;
+      if (!turn.ended && !turn.suppressed) {
+        void this.#enqueueTurnUpdate(turn, { final: false });
+      }
+    }, STREAM_THROTTLE_MS);
+    turn.throttleTimer?.unref?.();
+  }
+
+  /** Host `agent/assistant-stream` hook for Avatar Worker sessions. */
+  dispatchAssistantStream(agent, frame) {
+    const sessionId = agent?.session?.id ?? agent?.sessionId ?? null;
+    if (!sessionId) return;
+    const turn = this.#activeTurns.get(sessionId);
+    if (!turn || turn.ended || turn.suppressed) return;
+
+    let delta = '';
+    if (frame?.type === 'chunk') {
+      const ch = frame.chunk;
+      if (ch?.type === 'text-delta' && typeof ch.text === 'string') delta = ch.text;
+    } else if (frame?.type === 'text-delta' && typeof frame.text === 'string') {
+      delta = frame.text;
+    }
+    if (!delta) return;
+
+    turn.buffer += delta;
+    const trimmed = turn.buffer.trimStart();
+    if (!trimmed) return;
+
+    if (!turn.started) {
+      if (NO_REPLY_TOKEN.startsWith(trimmed)) return; // still matching potential [NO_REPLY] prefix
+      if (trimmed.startsWith(NO_REPLY_TOKEN)) {
+        turn.suppressed = true;
+        return;
+      }
+      turn.started = true;
+      void this.#enqueueTurnUpdate(turn, { final: false });
+      return;
+    }
+
+    this.#scheduleTurnThrottle(turn);
+  }
+
+  /** Host `session/event` hook for Avatar Worker sessions. */
+  dispatchSessionEvent(session, event) {
+    const sessionId = session?.id ?? session?.sessionId ?? null;
+    if (!sessionId) return;
+    const turn = this.#activeTurns.get(sessionId);
+    if (!turn || turn.ended) return;
+
+    if (event?.type === 'assistant/message') {
+      const text = extractAssistantMessageText(event?.data?.message ?? event?.message);
+      if (text) turn.fallbackText = text;
+      return;
+    }
+
+    if (event?.type === 'turn/end' || event?.type === 'turn/error' || event?.type === 'turn/aborted') {
+      turn.ended = true;
+      if (turn.throttleTimer) {
+        this.#clearTimeout(turn.throttleTimer);
+        turn.throttleTimer = null;
+      }
+      this.#activeTurns.delete(sessionId);
+
+      if (turn.suppressed) return;
+      const finalText = (turn.buffer || turn.fallbackText).trim();
+      if (!finalText || finalText.startsWith(NO_REPLY_TOKEN)) return;
+
+      turn.buffer = finalText;
+      turn.started = true;
+      void this.#enqueueTurnUpdate(turn, { final: true });
+    }
+  }
+
   /**
    * Clean Markdown session context strictly scoped to Avatar Worker Sessions.
    */
@@ -315,7 +556,7 @@ export class AvatarDispatcher {
       '## Feishu Session Context (Personal Avatar)',
       `- Channel: ${channelLabel}`,
       ...(ownerOpenId ? [`- Owner: \`${ownerOpenId}\``] : []),
-      '- Delivery: You act on behalf of the owner. Reply via `feishu_im(action="send", identity="user")` only when needed; escalate sensitive matters to Owner via `identity="bot"`.',
+      `- Delivery: Your direct reply streams automatically to this chat as an AI card (distinguishing AI from manual human messages). Output \`${NO_REPLY_TOKEN}\` to stay silent or after escalating to Owner via \`feishu_im(action="send", identity="bot")\`.`,
       `- Priority skills: ${uniqueSkills.map((s) => `\`${s}\``).join(', ')}`,
     ].join('\n');
   }
@@ -323,5 +564,9 @@ export class AvatarDispatcher {
   dispose() {
     this.#disposed = true;
     this.pause();
+    for (const turn of this.#activeTurns.values()) {
+      if (turn.throttleTimer) this.#clearTimeout(turn.throttleTimer);
+    }
+    this.#activeTurns.clear();
   }
 }
