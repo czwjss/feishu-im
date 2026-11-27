@@ -1,6 +1,6 @@
 import React from 'react';
 import { callRpc } from './rpc.js';
-import { StatusChip, Tip } from './ui.jsx';
+import { StatusChip, Tip, botStateLabel } from './ui.jsx';
 
 function toFormState(app) {
   return {
@@ -110,7 +110,7 @@ export function BotView({ connection, snapshot, openSession, onRefresh, onNotify
           </h2>
           <div className="fim-row">
             <StatusChip tone={toneOf(bot.state)} tip={`进行中 ${bot.activeTurns ?? 0} 轮 · 待处理卡片 ${bot.pendingInteractions ?? 0}`}>
-              {bot.state}
+              {botStateLabel(bot.state)}
             </StatusChip>
             <button
               type="button"

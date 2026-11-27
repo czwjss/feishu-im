@@ -1,6 +1,6 @@
 {
-  "plugin": {
-    "name": "飞书 IM",
-    "description": "DeepSeek Harness 飞书插件：内置与可扩展技能、统一双身份工具、Bot 通道与管理中控台"
+  "meta": {
+    "title": "飞书 IM",
+    "description": "DeepSeek Harness 飞书插件：内置与可扩展技能、统一双身份工具、Bot 通道、分身轮询与管理中控台。"
   }
 }

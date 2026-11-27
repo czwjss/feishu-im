@@ -118,6 +118,4 @@ export async function apply(ctx, config = {}) {
 
   // Start User Avatar poller if enabled in config
   connectors.avatar.start();
-
-  return { core, skills, connectors, rpcHandler };
 }

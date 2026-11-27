@@ -64,15 +64,16 @@ async function callRpc(connection, method, payload = {}) {
 // client/styles.js
 var CONSOLE_CSS = `
 .fim-root {
-  --fim-bg: var(--dsw-alias-bg-base, #f5f7fb);
-  --fim-surface: var(--dsw-alias-bg-layer-1, #ffffff);
-  --fim-subtle: var(--dsw-alias-bg-layer-2, #f0f3f8);
+  --fim-surface: var(--dsw-alias-bg-base, #ffffff);
+  --fim-bg: color-mix(in srgb, var(--dsw-alias-bg-base, #ffffff) 96.5%, var(--dsw-alias-label-primary, #0f1115));
+  --fim-subtle: color-mix(in srgb, var(--dsw-alias-bg-base, #ffffff) 93%, var(--dsw-alias-label-primary, #0f1115));
   --fim-fg: var(--dsw-alias-label-primary, #141923);
   --fim-muted: var(--dsw-alias-label-secondary, #647084);
-  --fim-border: var(--dsw-alias-border-l1, rgba(15, 23, 42, 0.09));
-  --fim-border-strong: var(--dsw-alias-border-l2, rgba(15, 23, 42, 0.16));
-  --fim-brand: var(--dsw-alias-brand-primary, #3370ff);
-  --fim-brand-soft: rgba(51, 112, 255, 0.11);
+  --fim-border: var(--dsw-alias-border-l2, rgba(15, 23, 42, 0.1));
+  --fim-border-strong: color-mix(in srgb, var(--dsw-alias-label-primary, #0f1115) 16%, transparent);
+  --fim-brand: #3370ff;
+  --fim-brand-hover: #255ee8;
+  --fim-brand-soft: color-mix(in srgb, #3370ff 11%, transparent);
   --fim-ok: var(--dsw-alias-state-success-primary, #00b365);
   --fim-ok-soft: rgba(0, 179, 101, 0.12);
   --fim-warn: #e5930b;
@@ -96,13 +97,13 @@ var CONSOLE_CSS = `
   line-height: 1.5;
   -webkit-font-smoothing: antialiased;
 }
-.fim-root *, .fim-root *::before, .fim-root *::after { box-sizing: border-box; }
-.fim-root button, .fim-root input, .fim-root select, .fim-root textarea { font: inherit; color: inherit; }
-.fim-root button { cursor: pointer; transition: background .15s ease, border-color .15s ease, color .15s ease, opacity .15s ease, transform .1s ease; }
-.fim-root button:active:not(:disabled) { transform: scale(0.985); }
-.fim-root button:disabled { opacity: .45; cursor: not-allowed; }
-.fim-root a { color: var(--fim-brand); text-decoration: none; }
-.fim-root a:hover { text-decoration: underline; }
+:where(.fim-root) *, :where(.fim-root) *::before, :where(.fim-root) *::after { box-sizing: border-box; }
+:where(.fim-root) button, :where(.fim-root) input, :where(.fim-root) select, :where(.fim-root) textarea { font: inherit; }
+:where(.fim-root) button { cursor: pointer; transition: background .15s ease, border-color .15s ease, color .15s ease, opacity .15s ease, transform .1s ease; }
+:where(.fim-root) button:active:not(:disabled) { transform: scale(0.985); }
+:where(.fim-root) button:disabled { opacity: .45; cursor: not-allowed; }
+:where(.fim-root) a { color: var(--fim-brand); text-decoration: none; }
+:where(.fim-root) a:hover { text-decoration: underline; }
 .fim-root code {
   font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
   font-size: 11.5px;
@@ -243,6 +244,7 @@ var CONSOLE_CSS = `
 .fim-tip[data-align="left"] .fim-tip-pop { left: 0; transform: translateY(3px); }
 .fim-tip[data-align="right"] .fim-tip-pop { left: auto; right: 0; transform: translateY(3px); }
 .fim-tip[data-pos="bottom"] .fim-tip-pop { bottom: auto; top: calc(100% + 8px); transform: translateX(-50%) translateY(-3px); }
+.fim-tip[data-pos="bottom"][data-align="left"] .fim-tip-pop,
 .fim-tip[data-pos="bottom"][data-align="right"] .fim-tip-pop { transform: translateY(-3px); }
 .fim-tip:hover .fim-tip-pop,
 .fim-tip:focus-within .fim-tip-pop {
@@ -415,12 +417,12 @@ var CONSOLE_CSS = `
   white-space: nowrap;
 }
 .fim-btn:hover:not(:disabled) { background: var(--fim-subtle); }
-.fim-btn-primary {
+.fim-root .fim-btn-primary {
   border-color: transparent;
   background: var(--fim-brand);
   color: #ffffff;
 }
-.fim-btn-primary:hover:not(:disabled) { background: #265ee6; }
+.fim-root .fim-btn-primary:hover:not(:disabled) { background: var(--fim-brand-hover); color: #ffffff; }
 .fim-btn-ghost {
   border-color: transparent;
   background: transparent;
@@ -555,7 +557,24 @@ var CONSOLE_CSS = `
 
 // client/ui.jsx
 var import_react = __toESM(require("react"), 1);
-function Tip({ text, align = "center", pos = "top", children }) {
+function botStateLabel(state) {
+  switch (state) {
+    case "connected":
+      return "\u5728\u7EBF";
+    case "connecting":
+      return "\u8FDE\u63A5\u4E2D";
+    case "reconnecting":
+      return "\u91CD\u8FDE\u4E2D";
+    case "disconnected":
+      return "\u5DF2\u65AD\u5F00";
+    case "error":
+      return "\u5F02\u5E38";
+    case "unconfigured":
+    default:
+      return "\u672A\u914D\u7F6E";
+  }
+}
+function Tip({ text, align = "center", pos = "bottom", children }) {
   if (!text) return children ?? null;
   return /* @__PURE__ */ import_react.default.createElement("span", { className: "fim-tip", "data-align": align, "data-pos": pos }, children ?? /* @__PURE__ */ import_react.default.createElement("button", { type: "button", className: "fim-tip-icon", "aria-label": text, tabIndex: 0 }, "?"), /* @__PURE__ */ import_react.default.createElement("span", { className: "fim-tip-pop", role: "tooltip" }, text));
 }
@@ -925,7 +944,7 @@ function BotView({ connection, snapshot, openSession, onRefresh, onNotify }) {
       await onRefresh();
     });
   };
-  return /* @__PURE__ */ import_react3.default.createElement("div", { className: "fim-stack", style: { gap: 16 } }, /* @__PURE__ */ import_react3.default.createElement("section", { className: "fim-card" }, /* @__PURE__ */ import_react3.default.createElement("div", { className: "fim-card-head" }, /* @__PURE__ */ import_react3.default.createElement("h2", { className: "fim-card-title" }, "\u4F1A\u8BDD\u8DEF\u7531", /* @__PURE__ */ import_react3.default.createElement("span", { className: "fim-chip" }, bindings.length), /* @__PURE__ */ import_react3.default.createElement(Tip, { align: "left", text: "\u5728\u98DE\u4E66\u79C1\u804A\u6216 @ \u673A\u5668\u4EBA\u540E\u81EA\u52A8\u5EFA\u7ED1\u5B9A\uFF1B\u53EF\u5207\u6362\u76EE\u6807 Session \u6216\u9884\u8BBE /new \u76EE\u5F55" })), /* @__PURE__ */ import_react3.default.createElement("div", { className: "fim-row" }, /* @__PURE__ */ import_react3.default.createElement(StatusChip, { tone: toneOf(bot.state), tip: `\u8FDB\u884C\u4E2D ${bot.activeTurns ?? 0} \u8F6E \xB7 \u5F85\u5904\u7406\u5361\u7247 ${bot.pendingInteractions ?? 0}` }, bot.state), /* @__PURE__ */ import_react3.default.createElement(
+  return /* @__PURE__ */ import_react3.default.createElement("div", { className: "fim-stack", style: { gap: 16 } }, /* @__PURE__ */ import_react3.default.createElement("section", { className: "fim-card" }, /* @__PURE__ */ import_react3.default.createElement("div", { className: "fim-card-head" }, /* @__PURE__ */ import_react3.default.createElement("h2", { className: "fim-card-title" }, "\u4F1A\u8BDD\u8DEF\u7531", /* @__PURE__ */ import_react3.default.createElement("span", { className: "fim-chip" }, bindings.length), /* @__PURE__ */ import_react3.default.createElement(Tip, { align: "left", text: "\u5728\u98DE\u4E66\u79C1\u804A\u6216 @ \u673A\u5668\u4EBA\u540E\u81EA\u52A8\u5EFA\u7ED1\u5B9A\uFF1B\u53EF\u5207\u6362\u76EE\u6807 Session \u6216\u9884\u8BBE /new \u76EE\u5F55" })), /* @__PURE__ */ import_react3.default.createElement("div", { className: "fim-row" }, /* @__PURE__ */ import_react3.default.createElement(StatusChip, { tone: toneOf(bot.state), tip: `\u8FDB\u884C\u4E2D ${bot.activeTurns ?? 0} \u8F6E \xB7 \u5F85\u5904\u7406\u5361\u7247 ${bot.pendingInteractions ?? 0}` }, botStateLabel(bot.state)), /* @__PURE__ */ import_react3.default.createElement(
     "button",
     {
       type: "button",
@@ -1618,7 +1637,7 @@ function ConsoleApp({ connection, openSession }) {
       tip: snapshot?.app?.appId ? `App: ${snapshot.app.appId}` : "\u672A\u63A5\u5165\u98DE\u4E66\u5E94\u7528"
     },
     "Bot \xB7 ",
-    botState === "connected" ? "\u5728\u7EBF" : botState
+    botStateLabel(botState)
   ), /* @__PURE__ */ import_react6.default.createElement(
     StatusChip,
     {

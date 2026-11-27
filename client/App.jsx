@@ -2,7 +2,7 @@ import React from 'react';
 import iconSource from '../icon.svg';
 import { callRpc } from './rpc.js';
 import { CONSOLE_CSS } from './styles.js';
-import { StatusChip } from './ui.jsx';
+import { StatusChip, botStateLabel } from './ui.jsx';
 import { AccessView } from './AccessView.jsx';
 import { BotView } from './BotView.jsx';
 import { AvatarView } from './AvatarView.jsx';
@@ -91,7 +91,7 @@ export function ConsoleApp({ connection, openSession }) {
             align="right"
             tip={snapshot?.app?.appId ? `App: ${snapshot.app.appId}` : '未接入飞书应用'}
           >
-            Bot · {botState === 'connected' ? '在线' : botState}
+            Bot · {botStateLabel(botState)}
           </StatusChip>
           <StatusChip
             tone={userAuthed ? 'ok' : 'idle'}

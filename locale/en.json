@@ -1,6 +1,6 @@
 {
-  "plugin": {
-    "name": "Feishu IM",
-    "description": "Feishu plugin for DeepSeek Harness: built-in & custom skills, unified dual-identity tools, bot channel, and console"
+  "meta": {
+    "title": "Feishu IM",
+    "description": "Feishu plugin for DeepSeek Harness: built-in & custom skills, unified dual-identity tools, bot channel, avatar poller, and console."
   }
 }

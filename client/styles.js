@@ -7,15 +7,16 @@
  */
 export const CONSOLE_CSS = `
 .fim-root {
-  --fim-bg: var(--dsw-alias-bg-base, #f5f7fb);
-  --fim-surface: var(--dsw-alias-bg-layer-1, #ffffff);
-  --fim-subtle: var(--dsw-alias-bg-layer-2, #f0f3f8);
+  --fim-surface: var(--dsw-alias-bg-base, #ffffff);
+  --fim-bg: color-mix(in srgb, var(--dsw-alias-bg-base, #ffffff) 96.5%, var(--dsw-alias-label-primary, #0f1115));
+  --fim-subtle: color-mix(in srgb, var(--dsw-alias-bg-base, #ffffff) 93%, var(--dsw-alias-label-primary, #0f1115));
   --fim-fg: var(--dsw-alias-label-primary, #141923);
   --fim-muted: var(--dsw-alias-label-secondary, #647084);
-  --fim-border: var(--dsw-alias-border-l1, rgba(15, 23, 42, 0.09));
-  --fim-border-strong: var(--dsw-alias-border-l2, rgba(15, 23, 42, 0.16));
-  --fim-brand: var(--dsw-alias-brand-primary, #3370ff);
-  --fim-brand-soft: rgba(51, 112, 255, 0.11);
+  --fim-border: var(--dsw-alias-border-l2, rgba(15, 23, 42, 0.1));
+  --fim-border-strong: color-mix(in srgb, var(--dsw-alias-label-primary, #0f1115) 16%, transparent);
+  --fim-brand: #3370ff;
+  --fim-brand-hover: #255ee8;
+  --fim-brand-soft: color-mix(in srgb, #3370ff 11%, transparent);
   --fim-ok: var(--dsw-alias-state-success-primary, #00b365);
   --fim-ok-soft: rgba(0, 179, 101, 0.12);
   --fim-warn: #e5930b;
@@ -39,13 +40,13 @@ export const CONSOLE_CSS = `
   line-height: 1.5;
   -webkit-font-smoothing: antialiased;
 }
-.fim-root *, .fim-root *::before, .fim-root *::after { box-sizing: border-box; }
-.fim-root button, .fim-root input, .fim-root select, .fim-root textarea { font: inherit; color: inherit; }
-.fim-root button { cursor: pointer; transition: background .15s ease, border-color .15s ease, color .15s ease, opacity .15s ease, transform .1s ease; }
-.fim-root button:active:not(:disabled) { transform: scale(0.985); }
-.fim-root button:disabled { opacity: .45; cursor: not-allowed; }
-.fim-root a { color: var(--fim-brand); text-decoration: none; }
-.fim-root a:hover { text-decoration: underline; }
+:where(.fim-root) *, :where(.fim-root) *::before, :where(.fim-root) *::after { box-sizing: border-box; }
+:where(.fim-root) button, :where(.fim-root) input, :where(.fim-root) select, :where(.fim-root) textarea { font: inherit; }
+:where(.fim-root) button { cursor: pointer; transition: background .15s ease, border-color .15s ease, color .15s ease, opacity .15s ease, transform .1s ease; }
+:where(.fim-root) button:active:not(:disabled) { transform: scale(0.985); }
+:where(.fim-root) button:disabled { opacity: .45; cursor: not-allowed; }
+:where(.fim-root) a { color: var(--fim-brand); text-decoration: none; }
+:where(.fim-root) a:hover { text-decoration: underline; }
 .fim-root code {
   font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
   font-size: 11.5px;
@@ -186,6 +187,7 @@ export const CONSOLE_CSS = `
 .fim-tip[data-align="left"] .fim-tip-pop { left: 0; transform: translateY(3px); }
 .fim-tip[data-align="right"] .fim-tip-pop { left: auto; right: 0; transform: translateY(3px); }
 .fim-tip[data-pos="bottom"] .fim-tip-pop { bottom: auto; top: calc(100% + 8px); transform: translateX(-50%) translateY(-3px); }
+.fim-tip[data-pos="bottom"][data-align="left"] .fim-tip-pop,
 .fim-tip[data-pos="bottom"][data-align="right"] .fim-tip-pop { transform: translateY(-3px); }
 .fim-tip:hover .fim-tip-pop,
 .fim-tip:focus-within .fim-tip-pop {
@@ -358,12 +360,12 @@ export const CONSOLE_CSS = `
   white-space: nowrap;
 }
 .fim-btn:hover:not(:disabled) { background: var(--fim-subtle); }
-.fim-btn-primary {
+.fim-root .fim-btn-primary {
   border-color: transparent;
   background: var(--fim-brand);
   color: #ffffff;
 }
-.fim-btn-primary:hover:not(:disabled) { background: #265ee6; }
+.fim-root .fim-btn-primary:hover:not(:disabled) { background: var(--fim-brand-hover); color: #ffffff; }
 .fim-btn-ghost {
   border-color: transparent;
   background: transparent;
