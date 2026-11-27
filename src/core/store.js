@@ -31,6 +31,7 @@ export function brandEndpoints(brand = BRANDS.FEISHU) {
       open: 'https://open.larksuite.com',
       accounts: 'https://accounts.larksuite.com',
       domain: 'open.larksuite.com',
+      accountsDomain: 'accounts.larksuite.com',
     });
   }
   return Object.freeze({
@@ -38,6 +39,7 @@ export function brandEndpoints(brand = BRANDS.FEISHU) {
     open: 'https://open.feishu.cn',
     accounts: 'https://accounts.feishu.cn',
     domain: 'open.feishu.cn',
+    accountsDomain: 'accounts.feishu.cn',
   });
 }
 

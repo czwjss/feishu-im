@@ -402,11 +402,12 @@ export const CONSOLE_CSS = `
   background: var(--fim-brand-soft);
 }
 .fim-qr img {
-  width: 156px;
-  height: 156px;
+  width: 220px;
+  height: 220px;
   border-radius: 10px;
   background: #ffffff;
-  padding: 6px;
+  padding: 8px;
+  image-rendering: pixelated;
   flex: none;
 }
 

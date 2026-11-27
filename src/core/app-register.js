@@ -20,7 +20,7 @@ export class AppRegistrationService {
   constructor({
     configStore,
     registerAppImpl = lark.registerApp,
-    qrCodeImpl = (url) => QRCode.toDataURL(url, { width: 280, margin: 2 }),
+    qrCodeImpl = (url) => QRCode.toDataURL(url, { width: 360, margin: 2, errorCorrectionLevel: 'L' }),
     fetchImpl = globalThis.fetch,
     onRegistered = null,
     logger = console,
@@ -121,7 +121,7 @@ export class AppRegistrationService {
     let qrSettled = false;
 
     const runPromise = Promise.resolve().then(() => this.#registerAppImpl({
-      domain: ep.domain,
+      domain: ep.accountsDomain,
       source: 'dsh-feishu-im',
       signal: controller.signal,
       appPreset,
@@ -177,7 +177,8 @@ export class AppRegistrationService {
           session.state = 'cancelled';
         } else {
           session.state = 'failed';
-          session.error = err?.message || String(err);
+          session.error = err?.message
+            || (err?.description ? `${err.code ? `[${err.code}] ` : ''}${err.description}` : String(err));
           this.#logger.warn?.('[feishu-im] app registration failed:', session.error);
         }
         if (!qrSettled) {

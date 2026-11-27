@@ -43,6 +43,7 @@ test('app-register: wraps SDK registerApp, syncs 21 domains, stores secret in cr
   try {
     const started = await reg.begin({ preset: 'all' });
     assert.equal(started.state, 'pending');
+    assert.equal(capturedOpts.domain, 'accounts.feishu.cn');
     assert.equal(started.qrUrl, 'https://open.feishu.cn/page/cli?user_code=ABC');
     assert.ok(started.qrDataUrl.startsWith('data:image/png;base64,'));
     assert.ok(started.addonsSummary.tenantScopes >= 195);
