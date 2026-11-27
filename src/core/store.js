@@ -206,6 +206,8 @@ export function normalizeAppConfig(value) {
   if (!value || typeof value !== 'object') return null;
   const appId = cleanString(value.appId);
   if (!appId) return null;
+  const model = normalizeModel(value.model);
+  const reasoningEffort = cleanString(value.reasoningEffort) ?? model?.reasoningEffort ?? null;
   return Object.freeze({
     appId,
     brand: normalizeBrand(value.brand),
@@ -213,7 +215,8 @@ export function normalizeAppConfig(value) {
     botName: cleanString(value.botName),
     botOpenId: cleanString(value.botOpenId),
     workspace: cleanString(value.workspace),
-    model: normalizeModel(value.model),
+    model,
+    reasoningEffort,
     agentPreset: cleanString(value.agentPreset),
     permissionPreset: cleanString(value.permissionPreset),
     busyMode: value.busyMode === BUSY_MODES.STEER ? BUSY_MODES.STEER : BUSY_MODES.QUEUE,

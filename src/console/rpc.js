@@ -151,9 +151,10 @@ async function fetchCatalogs(harness, listAgentPresets = null) {
   const sessions = normalizeSessions(rawSessions, archivedIds);
   const workspaces = Array.isArray(workspaceBaseline?.items) ? workspaceBaseline.items : [];
   const models = normalizeModelCatalog(modelCatalog);
+  const defaultModel = modelCatalog?.default ?? null;
   const permissionPresets = Array.isArray(permCatalog?.options) ? permCatalog.options : [];
 
-  return { sessions, workspaces, models, permissionPresets, agentPresets };
+  return { sessions, workspaces, models, defaultModel, permissionPresets, agentPresets };
 }
 
 function buildLauncherLinks(app, { includeSendAsUser = true } = {}) {
@@ -304,7 +305,7 @@ export function createConsoleRpcHandler({
 
         const patch = { appId };
         const copyFields = [
-          'brand', 'botName', 'workspace', 'model', 'agentPreset',
+          'brand', 'botName', 'workspace', 'model', 'reasoningEffort', 'agentPreset',
           'permissionPreset', 'busyMode', 'reactionEnabled', 'reactionEmoji',
           'respondToBotMessages', 'access', 'boundSkills',
         ];
@@ -458,6 +459,10 @@ export function createConsoleRpcHandler({
           const binding = await connectors.router.setNextWorkspace(chatId, input.workspace ?? null);
           return ok({ binding, bindings: connectors.router.listBindings() });
         }
+        if (action === 'worker') {
+          const binding = await connectors.router.setChatWorker(chatId, input.worker ?? null);
+          return ok({ binding, bindings: connectors.router.listBindings() });
+        }
         return fail('bad-request', `未知 binding.set action: ${action}`);
       }
 
@@ -554,6 +559,10 @@ export function createConsoleRpcHandler({
         }
         if (action === 'update_group') {
           const updated = await avatar.updateGroup(input.chatId, input);
+          return ok({ avatar: updated });
+        }
+        if (action === 'chat_worker') {
+          const updated = await avatar.updateChatWorker(input.chatId, input.worker ?? null);
           return ok({ avatar: updated });
         }
         if (action === 'remove_group') {

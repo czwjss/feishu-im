@@ -195,33 +195,65 @@ export class AvatarDispatcher {
     }
   }
 
+  #resolveEffectiveWorker(chatId) {
+    const cfg = this.#store.config;
+    const app = this.#core.configStore.app;
+    const cw = cfg.chatWorkers?.[chatId] ?? null;
+    const dw = cfg.worker ?? {};
+    const workspace = cw?.workspace ?? dw.workspace ?? app?.workspace ?? null;
+    const model = cw?.model ?? dw.model ?? app?.model ?? null;
+    const reasoningEffort = cw?.reasoningEffort ?? cw?.model?.reasoningEffort
+      ?? dw.reasoningEffort ?? dw.model?.reasoningEffort
+      ?? app?.reasoningEffort ?? app?.model?.reasoningEffort ?? null;
+    const agentPreset = cw?.agentPreset ?? dw.agentPreset ?? app?.agentPreset ?? null;
+    const permissionPreset = cw?.permissionPreset ?? dw.permissionPreset ?? app?.permissionPreset ?? null;
+    return { workspace, model, reasoningEffort, agentPreset, permissionPreset };
+  }
+
+  async applyLiveWorkerConfig(chatId) {
+    const st = this.#store.state.chats[chatId];
+    if (!st?.sessionId || this.#harness.isSessionArchived(st.sessionId)) return;
+    const eff = this.#resolveEffectiveWorker(chatId);
+    if (eff.model || eff.reasoningEffort) {
+      const sel = eff.model
+        ? { ...eff.model, ...(eff.reasoningEffort ? { reasoningEffort: eff.reasoningEffort } : {}) }
+        : { reasoningEffort: eff.reasoningEffort };
+      await this.#harness.selectModel?.(st.sessionId, sel).catch(() => undefined);
+    }
+    if (eff.permissionPreset) {
+      await this.#harness.setPermission?.(st.sessionId, eff.permissionPreset).catch(() => undefined);
+    }
+  }
+
   async #ensureWorkerSession(entry) {
     if (entry.sessionId && !this.#harness.isSessionArchived(entry.sessionId)) {
       return entry.sessionId;
     }
 
-    const cfg = this.#store.config;
-    const app = this.#core.configStore.app;
-    const workspacePath = cfg.worker.workspace ?? app?.workspace ?? null;
-    const workspaceId = workspacePath
-      ? await this.#harness.ensureWorkspace(workspacePath).catch(() => null)
+    const eff = this.#resolveEffectiveWorker(entry.chatId);
+    const workspaceId = eff.workspace
+      ? await this.#harness.ensureWorkspace(eff.workspace).catch(() => null)
       : await this.#readDefaultWorkspaceId();
 
-    const agentPreset = cfg.worker.agentPreset ?? app?.agentPreset ?? null;
     const sessionId = await this.#harness.createSession({
       ...(workspaceId ? { workspaceId } : {}),
-      ...(workspacePath && !workspaceId ? { cwd: workspacePath } : {}),
-      ...(agentPreset ? { agentPreset } : {}),
+      ...(eff.workspace && !workspaceId ? { cwd: eff.workspace } : {}),
+      ...(eff.agentPreset ? { agentPreset: eff.agentPreset } : {}),
     });
 
     const label = entry.title || entry.chatId.slice(-6);
     await this.#harness.renameSession(sessionId, `飞书分身 · ${label}`).catch(() => undefined);
 
-    const model = cfg.worker.model ?? app?.model ?? null;
-    if (model) await this.#harness.selectModel(sessionId, model).catch(() => undefined);
+    if (eff.model || eff.reasoningEffort) {
+      const sel = eff.model
+        ? { ...eff.model, ...(eff.reasoningEffort ? { reasoningEffort: eff.reasoningEffort } : {}) }
+        : { reasoningEffort: eff.reasoningEffort };
+      await this.#harness.selectModel(sessionId, sel).catch(() => undefined);
+    }
 
-    const perm = cfg.worker.permissionPreset ?? app?.permissionPreset ?? null;
-    if (perm) await this.#harness.setPermission(sessionId, perm).catch(() => undefined);
+    if (eff.permissionPreset) {
+      await this.#harness.setPermission(sessionId, eff.permissionPreset).catch(() => undefined);
+    }
 
     await this.#store.updateChatState(entry.chatId, () => ({ sessionId }));
     return sessionId;

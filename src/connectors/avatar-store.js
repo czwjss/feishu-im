@@ -55,15 +55,43 @@ function normalizeGroup(chatId, raw) {
   });
 }
 
+function normalizeWorker(raw) {
+  const w = raw && typeof raw === 'object' ? raw : {};
+  const model = normalizeModel(w.model);
+  const reasoningEffort = cleanStr(w.reasoningEffort) || model?.reasoningEffort || null;
+  return Object.freeze({
+    workspace: cleanStr(w.workspace) || null,
+    model,
+    reasoningEffort,
+    agentPreset: cleanStr(w.agentPreset) || null,
+    permissionPreset: cleanStr(w.permissionPreset) || null,
+  });
+}
+
+function normalizeWorkerOverride(raw) {
+  if (!raw || typeof raw !== 'object') return null;
+  const w = normalizeWorker(raw);
+  if (!w.workspace && !w.model && !w.reasoningEffort && !w.agentPreset && !w.permissionPreset) return null;
+  return w;
+}
+
 function normalizeConfig(raw) {
   const s = raw && typeof raw === 'object' ? raw : {};
-  const workerSrc = s.worker && typeof s.worker === 'object' ? s.worker : {};
   const groups = {};
   if (s.groups && typeof s.groups === 'object') {
     for (const [id, entry] of Object.entries(s.groups).slice(0, AVATAR_MAX_GROUPS)) {
       const cleanId = cleanStr(id);
       if (!cleanId) continue;
       groups[cleanId] = normalizeGroup(cleanId, entry);
+    }
+  }
+  const chatWorkers = {};
+  if (s.chatWorkers && typeof s.chatWorkers === 'object') {
+    for (const [id, entry] of Object.entries(s.chatWorkers)) {
+      const cleanId = cleanStr(id);
+      if (!cleanId) continue;
+      const w = normalizeWorkerOverride(entry);
+      if (w) chatWorkers[cleanId] = w;
     }
   }
   return Object.freeze({
@@ -76,12 +104,8 @@ function normalizeConfig(raw) {
     pollIntervalMs: clampInt(s.pollIntervalMs, AVATAR_DEFAULT_POLL_MS, AVATAR_MIN_POLL_MS, AVATAR_MAX_POLL_MS),
     debounceMs: clampInt(s.debounceMs, AVATAR_DEFAULT_DEBOUNCE_MS, 0, 60_000),
     maxWaitMs: clampInt(s.maxWaitMs, AVATAR_DEFAULT_MAX_WAIT_MS, 10_000, 300_000),
-    worker: Object.freeze({
-      workspace: cleanStr(workerSrc.workspace) || null,
-      model: normalizeModel(workerSrc.model),
-      agentPreset: cleanStr(workerSrc.agentPreset) || null,
-      permissionPreset: cleanStr(workerSrc.permissionPreset) || null,
-    }),
+    worker: normalizeWorker(s.worker),
+    chatWorkers: Object.freeze(chatWorkers),
     groups: Object.freeze(groups),
   });
 }

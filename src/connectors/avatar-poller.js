@@ -498,6 +498,8 @@ export class UserAvatarPoller {
 
     for (const group of Object.values(cfg.groups)) {
       const st = state.chats[group.chatId];
+      const pendingCount = st?.pending?.length ?? 0;
+      const lastActivityAt = Math.max(st?.lastDispatchAt || 0, st?.cursorMs || 0, st?.firstPendingAt || 0) || null;
       chats.push({
         chatId: group.chatId,
         chatType: 'group',
@@ -505,10 +507,12 @@ export class UserAvatarPoller {
         mode: group.mode,
         keywords: [...group.keywords],
         replyToBots: group.replyToBots,
+        worker: cfg.chatWorkers?.[group.chatId] ?? null,
         sessionId: st?.sessionId ?? null,
-        pendingCount: st?.pending?.length ?? 0,
+        pendingCount,
         lastPollAt: st?.lastPollAt ?? null,
         lastDispatchAt: st?.lastDispatchAt ?? null,
+        lastActivityAt,
         lastError: st?.lastError ?? null,
         ...this.#dispatcher.status(group.chatId),
       });
@@ -517,6 +521,8 @@ export class UserAvatarPoller {
     for (const st of Object.values(state.chats)) {
       if (st.chatType !== 'p2p') continue;
       if (cfg.groups[st.chatId]) continue;
+      const pendingCount = st.pending?.length ?? 0;
+      const lastActivityAt = Math.max(st.lastDispatchAt || 0, st.cursorMs || 0, st.firstPendingAt || 0) || null;
       chats.push({
         chatId: st.chatId,
         chatType: 'p2p',
@@ -524,14 +530,24 @@ export class UserAvatarPoller {
         mode: 'all',
         keywords: [],
         replyToBots: false,
+        worker: cfg.chatWorkers?.[st.chatId] ?? null,
         sessionId: st.sessionId ?? null,
-        pendingCount: st.pending?.length ?? 0,
+        pendingCount,
         lastPollAt: st.lastPollAt ?? null,
         lastDispatchAt: st.lastDispatchAt ?? null,
+        lastActivityAt,
         lastError: st.lastError ?? null,
         ...this.#dispatcher.status(st.chatId),
       });
     }
+
+    // Sort by activity descending: pending batches first, then most recent activity/dispatch, then last poll
+    chats.sort((a, b) => (
+      (b.pendingCount > 0 ? 1 : 0) - (a.pendingCount > 0 ? 1 : 0)
+      || (b.lastActivityAt || 0) - (a.lastActivityAt || 0)
+      || (b.lastPollAt || 0) - (a.lastPollAt || 0)
+      || a.chatId.localeCompare(b.chatId)
+    ));
 
     return {
       enabled: cfg.enabled,
@@ -641,6 +657,22 @@ export class UserAvatarPoller {
     return this.status();
   }
 
+  async updateChatWorker(chatId, worker) {
+    const cleanId = typeof chatId === 'string' ? chatId.trim() : '';
+    if (!cleanId) throw new Error('缺少 chatId');
+    await this.#store.updateConfig((prev) => {
+      const chatWorkers = { ...(prev.chatWorkers ?? {}) };
+      if (!worker || typeof worker !== 'object') {
+        delete chatWorkers[cleanId];
+      } else {
+        chatWorkers[cleanId] = worker;
+      }
+      return { ...prev, chatWorkers };
+    });
+    await this.#dispatcher.applyLiveWorkerConfig(cleanId);
+    return this.status();
+  }
+
   async removeGroup(chatId) {
     const cleanId = typeof chatId === 'string' ? chatId.trim() : '';
     if (!cleanId) return this.status();
@@ -648,7 +680,9 @@ export class UserAvatarPoller {
     await this.#store.updateConfig((prev) => {
       const groups = { ...prev.groups };
       delete groups[cleanId];
-      return { ...prev, groups };
+      const chatWorkers = { ...(prev.chatWorkers ?? {}) };
+      delete chatWorkers[cleanId];
+      return { ...prev, groups, chatWorkers };
     });
     // Clear un-dispatched pending batch while keeping worker sessionId for reference
     await this.#store.updateChatState(cleanId, () => ({ pending: [], firstPendingAt: null }));

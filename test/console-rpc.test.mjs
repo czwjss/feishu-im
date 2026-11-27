@@ -294,6 +294,23 @@ test('console RPC handles binding.list/set and skill.manage CRUD + bindings', as
     assert.equal(bWs.ok, true);
     assert.equal(bWs.value.binding.nextWorkspace, '/tmp/ws-a');
 
+    // Per-chat 5-knob Worker override (workspace/model/reasoningEffort/permissionPreset/agentPreset)
+    const bWorker = await env.handler(RPC_METHODS.BINDING_SET, {
+      action: 'worker',
+      chatId: 'oc_chat_1',
+      worker: {
+        workspace: '/tmp/ws-a',
+        model: { provider: 'deepseek', model: 'deepseek-chat', reasoningEffort: 'high' },
+        reasoningEffort: 'high',
+        permissionPreset: 'auto',
+        agentPreset: 'coder',
+      },
+    });
+    assert.equal(bWorker.ok, true);
+    assert.equal(bWorker.value.binding.worker.reasoningEffort, 'high');
+    assert.equal(bWorker.value.binding.worker.agentPreset, 'coder');
+    assert.equal(bWorker.value.binding.worker.permissionPreset, 'auto');
+
     const bList = await env.handler(RPC_METHODS.BINDING_LIST, {});
     assert.equal(bList.ok, true);
     assert.equal(bList.value.bindings.length, 1);

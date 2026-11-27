@@ -872,21 +872,109 @@ var CONSOLE_CSS = `
 .fim-toast[data-tone="ok"] { border-color: rgba(0, 179, 101, 0.35); color: var(--fim-ok); background: var(--fim-ok-soft); }
 .fim-toast[data-tone="err"] { border-color: rgba(229, 72, 77, 0.38); color: var(--fim-err); background: var(--fim-err-soft); }
 
-/* \u2500\u2500\u2500 Chat Binding / Avatar Rows \u2500\u2500\u2500 */
-.fim-binding-row {
-  display: grid;
-  grid-template-columns: minmax(150px, 1.15fr) minmax(170px, 1.1fr) minmax(160px, 1.05fr) auto;
-  align-items: center;
+/* \u2500\u2500\u2500 Chat Cards (Bot Routing & Avatar Monitored Chats) \u2500\u2500\u2500 */
+.fim-chat-grid {
+  display: flex;
+  flex-direction: column;
   gap: 10px;
-  padding: 11px 13px;
+}
+.fim-chat-card {
+  display: flex;
+  flex-direction: column;
+  gap: 11px;
+  padding: 13px 15px;
   border-radius: var(--fim-radius-md);
   background: var(--fim-subtle);
   border: 1px solid var(--fim-border);
-  transition: border-color .15s ease, background .15s ease;
+  transition: border-color .16s ease, box-shadow .16s ease, background .16s ease;
 }
-.fim-binding-row:hover { border-color: var(--fim-border-strong); }
+.fim-chat-card:hover {
+  border-color: var(--fim-border-strong);
+}
+.fim-chat-card[data-expanded="true"] {
+  background: var(--fim-surface);
+  border-color: rgba(51, 112, 255, 0.28);
+  box-shadow: var(--fim-shadow);
+}
+.fim-chat-head {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+.fim-chat-meta {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  min-width: 0;
+  flex: 1;
+}
+.fim-chat-title-row {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  min-width: 0;
+  flex-wrap: wrap;
+}
+.fim-chat-title {
+  font-size: 13.5px;
+  font-weight: 630;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  max-width: 300px;
+}
+.fim-chat-sub {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+  font-size: 11.5px;
+  color: var(--fim-muted);
+}
+.fim-chat-controls {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+.fim-worker-pills {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  flex-wrap: wrap;
+}
+.fim-worker-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 1px 7px;
+  height: 20px;
+  border-radius: 6px;
+  font-size: 11px;
+  font-weight: 520;
+  background: var(--fim-brand-soft);
+  color: var(--fim-brand);
+}
+.fim-chat-worker-box {
+  padding: 12px 13px;
+  border-radius: var(--fim-radius-sm);
+  background: var(--fim-bg);
+  border: 1px solid var(--fim-border);
+  display: flex;
+  flex-direction: column;
+  gap: 11px;
+  animation: fim-fade-in .14s ease;
+}
+.fim-worker-grid {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 10px;
+}
 @container (max-width: 780px) {
-  .fim-binding-row { grid-template-columns: 1fr; }
+  .fim-worker-grid { grid-template-columns: 1fr; }
 }
 
 /* \u2500\u2500\u2500 Empty State \u2500\u2500\u2500 */
@@ -1312,6 +1400,217 @@ function SkillPicker({
     saving ? "\u4FDD\u5B58\u4E2D\u2026" : "\u4FDD\u5B58"
   )))));
 }
+function formatActiveTime(ms) {
+  if (!ms) return "";
+  const ts = typeof ms === "number" ? ms : Date.parse(ms);
+  if (!Number.isFinite(ts) || ts <= 0) return "";
+  const diffSec = Math.floor((Date.now() - ts) / 1e3);
+  if (diffSec >= 0 && diffSec < 60) return "\u521A\u521A";
+  if (diffSec >= 60 && diffSec < 3600) return `${Math.floor(diffSec / 60)} \u5206\u949F\u524D`;
+  const d = new Date(ts);
+  const pad = (n) => String(n).padStart(2, "0");
+  const now = /* @__PURE__ */ new Date();
+  if (d.toDateString() === now.toDateString()) {
+    return `${pad(d.getHours())}:${pad(d.getMinutes())}`;
+  }
+  return `${d.getMonth() + 1}/${d.getDate()} ${pad(d.getHours())}:${pad(d.getMinutes())}`;
+}
+function workerToDraft(worker) {
+  const w = worker && typeof worker === "object" ? worker : {};
+  const modelKey = w.model?.provider && w.model?.model ? `${w.model.provider}::${w.model.model}` : "";
+  return {
+    workspace: w.workspace ?? "",
+    modelKey,
+    reasoningEffort: w.reasoningEffort ?? w.model?.reasoningEffort ?? "",
+    permissionPreset: w.permissionPreset ?? "",
+    agentPreset: w.agentPreset ?? ""
+  };
+}
+function draftToWorkerPayload(draft) {
+  let model = null;
+  if (draft.modelKey) {
+    const [provider, ...rest] = draft.modelKey.split("::");
+    const modelName = rest.join("::");
+    if (provider && modelName) {
+      model = {
+        provider,
+        model: modelName,
+        ...draft.reasoningEffort ? { reasoningEffort: draft.reasoningEffort } : {}
+      };
+    }
+  }
+  const workspace = (draft.workspace ?? "").trim() || null;
+  const reasoningEffort = (draft.reasoningEffort ?? "").trim() || null;
+  const permissionPreset = (draft.permissionPreset ?? "").trim() || null;
+  const agentPreset = (draft.agentPreset ?? "").trim() || null;
+  if (!workspace && !model && !reasoningEffort && !permissionPreset && !agentPreset) return null;
+  return { workspace, model, reasoningEffort, permissionPreset, agentPreset };
+}
+function countWorkerOverrides(worker) {
+  if (!worker || typeof worker !== "object") return 0;
+  let n = 0;
+  if (worker.workspace) n += 1;
+  if (worker.model?.provider && worker.model?.model) n += 1;
+  if (worker.reasoningEffort || worker.model?.reasoningEffort) n += 1;
+  if (worker.permissionPreset) n += 1;
+  if (worker.agentPreset) n += 1;
+  return n;
+}
+function summarizeWorkerOverrides(worker, catalogs = {}) {
+  if (!worker || typeof worker !== "object") return [];
+  const pills = [];
+  if (worker.permissionPreset) {
+    const p = (catalogs.permissionPresets ?? []).find((x) => x.value === worker.permissionPreset);
+    pills.push(`\u6863\u4F4D: ${p?.label || worker.permissionPreset}`);
+  }
+  if (worker.workspace) {
+    const w = (catalogs.workspaces ?? []).find((x) => (x.path ?? x.rootPath) === worker.workspace);
+    const label = w?.title || w?.name || worker.workspace.split("/").filter(Boolean).pop() || worker.workspace;
+    pills.push(`\u5DE5\u4F5C\u533A: ${label}`);
+  }
+  if (worker.model?.model) {
+    const m = (catalogs.models ?? []).find((x) => x.provider === worker.model.provider && (x.model ?? x.id) === worker.model.model);
+    pills.push(`\u6A21\u578B: ${m?.model || worker.model.model}`);
+  }
+  const effort = worker.reasoningEffort || worker.model?.reasoningEffort;
+  if (effort) pills.push(`\u601D\u8003: ${effort}`);
+  if (worker.agentPreset) {
+    const a = (catalogs.agentPresets ?? []).find((x) => (x.value ?? x.id ?? x.name) === worker.agentPreset);
+    pills.push(`\u9884\u8BBE: ${a?.label || a?.name || worker.agentPreset}`);
+  }
+  return pills;
+}
+var DEFAULT_EFFORT_OPTIONS = [
+  { value: "off", label: "\u5173\u95ED (off)" },
+  { value: "low", label: "\u4F4E (low)" },
+  { value: "medium", label: "\u4E2D (medium)" },
+  { value: "high", label: "\u9AD8 (high)" },
+  { value: "max", label: "\u6700\u9AD8 (max)" }
+];
+function buildReasoningEffortOptions({ modelKey, catalogs = {}, fallbackModel = null, defaultLabel = "\u8DDF\u968F\u9ED8\u8BA4" }) {
+  const models = catalogs.models ?? [];
+  let targetModel = null;
+  if (modelKey) {
+    const [provider, ...rest] = modelKey.split("::");
+    const id = rest.join("::");
+    targetModel = models.find((m) => m.provider === provider && (m.model ?? m.id) === id) ?? null;
+  } else if (fallbackModel?.provider && fallbackModel?.model) {
+    targetModel = models.find((m) => m.provider === fallbackModel.provider && (m.model ?? m.id) === fallbackModel.model) ?? null;
+  } else if (catalogs.defaultModel?.provider && catalogs.defaultModel?.model) {
+    targetModel = models.find((m) => m.provider === catalogs.defaultModel.provider && (m.model ?? m.id) === catalogs.defaultModel.model) ?? null;
+  }
+  const rawEfforts = targetModel?.reasoning?.efforts;
+  const efforts = Array.isArray(rawEfforts) && rawEfforts.length > 0 ? rawEfforts.map((e) => ({
+    value: typeof e === "string" ? e : e.id ?? e.value ?? "",
+    label: typeof e === "string" ? e : e.label || e.name || e.id || e.value || ""
+  })).filter((e) => e.value) : DEFAULT_EFFORT_OPTIONS;
+  return [{ value: "", label: defaultLabel }, ...efforts];
+}
+function WorkerConfigFields({
+  draft,
+  onChange,
+  catalogs = {},
+  disabled = false,
+  defaultLabel = "\u8DDF\u968F\u9ED8\u8BA4",
+  fallbackModel = null,
+  size = "md",
+  columns = 2
+}) {
+  const workspaceOptions = import_react.default.useMemo(
+    () => buildWorkspaceOptions(catalogs.workspaces, draft.workspace, defaultLabel),
+    [catalogs.workspaces, draft.workspace, defaultLabel]
+  );
+  const modelOptions = import_react.default.useMemo(() => [
+    { value: "", label: defaultLabel },
+    ...(catalogs.models ?? []).map((m) => {
+      const provider = m?.provider ?? "";
+      const model = m?.model ?? m?.id ?? "";
+      if (!provider || !model) return null;
+      return { value: `${provider}::${model}`, label: m.label || `${provider} / ${model}` };
+    }).filter(Boolean)
+  ], [catalogs.models, defaultLabel]);
+  const effortOptions = import_react.default.useMemo(
+    () => buildReasoningEffortOptions({ modelKey: draft.modelKey, catalogs, fallbackModel, defaultLabel }),
+    [draft.modelKey, catalogs, fallbackModel, defaultLabel]
+  );
+  const permissionOptions = import_react.default.useMemo(() => [
+    { value: "", label: defaultLabel },
+    ...(catalogs.permissionPresets ?? []).map((p) => ({
+      value: p.value,
+      label: p.label || p.value
+    }))
+  ], [catalogs.permissionPresets, defaultLabel]);
+  const agentPresetOptions = import_react.default.useMemo(() => {
+    const list = (catalogs.agentPresets ?? []).map((p) => {
+      const v = p?.value ?? p?.id ?? p?.name ?? "";
+      return v ? { value: v, label: p?.label || p?.name || v } : null;
+    }).filter(Boolean);
+    return [{ value: "", label: defaultLabel }, ...list];
+  }, [catalogs.agentPresets, defaultLabel]);
+  return /* @__PURE__ */ import_react.default.createElement("div", { className: columns === 3 ? "fim-worker-grid" : "fim-grid-2" }, /* @__PURE__ */ import_react.default.createElement("div", { className: "fim-field" }, /* @__PURE__ */ import_react.default.createElement("span", { className: "fim-label" }, "\u5DE5\u4F5C\u533A ", /* @__PURE__ */ import_react.default.createElement(Tip, { text: "\u65B0\u5EFA\u4F1A\u8BDD\u65F6\u4F7F\u7528\u7684\u76EE\u5F55\uFF1B\u7559\u7A7A\u8DDF\u968F\u4E0A\u7EA7\u9ED8\u8BA4" })), /* @__PURE__ */ import_react.default.createElement(
+    Select,
+    {
+      size,
+      value: draft.workspace,
+      options: workspaceOptions,
+      onChange: (v) => onChange("workspace", v),
+      disabled,
+      searchable: true,
+      ariaLabel: "\u5DE5\u4F5C\u533A"
+    }
+  )), /* @__PURE__ */ import_react.default.createElement("div", { className: "fim-field" }, /* @__PURE__ */ import_react.default.createElement("span", { className: "fim-label" }, "\u6A21\u578B"), /* @__PURE__ */ import_react.default.createElement(
+    Select,
+    {
+      size,
+      value: draft.modelKey,
+      options: modelOptions,
+      onChange: (v) => onChange("modelKey", v),
+      disabled,
+      searchable: true,
+      ariaLabel: "\u6A21\u578B"
+    }
+  )), /* @__PURE__ */ import_react.default.createElement("div", { className: "fim-field" }, /* @__PURE__ */ import_react.default.createElement("span", { className: "fim-label" }, "\u601D\u8003\u5F3A\u5EA6 ", /* @__PURE__ */ import_react.default.createElement(Tip, { text: "\u6309\u5F53\u524D\u9009\u5B9A\u6A21\u578B\u652F\u6301\u7684\u601D\u8003\u6863\u4F4D\u8C03\u8282\u63A8\u7406\u6DF1\u5EA6" })), /* @__PURE__ */ import_react.default.createElement(
+    Select,
+    {
+      size,
+      value: draft.reasoningEffort,
+      options: effortOptions,
+      onChange: (v) => onChange("reasoningEffort", v),
+      disabled,
+      searchable: false,
+      ariaLabel: "\u601D\u8003\u5F3A\u5EA6"
+    }
+  )), /* @__PURE__ */ import_react.default.createElement("div", { className: "fim-field" }, /* @__PURE__ */ import_react.default.createElement("span", { className: "fim-label" }, "\u6743\u9650\u6863\u4F4D ", /* @__PURE__ */ import_react.default.createElement(Tip, { text: "\u53EA\u8BFB\u6863\u4F4D\u4E0B\u98DE\u4E66\u5DE5\u5177\u81EA\u52A8\u62E6\u622A\u6240\u6709\u5199\u64CD\u4F5C\uFF1B\u5BA1\u6279\u6863\u4F4D\u53D1\u6D88\u606F\u524D\u5148\u7ECF\u786E\u8BA4" })), /* @__PURE__ */ import_react.default.createElement(
+    Select,
+    {
+      size,
+      value: draft.permissionPreset,
+      options: permissionOptions,
+      onChange: (v) => onChange("permissionPreset", v),
+      disabled,
+      ariaLabel: "\u6743\u9650\u6863\u4F4D"
+    }
+  )), /* @__PURE__ */ import_react.default.createElement("div", { className: "fim-field" }, /* @__PURE__ */ import_react.default.createElement("span", { className: "fim-label" }, "Agent \u9884\u8BBE"), agentPresetOptions.length > 1 ? /* @__PURE__ */ import_react.default.createElement(
+    Select,
+    {
+      size,
+      value: draft.agentPreset,
+      options: agentPresetOptions,
+      onChange: (v) => onChange("agentPreset", v),
+      disabled,
+      ariaLabel: "Agent \u9884\u8BBE"
+    }
+  ) : /* @__PURE__ */ import_react.default.createElement(
+    "input",
+    {
+      className: `fim-input ${size === "sm" ? "fim-input-sm" : ""}`,
+      placeholder: defaultLabel,
+      value: draft.agentPreset,
+      onChange: (e) => onChange("agentPreset", e.target.value),
+      disabled
+    }
+  )));
+}
 function CopyButton({ text, title = "\u590D\u5236" }) {
   const [copied, setCopied] = import_react.default.useState(false);
   return /* @__PURE__ */ import_react.default.createElement(
@@ -1679,10 +1978,13 @@ function AccessView({ connection, snapshot, onRefresh, onNotify }) {
 var import_react3 = __toESM(require("react"), 1);
 function toFormState(app) {
   return {
-    workspace: app?.workspace ?? "",
-    modelKey: app?.model?.provider && app?.model?.model ? `${app.model.provider}::${app.model.model}` : "",
-    agentPreset: app?.agentPreset ?? "",
-    permissionPreset: app?.permissionPreset ?? "",
+    ...workerToDraft({
+      workspace: app?.workspace,
+      model: app?.model,
+      reasoningEffort: app?.reasoningEffort,
+      permissionPreset: app?.permissionPreset,
+      agentPreset: app?.agentPreset
+    }),
     busyMode: app?.busyMode ?? "queue",
     groupAccess: app?.access?.group ?? "all",
     allowOpenIds: (app?.access?.allowOpenIds ?? []).join("\n"),
@@ -1717,7 +2019,7 @@ function BotView({ connection, snapshot, openSession, onRefresh, onNotify }) {
   const app = snapshot?.app ?? null;
   const bot = snapshot?.bot ?? { state: "unconfigured" };
   const bindings = snapshot?.bindings ?? [];
-  const catalogs = snapshot?.catalogs ?? { sessions: [], workspaces: [], models: [], permissionPresets: [], agentPresets: [] };
+  const catalogs = snapshot?.catalogs ?? { sessions: [], workspaces: [], models: [], defaultModel: null, permissionPresets: [], agentPresets: [] };
   const [form, setForm] = import_react3.default.useState(() => toFormState(app));
   const [dirty, setDirty] = import_react3.default.useState(false);
   const [showAddBind, setShowAddBind] = import_react3.default.useState(false);
@@ -1727,16 +2029,14 @@ function BotView({ connection, snapshot, openSession, onRefresh, onNotify }) {
   const [newChatTitle, setNewChatTitle] = import_react3.default.useState("");
   const [newSessionId, setNewSessionId] = import_react3.default.useState("");
   const [newChatType, setNewChatType] = import_react3.default.useState("group");
+  const [openWorkerId, setOpenWorkerId] = import_react3.default.useState(null);
+  const [workerDrafts, setWorkerDrafts] = import_react3.default.useState({});
   const [busy, setBusy] = import_react3.default.useState("");
   const allSkillNames = import_react3.default.useMemo(
     () => buildAllSkillNames(snapshot?.skills).filter((s) => s !== "feishu-avatar"),
     [snapshot?.skills]
   );
   const chatBoundSkills = app?.boundSkills?.chats ?? {};
-  const loadBindTargets = () => run("discover-bind", async () => {
-    const res = await callRpc(connection, "binding.list", { action: "discover" });
-    setBindTargets(res?.targets ?? []);
-  });
   import_react3.default.useEffect(() => {
     if (!dirty) setForm(toFormState(app));
   }, [app, dirty]);
@@ -1754,6 +2054,10 @@ function BotView({ connection, snapshot, openSession, onRefresh, onNotify }) {
       setBusy("");
     }
   };
+  const loadBindTargets = () => run("discover-bind", async () => {
+    const res = await callRpc(connection, "binding.list", { action: "discover" });
+    setBindTargets(res?.targets ?? []);
+  });
   const sessionMap = import_react3.default.useMemo(() => {
     const m = /* @__PURE__ */ new Map();
     for (const s of catalogs.sessions ?? []) {
@@ -1773,48 +2077,34 @@ function BotView({ connection, snapshot, openSession, onRefresh, onNotify }) {
     label: t.title || t.chatId,
     meta: t.chatType === "p2p" ? "\u79C1\u804A" : "\u7FA4\u804A"
   })), [bindTargets]);
-  const modelOptions = import_react3.default.useMemo(() => [
-    { value: "", label: "\u8DDF\u968F DSH \u9ED8\u8BA4" },
-    ...(catalogs.models ?? []).map((m) => {
-      const provider = m?.provider ?? "";
-      const model = m?.model ?? m?.id ?? "";
-      if (!provider || !model) return null;
-      return { value: `${provider}::${model}`, label: m.label || `${provider} / ${model}` };
-    }).filter(Boolean)
-  ], [catalogs.models]);
-  const permissionOptions = import_react3.default.useMemo(() => [
-    { value: "", label: "\u8DDF\u968F DSH \u9ED8\u8BA4" },
-    ...(catalogs.permissionPresets ?? []).map((p) => ({
-      value: p.value,
-      label: p.label || p.value
-    }))
-  ], [catalogs.permissionPresets]);
-  const agentPresetOptions = import_react3.default.useMemo(() => {
-    const list = (catalogs.agentPresets ?? []).map((p) => {
-      const v = p?.value ?? p?.id ?? p?.name ?? "";
-      return v ? { value: v, label: p?.label || p?.name || v } : null;
-    }).filter(Boolean);
-    return [{ value: "", label: "\u9ED8\u8BA4 Agent" }, ...list];
-  }, [catalogs.agentPresets]);
-  const workspaceOptions = import_react3.default.useMemo(
-    () => buildWorkspaceOptions(catalogs.workspaces, form.workspace, "\u8DDF\u968F DSH \u9ED8\u8BA4"),
-    [catalogs.workspaces, form.workspace]
-  );
+  const toggleChatWorker = (binding) => {
+    if (openWorkerId === binding.chatId) {
+      setOpenWorkerId(null);
+      return;
+    }
+    setWorkerDrafts((prev) => ({
+      ...prev,
+      [binding.chatId]: workerToDraft(binding.worker ?? (binding.nextWorkspace ? { workspace: binding.nextWorkspace } : null))
+    }));
+    setOpenWorkerId(binding.chatId);
+  };
+  const updateChatWorkerDraft = (chatId, key, val) => {
+    setWorkerDrafts((prev) => ({
+      ...prev,
+      [chatId]: { ...prev[chatId] ?? workerToDraft(null), [key]: val }
+    }));
+  };
   const savePolicy = (e) => {
     e.preventDefault();
     if (!app) return;
     run("save", async () => {
-      let model = null;
-      if (form.modelKey) {
-        const [provider, ...rest] = form.modelKey.split("::");
-        const modelName = rest.join("::");
-        if (provider && modelName) model = { provider, model: modelName };
-      }
+      const w = draftToWorkerPayload(form);
       await callRpc(connection, "app.update", {
-        workspace: form.workspace.trim() || null,
-        model,
-        agentPreset: form.agentPreset.trim() || null,
-        permissionPreset: form.permissionPreset.trim() || null,
+        workspace: w?.workspace ?? null,
+        model: w?.model ?? null,
+        reasoningEffort: w?.reasoningEffort ?? null,
+        agentPreset: w?.agentPreset ?? null,
+        permissionPreset: w?.permissionPreset ?? null,
         busyMode: form.busyMode,
         reactionEnabled: form.reactionEnabled,
         reactionEmoji: form.reactionEmoji.trim() || "Typing",
@@ -1830,7 +2120,7 @@ function BotView({ connection, snapshot, openSession, onRefresh, onNotify }) {
       await onRefresh();
     });
   };
-  return /* @__PURE__ */ import_react3.default.createElement("div", { className: "fim-stack", style: { gap: 16 } }, /* @__PURE__ */ import_react3.default.createElement("section", { className: "fim-card" }, /* @__PURE__ */ import_react3.default.createElement("div", { className: "fim-card-head" }, /* @__PURE__ */ import_react3.default.createElement("h2", { className: "fim-card-title" }, /* @__PURE__ */ import_react3.default.createElement("span", { className: "fim-icon-badge" }, /* @__PURE__ */ import_react3.default.createElement(Icon, { name: "chat", size: 14.5 })), /* @__PURE__ */ import_react3.default.createElement("span", null, "\u4F1A\u8BDD\u8DEF\u7531"), /* @__PURE__ */ import_react3.default.createElement("span", { className: "fim-chip fim-chip-sm" }, bindings.length), /* @__PURE__ */ import_react3.default.createElement(Tip, { align: "left", text: "\u5728\u98DE\u4E66\u79C1\u804A\u6216 @ \u673A\u5668\u4EBA\u540E\u81EA\u52A8\u5EFA\u7ED1\u5B9A\uFF1B\u53EF\u5207\u6362\u76EE\u6807 Session \u6216\u9884\u8BBE /new \u76EE\u5F55" })), /* @__PURE__ */ import_react3.default.createElement("div", { className: "fim-row" }, /* @__PURE__ */ import_react3.default.createElement(
+  return /* @__PURE__ */ import_react3.default.createElement("div", { className: "fim-stack", style: { gap: 16 } }, /* @__PURE__ */ import_react3.default.createElement("section", { className: "fim-card" }, /* @__PURE__ */ import_react3.default.createElement("div", { className: "fim-card-head" }, /* @__PURE__ */ import_react3.default.createElement("h2", { className: "fim-card-title" }, /* @__PURE__ */ import_react3.default.createElement("span", { className: "fim-icon-badge" }, /* @__PURE__ */ import_react3.default.createElement(Icon, { name: "chat", size: 14.5 })), /* @__PURE__ */ import_react3.default.createElement("span", null, "\u4F1A\u8BDD\u8DEF\u7531"), /* @__PURE__ */ import_react3.default.createElement("span", { className: "fim-chip fim-chip-sm" }, bindings.length), /* @__PURE__ */ import_react3.default.createElement(Tip, { align: "left", text: "\u6309\u6700\u8FD1\u6D3B\u8DC3\u5012\u5E8F\u6392\u5217\uFF1B\u6BCF\u4E2A\u4F1A\u8BDD\u53EF\u72EC\u7ACB\u914D\u7F6E Session\u3001\u4E13\u5C5E\u6280\u80FD\u4E0E Worker\uFF08\u5DE5\u4F5C\u533A/\u6A21\u578B/\u601D\u8003\u5F3A\u5EA6/\u6743\u9650\u6863\u4F4D/\u9884\u8BBE\uFF09" })), /* @__PURE__ */ import_react3.default.createElement("div", { className: "fim-row" }, /* @__PURE__ */ import_react3.default.createElement(
     StatusChip,
     {
       tone: toneOf(bot.state),
@@ -1963,47 +2253,19 @@ function BotView({ connection, snapshot, openSession, onRefresh, onNotify }) {
       },
       manualChatMode ? "\u4ECE\u5217\u8868\u9009" : "\u8F93 ID"
     ))
-  ), bindings.length === 0 ? /* @__PURE__ */ import_react3.default.createElement("div", { className: "fim-empty" }, /* @__PURE__ */ import_react3.default.createElement("span", { className: "fim-empty-icon" }, /* @__PURE__ */ import_react3.default.createElement(Icon, { name: "chat", size: 16 })), /* @__PURE__ */ import_react3.default.createElement("span", null, "\u6682\u65E0\u98DE\u4E66\u4F1A\u8BDD\u8DEF\u7531\uFF0C\u5728\u98DE\u4E66\u79C1\u804A\u6216 @ \u673A\u5668\u4EBA\u540E\u5C06\u81EA\u52A8\u51FA\u73B0\u5728\u8FD9\u91CC")) : /* @__PURE__ */ import_react3.default.createElement("div", { className: "fim-stack", style: { gap: 8 } }, bindings.map((b) => {
+  ), bindings.length === 0 ? /* @__PURE__ */ import_react3.default.createElement("div", { className: "fim-empty" }, /* @__PURE__ */ import_react3.default.createElement("span", { className: "fim-empty-icon" }, /* @__PURE__ */ import_react3.default.createElement(Icon, { name: "chat", size: 16 })), /* @__PURE__ */ import_react3.default.createElement("span", null, "\u6682\u65E0\u98DE\u4E66\u4F1A\u8BDD\u8DEF\u7531\uFF0C\u5728\u98DE\u4E66\u79C1\u804A\u6216 @ \u673A\u5668\u4EBA\u540E\u5C06\u81EA\u52A8\u51FA\u73B0\u5728\u8FD9\u91CC")) : /* @__PURE__ */ import_react3.default.createElement("div", { className: "fim-chat-grid" }, bindings.map((b) => {
     const sess = b.sessionId ? sessionMap.get(b.sessionId) : null;
     const rowSessionOptions = [
       { value: "", label: "\u672A\u7ED1\u5B9A\uFF08\u81EA\u52A8\u65B0\u5EFA\uFF09" },
       ...b.sessionId && !sess ? [{ value: b.sessionId, label: b.sessionId }] : [],
       ...sessionBaseOptions
     ];
-    const rowWsOptions = buildWorkspaceOptions(catalogs.workspaces, b.nextWorkspace ?? "", "/new \u8DDF\u968F\u9ED8\u8BA4\u76EE\u5F55");
-    return /* @__PURE__ */ import_react3.default.createElement("div", { key: b.chatId, className: "fim-binding-row" }, /* @__PURE__ */ import_react3.default.createElement("div", { style: { minWidth: 0 } }, /* @__PURE__ */ import_react3.default.createElement("div", { className: "fim-row", style: { gap: 6 } }, /* @__PURE__ */ import_react3.default.createElement("strong", { style: { overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" } }, b.title || "\u672A\u547D\u540D\u4F1A\u8BDD"), /* @__PURE__ */ import_react3.default.createElement("span", { className: "fim-chip fim-chip-sm" }, b.chatType === "p2p" ? "\u79C1\u804A" : "\u7FA4\u804A")), /* @__PURE__ */ import_react3.default.createElement("div", { className: "fim-muted", style: { marginTop: 2 } }, /* @__PURE__ */ import_react3.default.createElement("code", null, b.chatId))), /* @__PURE__ */ import_react3.default.createElement(
-      Select,
-      {
-        size: "sm",
-        value: b.sessionId ?? "",
-        options: rowSessionOptions,
-        searchable: true,
-        ariaLabel: "\u7ED1\u5B9A Session",
-        onChange: (val) => run(`bind:${b.chatId}`, async () => {
-          await callRpc(connection, "binding.set", val ? { action: "bind", chatId: b.chatId, sessionId: val, chatType: b.chatType } : { action: "unbind", chatId: b.chatId });
-          onNotify("ok", val ? "\u5DF2\u5207\u6362\u7ED1\u5B9A" : "\u5DF2\u89E3\u7ED1");
-          await onRefresh();
-        })
-      }
-    ), /* @__PURE__ */ import_react3.default.createElement(
-      Select,
-      {
-        size: "sm",
-        value: b.nextWorkspace ?? "",
-        options: rowWsOptions,
-        searchable: true,
-        ariaLabel: "/new \u5DE5\u4F5C\u76EE\u5F55",
-        onChange: (val) => run(`ws:${b.chatId}`, async () => {
-          await callRpc(connection, "binding.set", {
-            action: "workspace",
-            chatId: b.chatId,
-            workspace: val || null
-          });
-          onNotify("ok", "\u76EE\u5F55\u5DF2\u66F4\u65B0");
-          await onRefresh();
-        })
-      }
-    ), /* @__PURE__ */ import_react3.default.createElement("div", { className: "fim-row", style: { justifyContent: "flex-end" } }, /* @__PURE__ */ import_react3.default.createElement(
+    const overrideCount = countWorkerOverrides(b.worker);
+    const overridePills = summarizeWorkerOverrides(b.worker, catalogs);
+    const expanded = openWorkerId === b.chatId;
+    const activeTime = formatActiveTime(b.lastActiveAt || b.updatedAt);
+    const draft = workerDrafts[b.chatId] ?? workerToDraft(b.worker);
+    return /* @__PURE__ */ import_react3.default.createElement("article", { key: b.chatId, className: "fim-chat-card", "data-expanded": expanded ? "true" : void 0 }, /* @__PURE__ */ import_react3.default.createElement("div", { className: "fim-chat-head" }, /* @__PURE__ */ import_react3.default.createElement("div", { className: "fim-chat-meta" }, /* @__PURE__ */ import_react3.default.createElement("div", { className: "fim-chat-title-row" }, /* @__PURE__ */ import_react3.default.createElement("span", { className: "fim-chat-title" }, b.title || "\u672A\u547D\u540D\u4F1A\u8BDD"), /* @__PURE__ */ import_react3.default.createElement("span", { className: "fim-chip fim-chip-sm" }, b.chatType === "p2p" ? "\u79C1\u804A" : "\u7FA4\u804A"), activeTime && /* @__PURE__ */ import_react3.default.createElement("span", { className: "fim-muted" }, "\u6D3B\u8DC3 ", activeTime)), /* @__PURE__ */ import_react3.default.createElement("div", { className: "fim-chat-sub" }, /* @__PURE__ */ import_react3.default.createElement("code", null, b.chatId), overridePills.length > 0 && /* @__PURE__ */ import_react3.default.createElement("div", { className: "fim-worker-pills" }, overridePills.map((text) => /* @__PURE__ */ import_react3.default.createElement("span", { key: text, className: "fim-worker-pill" }, text))))), /* @__PURE__ */ import_react3.default.createElement("div", { className: "fim-row" }, /* @__PURE__ */ import_react3.default.createElement(
       SkillPicker,
       {
         selected: chatBoundSkills[b.chatId] ?? [],
@@ -2020,6 +2282,15 @@ function BotView({ connection, snapshot, openSession, onRefresh, onNotify }) {
           await onRefresh();
         })
       }
+    ), /* @__PURE__ */ import_react3.default.createElement(
+      "button",
+      {
+        type: "button",
+        className: `fim-btn fim-btn-sm ${expanded || overrideCount > 0 ? "fim-btn-soft" : "fim-btn-ghost"}`,
+        onClick: () => toggleChatWorker(b)
+      },
+      /* @__PURE__ */ import_react3.default.createElement(Icon, { name: "sliders", size: 12 }),
+      /* @__PURE__ */ import_react3.default.createElement("span", null, overrideCount > 0 ? `Worker ${overrideCount}` : "Worker")
     ), b.sessionId && typeof openSession === "function" && /* @__PURE__ */ import_react3.default.createElement("button", { type: "button", className: "fim-btn fim-btn-sm", onClick: () => openSession(b.sessionId) }, /* @__PURE__ */ import_react3.default.createElement(Icon, { name: "external", size: 12 }), /* @__PURE__ */ import_react3.default.createElement("span", null, "\u6253\u5F00")), b.sessionId && /* @__PURE__ */ import_react3.default.createElement(
       "button",
       {
@@ -2032,46 +2303,78 @@ function BotView({ connection, snapshot, openSession, onRefresh, onNotify }) {
         })
       },
       "\u89E3\u7ED1"
-    )));
-  }))), /* @__PURE__ */ import_react3.default.createElement("section", { className: "fim-card" }, /* @__PURE__ */ import_react3.default.createElement("div", { className: "fim-card-head" }, /* @__PURE__ */ import_react3.default.createElement("h2", { className: "fim-card-title" }, /* @__PURE__ */ import_react3.default.createElement("span", { className: "fim-icon-badge", "data-tone": "violet" }, /* @__PURE__ */ import_react3.default.createElement(Icon, { name: "sliders", size: 14.5 })), /* @__PURE__ */ import_react3.default.createElement("span", null, "\u673A\u5668\u4EBA\u7B56\u7565"), /* @__PURE__ */ import_react3.default.createElement(Tip, { align: "left", text: "\u4FEE\u6539\u540E\u70B9\u51FB\u4FDD\u5B58\u7EDF\u4E00\u751F\u6548\uFF0C\u4E0D\u4F1A\u81EA\u52A8\u63D0\u4EA4\u8986\u76D6\u8349\u7A3F" }))), /* @__PURE__ */ import_react3.default.createElement("form", { className: "fim-stack", style: { gap: 14 }, onSubmit: savePolicy }, /* @__PURE__ */ import_react3.default.createElement("div", { className: "fim-grid-2" }, /* @__PURE__ */ import_react3.default.createElement("div", { className: "fim-field" }, /* @__PURE__ */ import_react3.default.createElement("span", { className: "fim-label" }, "\u9ED8\u8BA4\u5DE5\u4F5C\u76EE\u5F55 ", /* @__PURE__ */ import_react3.default.createElement(Tip, { text: "\u98DE\u4E66\u65B0\u5EFA\u4F1A\u8BDD\u65F6\u4F7F\u7528\u7684\u76EE\u5F55\uFF0C\u7559\u7A7A\u8DDF\u968F DSH \u9ED8\u8BA4\u5DE5\u4F5C\u533A" })), /* @__PURE__ */ import_react3.default.createElement(
-    Select,
+    ))), /* @__PURE__ */ import_react3.default.createElement("div", { className: "fim-chat-controls" }, /* @__PURE__ */ import_react3.default.createElement("div", { className: "fim-row", style: { flex: 1, minWidth: 220 } }, /* @__PURE__ */ import_react3.default.createElement("span", { className: "fim-muted", style: { flex: "none" } }, "\u76EE\u6807\u4F1A\u8BDD"), /* @__PURE__ */ import_react3.default.createElement(
+      Select,
+      {
+        size: "sm",
+        style: { flex: 1, maxWidth: 360 },
+        value: b.sessionId ?? "",
+        options: rowSessionOptions,
+        searchable: true,
+        ariaLabel: "\u7ED1\u5B9A Session",
+        onChange: (val) => run(`bind:${b.chatId}`, async () => {
+          await callRpc(connection, "binding.set", val ? { action: "bind", chatId: b.chatId, sessionId: val, chatType: b.chatType } : { action: "unbind", chatId: b.chatId });
+          onNotify("ok", val ? "\u5DF2\u5207\u6362\u7ED1\u5B9A" : "\u5DF2\u89E3\u7ED1");
+          await onRefresh();
+        })
+      }
+    ))), expanded && /* @__PURE__ */ import_react3.default.createElement("div", { className: "fim-chat-worker-box" }, /* @__PURE__ */ import_react3.default.createElement("div", { className: "fim-between" }, /* @__PURE__ */ import_react3.default.createElement("span", { className: "fim-section-label" }, /* @__PURE__ */ import_react3.default.createElement(Icon, { name: "sliders", size: 12 }), /* @__PURE__ */ import_react3.default.createElement("span", null, "\u5355\u4F1A\u8BDD Worker \u8986\u76D6"), /* @__PURE__ */ import_react3.default.createElement(Tip, { align: "left", text: "\u7559\u7A7A\u9879\u81EA\u52A8\u7EE7\u627F\u4E0B\u65B9\u300C\u673A\u5668\u4EBA\u7B56\u7565\u300D\u9ED8\u8BA4\u914D\u7F6E\uFF1B\u6A21\u578B/\u601D\u8003\u5F3A\u5EA6/\u6743\u9650\u6863\u4F4D\u4F1A\u7ACB\u5373\u540C\u6B65\u5230\u5F53\u524D\u7ED1\u5B9A\u4F1A\u8BDD\uFF0C\u5DE5\u4F5C\u533A\u4E0E\u9884\u8BBE\u5728\u4E0B\u6B21 /new \u65F6\u751F\u6548" })), overrideCount > 0 && /* @__PURE__ */ import_react3.default.createElement(
+      "button",
+      {
+        type: "button",
+        className: "fim-btn fim-btn-sm fim-btn-ghost",
+        disabled: busy === `worker:${b.chatId}`,
+        onClick: () => run(`worker:${b.chatId}`, async () => {
+          await callRpc(connection, "binding.set", { action: "worker", chatId: b.chatId, worker: null });
+          setOpenWorkerId(null);
+          onNotify("ok", "\u5DF2\u6062\u590D\u8DDF\u968F\u9ED8\u8BA4\u7B56\u7565");
+          await onRefresh();
+        })
+      },
+      "\u6062\u590D\u9ED8\u8BA4"
+    )), /* @__PURE__ */ import_react3.default.createElement(
+      WorkerConfigFields,
+      {
+        size: "sm",
+        columns: 3,
+        draft,
+        onChange: (k, v) => updateChatWorkerDraft(b.chatId, k, v),
+        catalogs,
+        fallbackModel: app?.model,
+        defaultLabel: "\u8DDF\u968F\u5168\u5C40\u7B56\u7565"
+      }
+    ), /* @__PURE__ */ import_react3.default.createElement("div", { className: "fim-row", style: { justifyContent: "flex-end" } }, /* @__PURE__ */ import_react3.default.createElement("button", { type: "button", className: "fim-btn fim-btn-sm fim-btn-ghost", onClick: () => setOpenWorkerId(null) }, "\u53D6\u6D88"), /* @__PURE__ */ import_react3.default.createElement(
+      "button",
+      {
+        type: "button",
+        className: "fim-btn fim-btn-sm fim-btn-primary",
+        disabled: busy === `worker:${b.chatId}`,
+        onClick: () => run(`worker:${b.chatId}`, async () => {
+          const payload = draftToWorkerPayload(draft);
+          await callRpc(connection, "binding.set", {
+            action: "worker",
+            chatId: b.chatId,
+            worker: payload
+          });
+          setOpenWorkerId(null);
+          onNotify("ok", "\u5355\u4F1A\u8BDD Worker \u914D\u7F6E\u5DF2\u751F\u6548");
+          await onRefresh();
+        })
+      },
+      /* @__PURE__ */ import_react3.default.createElement(Icon, { name: "save", size: 12.5 }),
+      /* @__PURE__ */ import_react3.default.createElement("span", null, busy === `worker:${b.chatId}` ? "\u4FDD\u5B58\u4E2D\u2026" : "\u4FDD\u5B58\u914D\u7F6E")
+    ))));
+  }))), /* @__PURE__ */ import_react3.default.createElement("section", { className: "fim-card" }, /* @__PURE__ */ import_react3.default.createElement("div", { className: "fim-card-head" }, /* @__PURE__ */ import_react3.default.createElement("h2", { className: "fim-card-title" }, /* @__PURE__ */ import_react3.default.createElement("span", { className: "fim-icon-badge", "data-tone": "violet" }, /* @__PURE__ */ import_react3.default.createElement(Icon, { name: "sliders", size: 14.5 })), /* @__PURE__ */ import_react3.default.createElement("span", null, "\u673A\u5668\u4EBA\u9ED8\u8BA4\u7B56\u7565"), /* @__PURE__ */ import_react3.default.createElement(Tip, { align: "left", text: "\u5168\u5C40\u9ED8\u8BA4 Worker \u914D\u7F6E\uFF08\u5DE5\u4F5C\u533A\u3001\u6A21\u578B\u3001\u601D\u8003\u5F3A\u5EA6\u3001\u6743\u9650\u6863\u4F4D\u3001Agent \u9884\u8BBE\uFF09\u4E0E\u51C6\u5165\u89C4\u5219\uFF1B\u4FEE\u6539\u540E\u70B9\u51FB\u4FDD\u5B58\u7EDF\u4E00\u751F\u6548" }))), /* @__PURE__ */ import_react3.default.createElement("form", { className: "fim-stack", style: { gap: 14 }, onSubmit: savePolicy }, /* @__PURE__ */ import_react3.default.createElement(
+    WorkerConfigFields,
     {
-      value: form.workspace,
-      options: workspaceOptions,
-      onChange: (val) => set("workspace", val),
+      columns: 3,
+      draft: form,
+      onChange: set,
+      catalogs,
       disabled: !app,
-      searchable: true,
-      ariaLabel: "\u9ED8\u8BA4\u5DE5\u4F5C\u76EE\u5F55"
+      defaultLabel: "\u8DDF\u968F DSH \u9ED8\u8BA4"
     }
-  )), /* @__PURE__ */ import_react3.default.createElement("div", { className: "fim-field" }, /* @__PURE__ */ import_react3.default.createElement("span", { className: "fim-label" }, "\u9ED8\u8BA4\u6A21\u578B"), /* @__PURE__ */ import_react3.default.createElement(
-    Select,
-    {
-      value: form.modelKey,
-      options: modelOptions,
-      onChange: (val) => set("modelKey", val),
-      disabled: !app,
-      searchable: true,
-      ariaLabel: "\u9ED8\u8BA4\u6A21\u578B"
-    }
-  )), /* @__PURE__ */ import_react3.default.createElement("div", { className: "fim-field" }, /* @__PURE__ */ import_react3.default.createElement("span", { className: "fim-label" }, "\u6743\u9650\u6863\u4F4D ", /* @__PURE__ */ import_react3.default.createElement(Tip, { text: "\u53EA\u8BFB\u6863\u4F4D\u4E0B\u98DE\u4E66\u5DE5\u5177\u4F1A\u81EA\u52A8\u62E6\u622A\u6240\u6709\u5199\u64CD\u4F5C" })), /* @__PURE__ */ import_react3.default.createElement(
-    Select,
-    {
-      value: form.permissionPreset,
-      options: permissionOptions,
-      onChange: (val) => set("permissionPreset", val),
-      disabled: !app,
-      ariaLabel: "\u6743\u9650\u6863\u4F4D"
-    }
-  )), /* @__PURE__ */ import_react3.default.createElement("div", { className: "fim-field" }, /* @__PURE__ */ import_react3.default.createElement("span", { className: "fim-label" }, "Agent \u9884\u8BBE"), agentPresetOptions.length > 1 ? /* @__PURE__ */ import_react3.default.createElement(
-    Select,
-    {
-      value: form.agentPreset,
-      options: agentPresetOptions,
-      onChange: (val) => set("agentPreset", val),
-      disabled: !app,
-      ariaLabel: "Agent \u9884\u8BBE"
-    }
-  ) : /* @__PURE__ */ import_react3.default.createElement("input", { className: "fim-input", placeholder: "\u9ED8\u8BA4 Agent", value: form.agentPreset, onChange: (e) => set("agentPreset", e.target.value), disabled: !app })), /* @__PURE__ */ import_react3.default.createElement("div", { className: "fim-field" }, /* @__PURE__ */ import_react3.default.createElement("span", { className: "fim-label" }, "\u7E41\u5FD9\u5904\u7406 ", /* @__PURE__ */ import_react3.default.createElement(Tip, { text: "\u6392\u961F\u7B49\u5F85\uFF1A\u7B49\u4E0A\u8F6E\u5B8C\u6210\u540E\u6267\u884C\uFF1B\u5B9E\u65F6\u5F15\u5BFC\uFF1A\u63D2\u5165\u5F15\u5BFC\u5F53\u524D\u8F6E" })), /* @__PURE__ */ import_react3.default.createElement(Segmented, { value: form.busyMode, options: BUSY_OPTIONS, onChange: (v) => set("busyMode", v), disabled: !app, ariaLabel: "\u7E41\u5FD9\u5904\u7406" })), /* @__PURE__ */ import_react3.default.createElement("div", { className: "fim-field" }, /* @__PURE__ */ import_react3.default.createElement("span", { className: "fim-label" }, "\u7FA4\u804A\u51C6\u5165"), /* @__PURE__ */ import_react3.default.createElement(Segmented, { value: form.groupAccess, options: ACCESS_OPTIONS, onChange: (v) => set("groupAccess", v), disabled: !app, ariaLabel: "\u7FA4\u804A\u51C6\u5165" }))), /* @__PURE__ */ import_react3.default.createElement("div", { className: "fim-grid-2" }, form.groupAccess === "allowlist" && /* @__PURE__ */ import_react3.default.createElement("div", { className: "fim-field" }, /* @__PURE__ */ import_react3.default.createElement("span", { className: "fim-label" }, "\u767D\u540D\u5355 Open ID ", /* @__PURE__ */ import_react3.default.createElement(Tip, { text: "\u6BCF\u884C\u6216\u9017\u53F7\u5206\u9694" })), /* @__PURE__ */ import_react3.default.createElement("textarea", { className: "fim-textarea", placeholder: "ou_...", value: form.allowOpenIds, onChange: (e) => set("allowOpenIds", e.target.value), disabled: !app })), /* @__PURE__ */ import_react3.default.createElement("div", { className: "fim-field", style: form.groupAccess !== "allowlist" ? { gridColumn: "1 / -1" } : void 0 }, /* @__PURE__ */ import_react3.default.createElement("span", { className: "fim-label" }, "\u7BA1\u7406\u5458 Open ID ", /* @__PURE__ */ import_react3.default.createElement(Tip, { text: "\u5BA1\u6279\u5361\u7247\u4E0E\u7FA4\u7BA1\u7406\u6307\u4EE4\u6743\u9650\uFF1B\u7559\u7A7A\u5219\u79C1\u804A\u672C\u4EBA\u53EF\u64CD\u4F5C" })), /* @__PURE__ */ import_react3.default.createElement("input", { className: "fim-input", placeholder: "ou_...\uFF08\u591A\u4E2A\u7528\u9017\u53F7\u5206\u9694\uFF09", value: form.managers.replace(/\n/g, ", "), onChange: (e) => set("managers", e.target.value), disabled: !app }))), /* @__PURE__ */ import_react3.default.createElement("div", { className: "fim-row", style: { gap: 18 } }, /* @__PURE__ */ import_react3.default.createElement(
+  ), /* @__PURE__ */ import_react3.default.createElement("div", { className: "fim-divider" }), /* @__PURE__ */ import_react3.default.createElement("div", { className: "fim-grid-2" }, /* @__PURE__ */ import_react3.default.createElement("div", { className: "fim-field" }, /* @__PURE__ */ import_react3.default.createElement("span", { className: "fim-label" }, "\u7E41\u5FD9\u5904\u7406 ", /* @__PURE__ */ import_react3.default.createElement(Tip, { text: "\u6392\u961F\u7B49\u5F85\uFF1A\u7B49\u4E0A\u8F6E\u5B8C\u6210\u540E\u6267\u884C\uFF1B\u5B9E\u65F6\u5F15\u5BFC\uFF1A\u63D2\u5165\u5F15\u5BFC\u5F53\u524D\u8F6E" })), /* @__PURE__ */ import_react3.default.createElement(Segmented, { value: form.busyMode, options: BUSY_OPTIONS, onChange: (v) => set("busyMode", v), disabled: !app, ariaLabel: "\u7E41\u5FD9\u5904\u7406" })), /* @__PURE__ */ import_react3.default.createElement("div", { className: "fim-field" }, /* @__PURE__ */ import_react3.default.createElement("span", { className: "fim-label" }, "\u7FA4\u804A\u51C6\u5165"), /* @__PURE__ */ import_react3.default.createElement(Segmented, { value: form.groupAccess, options: ACCESS_OPTIONS, onChange: (v) => set("groupAccess", v), disabled: !app, ariaLabel: "\u7FA4\u804A\u51C6\u5165" }))), /* @__PURE__ */ import_react3.default.createElement("div", { className: "fim-grid-2" }, form.groupAccess === "allowlist" && /* @__PURE__ */ import_react3.default.createElement("div", { className: "fim-field" }, /* @__PURE__ */ import_react3.default.createElement("span", { className: "fim-label" }, "\u767D\u540D\u5355 Open ID ", /* @__PURE__ */ import_react3.default.createElement(Tip, { text: "\u6BCF\u884C\u6216\u9017\u53F7\u5206\u9694" })), /* @__PURE__ */ import_react3.default.createElement("textarea", { className: "fim-textarea", placeholder: "ou_...", value: form.allowOpenIds, onChange: (e) => set("allowOpenIds", e.target.value), disabled: !app })), /* @__PURE__ */ import_react3.default.createElement("div", { className: "fim-field", style: form.groupAccess !== "allowlist" ? { gridColumn: "1 / -1" } : void 0 }, /* @__PURE__ */ import_react3.default.createElement("span", { className: "fim-label" }, "\u7BA1\u7406\u5458 Open ID ", /* @__PURE__ */ import_react3.default.createElement(Tip, { text: "\u5BA1\u6279\u5361\u7247\u4E0E\u7FA4\u7BA1\u7406\u6307\u4EE4\u6743\u9650\uFF1B\u7559\u7A7A\u5219\u79C1\u804A\u672C\u4EBA\u53EF\u64CD\u4F5C" })), /* @__PURE__ */ import_react3.default.createElement("input", { className: "fim-input", placeholder: "ou_...\uFF08\u591A\u4E2A\u7528\u9017\u53F7\u5206\u9694\uFF09", value: form.managers.replace(/\n/g, ", "), onChange: (e) => set("managers", e.target.value), disabled: !app }))), /* @__PURE__ */ import_react3.default.createElement("div", { className: "fim-row", style: { gap: 18 } }, /* @__PURE__ */ import_react3.default.createElement(
     Switch,
     {
       checked: form.reactionEnabled,
@@ -2114,15 +2417,11 @@ function shortClock(ms) {
   return `${pad(d.getHours())}:${pad(d.getMinutes())}:${pad(d.getSeconds())}`;
 }
 function toWorkerForm(avatar) {
-  const w = avatar?.worker ?? {};
   return {
     pollSec: Math.round((avatar?.pollIntervalMs ?? 3e4) / 1e3),
     debounceSec: Math.round((avatar?.debounceMs ?? 2e4) / 1e3),
     maxWaitSec: Math.round((avatar?.maxWaitMs ?? 9e4) / 1e3),
-    workspace: w.workspace ?? "",
-    modelKey: w.model?.provider && w.model?.model ? `${w.model.provider}::${w.model.model}` : "",
-    permissionPreset: w.permissionPreset ?? "",
-    agentPreset: w.agentPreset ?? ""
+    ...workerToDraft(avatar?.worker)
   };
 }
 var GROUP_MODE_OPTIONS = [
@@ -2133,9 +2432,11 @@ var GROUP_MODE_OPTIONS = [
 function AvatarView({ connection, snapshot, openSession, onRefresh, onNotify }) {
   const avatar = snapshot?.avatar ?? null;
   const app = snapshot?.app ?? null;
-  const catalogs = snapshot?.catalogs ?? { workspaces: [], models: [], permissionPresets: [], agentPresets: [] };
+  const catalogs = snapshot?.catalogs ?? { workspaces: [], models: [], defaultModel: null, permissionPresets: [], agentPresets: [] };
   const authorized = avatar?.authorized === true;
   const chats = avatar?.chats ?? [];
+  const p2pChats = import_react4.default.useMemo(() => chats.filter((c) => c.chatType !== "group"), [chats]);
+  const groupChats = import_react4.default.useMemo(() => chats.filter((c) => c.chatType === "group"), [chats]);
   const totalPending = chats.reduce((acc, c) => acc + (c.pendingCount || 0), 0);
   const allSkillNames = import_react4.default.useMemo(() => buildAllSkillNames(snapshot?.skills), [snapshot?.skills]);
   const chatBoundSkills = app?.boundSkills?.chats ?? {};
@@ -2146,6 +2447,8 @@ function AvatarView({ connection, snapshot, openSession, onRefresh, onNotify }) 
   const [groupQuery, setGroupQuery] = import_react4.default.useState("");
   const [candidates, setCandidates] = import_react4.default.useState([]);
   const [kwDrafts, setKwDrafts] = import_react4.default.useState({});
+  const [openWorkerId, setOpenWorkerId] = import_react4.default.useState(null);
+  const [workerDrafts, setWorkerDrafts] = import_react4.default.useState({});
   const [busy, setBusy] = import_react4.default.useState("");
   import_react4.default.useEffect(() => {
     if (!dirty && avatar) setForm(toWorkerForm(avatar));
@@ -2169,49 +2472,25 @@ function AvatarView({ connection, snapshot, openSession, onRefresh, onNotify }) 
     if (okText) onNotify("ok", okText);
     await onRefresh();
   });
-  const modelOptions = import_react4.default.useMemo(() => [
-    { value: "", label: "\u8DDF\u968F\u9ED8\u8BA4\u6A21\u578B" },
-    ...(catalogs.models ?? []).map((m) => {
-      const provider = m?.provider ?? "";
-      const model = m?.model ?? m?.id ?? "";
-      if (!provider || !model) return null;
-      return { value: `${provider}::${model}`, label: m.label || `${provider} / ${model}` };
-    }).filter(Boolean)
-  ], [catalogs.models]);
-  const permissionOptions = import_react4.default.useMemo(() => [
-    { value: "", label: "\u8DDF\u968F\u673A\u5668\u4EBA\u9ED8\u8BA4" },
-    ...(catalogs.permissionPresets ?? []).map((p) => ({
-      value: p.value,
-      label: p.label || p.value
-    }))
-  ], [catalogs.permissionPresets]);
-  const workspaceOptions = import_react4.default.useMemo(
-    () => buildWorkspaceOptions(catalogs.workspaces, form.workspace, "\u8DDF\u968F\u9ED8\u8BA4\u5DE5\u4F5C\u533A"),
-    [catalogs.workspaces, form.workspace]
-  );
   const saveAdvanced = (e) => {
     e.preventDefault();
     run("save-adv", async () => {
-      let model = null;
-      if (form.modelKey) {
-        const [provider, ...rest] = form.modelKey.split("::");
-        const m = rest.join("::");
-        if (provider && m) model = { provider, model: m };
-      }
+      const w = draftToWorkerPayload(form) ?? {
+        workspace: null,
+        model: null,
+        reasoningEffort: null,
+        permissionPreset: null,
+        agentPreset: null
+      };
       await callRpc(connection, "avatar.manage", {
         action: "config",
         pollIntervalMs: Math.max(5, Number(form.pollSec) || 30) * 1e3,
         debounceMs: Math.max(0, Number(form.debounceSec) || 20) * 1e3,
         maxWaitMs: Math.max(10, Number(form.maxWaitSec) || 90) * 1e3,
-        worker: {
-          workspace: form.workspace.trim() || null,
-          model,
-          permissionPreset: form.permissionPreset.trim() || null,
-          agentPreset: form.agentPreset.trim() || null
-        }
+        worker: w
       });
       setDirty(false);
-      onNotify("ok", "\u5206\u8EAB\u53C2\u6570\u5DF2\u4FDD\u5B58");
+      onNotify("ok", "\u5206\u8EAB\u8282\u62CD\u4E0E\u9ED8\u8BA4 Worker \u5DF2\u4FDD\u5B58");
       await onRefresh();
     });
   };
@@ -2222,8 +2501,192 @@ function AvatarView({ connection, snapshot, openSession, onRefresh, onNotify }) 
       setCandidates(res.groups ?? []);
     });
   };
-  const existingIds = new Set(chats.filter((c) => c.chatType === "group").map((c) => c.chatId));
-  return /* @__PURE__ */ import_react4.default.createElement("div", { className: "fim-stack", style: { gap: 16 } }, /* @__PURE__ */ import_react4.default.createElement("section", { className: "fim-card" }, /* @__PURE__ */ import_react4.default.createElement("div", { className: "fim-card-head" }, /* @__PURE__ */ import_react4.default.createElement("h2", { className: "fim-card-title" }, /* @__PURE__ */ import_react4.default.createElement("span", { className: "fim-icon-badge", "data-tone": "ok" }, /* @__PURE__ */ import_react4.default.createElement(Icon, { name: "radio", size: 14.5 })), /* @__PURE__ */ import_react4.default.createElement("span", null, "\u5206\u8EAB\u8F6E\u8BE2"), /* @__PURE__ */ import_react4.default.createElement(Tip, { align: "left", text: "\u4EE5\u4E2A\u4EBA\u8EAB\u4EFD\u8F6E\u8BE2\u65B0\u6D88\u606F\u5E76\u9632\u6296\u5408\u6279\u6D3E\u7ED9\u4E13\u5C5E DSH \u4F1A\u8BDD\uFF1B\u56DE\u590D\u7B56\u7565\u7531 feishu-avatar \u6280\u80FD\u9A71\u52A8" })), /* @__PURE__ */ import_react4.default.createElement("div", { className: "fim-row" }, /* @__PURE__ */ import_react4.default.createElement(
+  const toggleChatWorker = (chat) => {
+    if (openWorkerId === chat.chatId) {
+      setOpenWorkerId(null);
+      return;
+    }
+    setWorkerDrafts((prev) => ({
+      ...prev,
+      [chat.chatId]: workerToDraft(chat.worker)
+    }));
+    setOpenWorkerId(chat.chatId);
+  };
+  const updateChatWorkerDraft = (chatId, key, val) => {
+    setWorkerDrafts((prev) => ({
+      ...prev,
+      [chatId]: { ...prev[chatId] ?? workerToDraft(null), [key]: val }
+    }));
+  };
+  const existingGroupIds = new Set(groupChats.map((c) => c.chatId));
+  const defaultWorkerFallbackModel = avatar?.worker?.model ?? app?.model ?? null;
+  const renderChatCard = (c) => {
+    const isGroup = c.chatType === "group";
+    const kwVal = kwDrafts[c.chatId] ?? (c.keywords ?? []).join(", ");
+    const kwDirty = isGroup && c.mode === "keyword" && kwVal !== (c.keywords ?? []).join(", ");
+    const overrideCount = countWorkerOverrides(c.worker);
+    const overridePills = summarizeWorkerOverrides(c.worker, catalogs);
+    const expanded = openWorkerId === c.chatId;
+    const draft = workerDrafts[c.chatId] ?? workerToDraft(c.worker);
+    const activeLabel = c.lastDispatchAt ? `\u4E0A\u6B21\u5904\u7406 ${formatActiveTime(c.lastDispatchAt)}` : c.lastActivityAt ? `\u6700\u8FD1\u6D3B\u8DC3 ${formatActiveTime(c.lastActivityAt)}` : c.lastPollAt ? `\u5DF2\u67E5 ${shortClock(c.lastPollAt)}` : "\u5F85\u8F6E\u8BE2";
+    return /* @__PURE__ */ import_react4.default.createElement("article", { key: c.chatId, className: "fim-chat-card", "data-expanded": expanded ? "true" : void 0 }, /* @__PURE__ */ import_react4.default.createElement("div", { className: "fim-chat-head" }, /* @__PURE__ */ import_react4.default.createElement("div", { className: "fim-chat-meta" }, /* @__PURE__ */ import_react4.default.createElement("div", { className: "fim-chat-title-row" }, /* @__PURE__ */ import_react4.default.createElement("span", { className: "fim-chat-title" }, c.title || "\u672A\u547D\u540D\u4F1A\u8BDD"), c.pendingCount > 0 && /* @__PURE__ */ import_react4.default.createElement("span", { className: "fim-chip fim-chip-sm", "data-tone": "brand" }, "\u5F85\u6D3E\u53D1 ", c.pendingCount), /* @__PURE__ */ import_react4.default.createElement("span", { className: "fim-muted" }, activeLabel)), /* @__PURE__ */ import_react4.default.createElement("div", { className: "fim-chat-sub" }, /* @__PURE__ */ import_react4.default.createElement("code", null, c.chatId), c.lastError && /* @__PURE__ */ import_react4.default.createElement("span", { style: { color: "var(--fim-err)" } }, c.lastError), overridePills.length > 0 && /* @__PURE__ */ import_react4.default.createElement("div", { className: "fim-worker-pills" }, overridePills.map((text) => /* @__PURE__ */ import_react4.default.createElement("span", { key: text, className: "fim-worker-pill" }, text))))), /* @__PURE__ */ import_react4.default.createElement("div", { className: "fim-row" }, /* @__PURE__ */ import_react4.default.createElement(
+      SkillPicker,
+      {
+        selected: chatBoundSkills[c.chatId] ?? [],
+        allSkills: allSkillNames,
+        disabled: !app,
+        saving: busy === `skill:${c.chatId}`,
+        onSave: (skills) => run(`skill:${c.chatId}`, async () => {
+          await callRpc(connection, "skill.manage", {
+            action: "bind",
+            chatId: c.chatId,
+            chatSkills: skills
+          });
+          onNotify("ok", "\u4F1A\u8BDD\u6280\u80FD\u5DF2\u66F4\u65B0");
+          await onRefresh();
+        })
+      }
+    ), /* @__PURE__ */ import_react4.default.createElement(
+      "button",
+      {
+        type: "button",
+        className: `fim-btn fim-btn-sm ${expanded || overrideCount > 0 ? "fim-btn-soft" : "fim-btn-ghost"}`,
+        onClick: () => toggleChatWorker(c)
+      },
+      /* @__PURE__ */ import_react4.default.createElement(Icon, { name: "sliders", size: 12 }),
+      /* @__PURE__ */ import_react4.default.createElement("span", null, overrideCount > 0 ? `Worker ${overrideCount}` : "Worker")
+    ), c.pendingCount > 0 && /* @__PURE__ */ import_react4.default.createElement(
+      "button",
+      {
+        type: "button",
+        className: "fim-btn fim-btn-sm fim-btn-primary",
+        disabled: busy === `flush:${c.chatId}`,
+        onClick: () => run(`flush:${c.chatId}`, async () => {
+          await callRpc(connection, "avatar.manage", { action: "flush", chatId: c.chatId });
+          onNotify("ok", "\u5DF2\u7ACB\u5373\u6D3E\u53D1");
+          await onRefresh();
+        })
+      },
+      /* @__PURE__ */ import_react4.default.createElement(Icon, { name: "send", size: 12 }),
+      /* @__PURE__ */ import_react4.default.createElement("span", null, "\u5904\u7406")
+    ), c.sessionId && typeof openSession === "function" && /* @__PURE__ */ import_react4.default.createElement("button", { type: "button", className: "fim-btn fim-btn-sm", onClick: () => openSession(c.sessionId) }, /* @__PURE__ */ import_react4.default.createElement(Icon, { name: "external", size: 12 }), /* @__PURE__ */ import_react4.default.createElement("span", null, "\u6253\u5F00")), isGroup && /* @__PURE__ */ import_react4.default.createElement(
+      "button",
+      {
+        type: "button",
+        className: "fim-btn fim-btn-sm fim-btn-danger",
+        onClick: () => run(`rm:${c.chatId}`, async () => {
+          await callRpc(connection, "avatar.manage", { action: "remove_group", chatId: c.chatId });
+          onNotify("ok", "\u5DF2\u79FB\u9664\u76D1\u542C");
+          await onRefresh();
+        })
+      },
+      "\u79FB\u9664"
+    ))), isGroup && /* @__PURE__ */ import_react4.default.createElement("div", { className: "fim-chat-controls" }, /* @__PURE__ */ import_react4.default.createElement("div", { className: "fim-row", style: { gap: 10, flex: 1 } }, /* @__PURE__ */ import_react4.default.createElement(
+      Select,
+      {
+        size: "sm",
+        style: { width: 112 },
+        value: c.mode,
+        options: GROUP_MODE_OPTIONS,
+        searchable: false,
+        ariaLabel: "\u89E6\u53D1\u6A21\u5F0F",
+        onChange: (val) => run(`mode:${c.chatId}`, async () => {
+          await callRpc(connection, "avatar.manage", {
+            action: "update_group",
+            chatId: c.chatId,
+            mode: val
+          });
+          await onRefresh();
+        })
+      }
+    ), c.mode === "keyword" && /* @__PURE__ */ import_react4.default.createElement("div", { className: "fim-row", style: { gap: 5, flex: 1, minWidth: 180, maxWidth: 320, flexWrap: "nowrap" } }, /* @__PURE__ */ import_react4.default.createElement(
+      "input",
+      {
+        className: "fim-input fim-input-sm",
+        placeholder: "\u89E6\u53D1\u5173\u952E\u8BCD\uFF0C\u9017\u53F7\u5206\u9694",
+        value: kwVal,
+        onChange: (e) => setKwDrafts((p) => ({ ...p, [c.chatId]: e.target.value }))
+      }
+    ), kwDirty && /* @__PURE__ */ import_react4.default.createElement(
+      "button",
+      {
+        type: "button",
+        className: "fim-btn fim-btn-sm fim-btn-primary",
+        onClick: () => run(`kw:${c.chatId}`, async () => {
+          const keywords = kwVal.split(/[,，\s]+/).map((s) => s.trim()).filter(Boolean);
+          await callRpc(connection, "avatar.manage", {
+            action: "update_group",
+            chatId: c.chatId,
+            keywords
+          });
+          onNotify("ok", "\u5173\u952E\u8BCD\u5DF2\u66F4\u65B0");
+          await onRefresh();
+        })
+      },
+      "\u5B58"
+    )), /* @__PURE__ */ import_react4.default.createElement(
+      Switch,
+      {
+        size: "sm",
+        checked: c.replyToBots === true,
+        label: /* @__PURE__ */ import_react4.default.createElement("span", { style: { fontSize: 12 } }, "\u542B\u673A\u5668\u4EBA"),
+        onChange: (checked) => run(`bot:${c.chatId}`, async () => {
+          await callRpc(connection, "avatar.manage", {
+            action: "update_group",
+            chatId: c.chatId,
+            replyToBots: checked
+          });
+          await onRefresh();
+        })
+      }
+    ))), expanded && /* @__PURE__ */ import_react4.default.createElement("div", { className: "fim-chat-worker-box" }, /* @__PURE__ */ import_react4.default.createElement("div", { className: "fim-between" }, /* @__PURE__ */ import_react4.default.createElement("span", { className: "fim-section-label" }, /* @__PURE__ */ import_react4.default.createElement(Icon, { name: "sliders", size: 12 }), /* @__PURE__ */ import_react4.default.createElement("span", null, "\u5355\u4F1A\u8BDD Worker \u8986\u76D6"), /* @__PURE__ */ import_react4.default.createElement(Tip, { align: "left", text: "\u7559\u7A7A\u9879\u81EA\u52A8\u7EE7\u627F\u4E0A\u65B9\u300C\u9ED8\u8BA4 Worker\u300D\u6216\u5168\u5C40\u7B56\u7565\uFF1B\u6A21\u578B/\u601D\u8003\u5F3A\u5EA6/\u6743\u9650\u6863\u4F4D\u4F1A\u7ACB\u5373\u540C\u6B65\u5230\u5F53\u524D\u5206\u8EAB\u4F1A\u8BDD" })), overrideCount > 0 && /* @__PURE__ */ import_react4.default.createElement(
+      "button",
+      {
+        type: "button",
+        className: "fim-btn fim-btn-sm fim-btn-ghost",
+        disabled: busy === `cworker:${c.chatId}`,
+        onClick: () => run(`cworker:${c.chatId}`, async () => {
+          await callRpc(connection, "avatar.manage", { action: "chat_worker", chatId: c.chatId, worker: null });
+          setOpenWorkerId(null);
+          onNotify("ok", "\u5DF2\u6062\u590D\u8DDF\u968F\u9ED8\u8BA4 Worker");
+          await onRefresh();
+        })
+      },
+      "\u6062\u590D\u9ED8\u8BA4"
+    )), /* @__PURE__ */ import_react4.default.createElement(
+      WorkerConfigFields,
+      {
+        size: "sm",
+        columns: 3,
+        draft,
+        onChange: (k, v) => updateChatWorkerDraft(c.chatId, k, v),
+        catalogs,
+        fallbackModel: defaultWorkerFallbackModel,
+        defaultLabel: "\u8DDF\u968F\u9ED8\u8BA4 Worker"
+      }
+    ), /* @__PURE__ */ import_react4.default.createElement("div", { className: "fim-row", style: { justifyContent: "flex-end" } }, /* @__PURE__ */ import_react4.default.createElement("button", { type: "button", className: "fim-btn fim-btn-sm fim-btn-ghost", onClick: () => setOpenWorkerId(null) }, "\u53D6\u6D88"), /* @__PURE__ */ import_react4.default.createElement(
+      "button",
+      {
+        type: "button",
+        className: "fim-btn fim-btn-sm fim-btn-primary",
+        disabled: busy === `cworker:${c.chatId}`,
+        onClick: () => run(`cworker:${c.chatId}`, async () => {
+          const payload = draftToWorkerPayload(draft);
+          await callRpc(connection, "avatar.manage", {
+            action: "chat_worker",
+            chatId: c.chatId,
+            worker: payload
+          });
+          setOpenWorkerId(null);
+          onNotify("ok", "\u5355\u4F1A\u8BDD Worker \u914D\u7F6E\u5DF2\u751F\u6548");
+          await onRefresh();
+        })
+      },
+      /* @__PURE__ */ import_react4.default.createElement(Icon, { name: "save", size: 12.5 }),
+      /* @__PURE__ */ import_react4.default.createElement("span", null, busy === `cworker:${c.chatId}` ? "\u4FDD\u5B58\u4E2D\u2026" : "\u4FDD\u5B58\u914D\u7F6E")
+    ))));
+  };
+  return /* @__PURE__ */ import_react4.default.createElement("div", { className: "fim-stack", style: { gap: 16 } }, /* @__PURE__ */ import_react4.default.createElement("section", { className: "fim-card" }, /* @__PURE__ */ import_react4.default.createElement("div", { className: "fim-card-head" }, /* @__PURE__ */ import_react4.default.createElement("h2", { className: "fim-card-title" }, /* @__PURE__ */ import_react4.default.createElement("span", { className: "fim-icon-badge", "data-tone": "ok" }, /* @__PURE__ */ import_react4.default.createElement(Icon, { name: "radio", size: 14.5 })), /* @__PURE__ */ import_react4.default.createElement("span", null, "\u5206\u8EAB\u8F6E\u8BE2"), /* @__PURE__ */ import_react4.default.createElement(Tip, { align: "left", text: "\u4EE5\u4E2A\u4EBA\u8EAB\u4EFD\u8F6E\u8BE2\u65B0\u6D88\u606F\u5E76\u9632\u6296\u5408\u6279\u6D3E\u7ED9\u4E13\u5C5E DSH \u4F1A\u8BDD\uFF1B\u56DE\u590D\u4EE5\u6D41\u5F0F AI \u5361\u7247\u53D1\u51FA\uFF0C\u7B56\u7565\u7531 feishu-avatar \u6280\u80FD\u9A71\u52A8" })), /* @__PURE__ */ import_react4.default.createElement("div", { className: "fim-row" }, /* @__PURE__ */ import_react4.default.createElement(
     StatusChip,
     {
       tone: !authorized ? "idle" : avatar?.enabled ? "ok" : "idle",
@@ -2265,11 +2728,11 @@ function AvatarView({ connection, snapshot, openSession, onRefresh, onNotify }) 
     "button",
     {
       type: "button",
-      className: "fim-btn fim-btn-sm fim-btn-ghost",
+      className: `fim-btn fim-btn-sm ${showAdvanced ? "fim-btn-soft" : "fim-btn-ghost"}`,
       onClick: () => setShowAdvanced((v) => !v)
     },
     /* @__PURE__ */ import_react4.default.createElement(Icon, { name: "sliders", size: 12.5 }),
-    /* @__PURE__ */ import_react4.default.createElement("span", null, showAdvanced ? "\u6536\u8D77\u53C2\u6570" : "\u8282\u62CD\u4E0E Worker")
+    /* @__PURE__ */ import_react4.default.createElement("span", null, showAdvanced ? "\u6536\u8D77\u53C2\u6570" : "\u8282\u62CD\u4E0E\u9ED8\u8BA4 Worker")
   ))), avatar?.lastCycleError && /* @__PURE__ */ import_react4.default.createElement("div", { className: "fim-toast", "data-tone": "err" }, /* @__PURE__ */ import_react4.default.createElement("span", { className: "fim-toast-body" }, /* @__PURE__ */ import_react4.default.createElement(Icon, { name: "alert", size: 14 }), /* @__PURE__ */ import_react4.default.createElement("span", null, avatar.lastCycleError))), /* @__PURE__ */ import_react4.default.createElement("div", { className: "fim-grid-3" }, /* @__PURE__ */ import_react4.default.createElement("div", { className: "fim-switch-card", "data-active": avatar?.enabled === true ? "true" : void 0 }, /* @__PURE__ */ import_react4.default.createElement("span", { style: { fontWeight: 560 } }, "\u603B\u5F00\u5173"), /* @__PURE__ */ import_react4.default.createElement(
     Switch,
     {
@@ -2291,36 +2754,20 @@ function AvatarView({ connection, snapshot, openSession, onRefresh, onNotify }) 
       disabled: !authorized || busy === "cfg",
       onChange: (checked) => toggleConfig({ excludeMuted: checked })
     }
-  ))), showAdvanced && /* @__PURE__ */ import_react4.default.createElement("form", { className: "fim-drawer", onSubmit: saveAdvanced }, /* @__PURE__ */ import_react4.default.createElement("div", { className: "fim-grid-2" }, /* @__PURE__ */ import_react4.default.createElement("div", { className: "fim-field" }, /* @__PURE__ */ import_react4.default.createElement("span", { className: "fim-label" }, "\u8F6E\u8BE2\u95F4\u9694\uFF08\u79D2\uFF09", /* @__PURE__ */ import_react4.default.createElement(Tip, { text: "\u8303\u56F4 5\u2013120 \u79D2\uFF0C\u9ED8\u8BA4 30 \u79D2" })), /* @__PURE__ */ import_react4.default.createElement("input", { className: "fim-input", type: "number", min: "5", max: "120", value: form.pollSec, onChange: (e) => set("pollSec", e.target.value) })), /* @__PURE__ */ import_react4.default.createElement("div", { className: "fim-field" }, /* @__PURE__ */ import_react4.default.createElement("span", { className: "fim-label" }, "\u8FDE\u53D1\u9632\u6296\uFF08\u79D2\uFF09", /* @__PURE__ */ import_react4.default.createElement(Tip, { text: "\u5BF9\u65B9\u8FDE\u53D1\u591A\u6761\u6D88\u606F\u65F6\u5408\u5E76\u4E3A\u4E00\u6279\u6D3E\u53D1\uFF0C\u9ED8\u8BA4 20 \u79D2" })), /* @__PURE__ */ import_react4.default.createElement("input", { className: "fim-input", type: "number", min: "0", max: "60", value: form.debounceSec, onChange: (e) => set("debounceSec", e.target.value) })), /* @__PURE__ */ import_react4.default.createElement("div", { className: "fim-field" }, /* @__PURE__ */ import_react4.default.createElement("span", { className: "fim-label" }, "\u6700\u957F\u5408\u6279\u7B49\u5F85\uFF08\u79D2\uFF09"), /* @__PURE__ */ import_react4.default.createElement("input", { className: "fim-input", type: "number", min: "10", max: "300", value: form.maxWaitSec, onChange: (e) => set("maxWaitSec", e.target.value) })), /* @__PURE__ */ import_react4.default.createElement("div", { className: "fim-field" }, /* @__PURE__ */ import_react4.default.createElement("span", { className: "fim-label" }, "Worker \u6743\u9650\u6863\u4F4D ", /* @__PURE__ */ import_react4.default.createElement(Tip, { text: "\u9009\u62E9\u5BA1\u6279\u6863\u4F4D\u53EF\u5728\u4EE5\u672C\u4EBA\u540D\u4E49\u53D1\u6D88\u606F\u524D\u5148\u7ECF\u786E\u8BA4" })), /* @__PURE__ */ import_react4.default.createElement(
-    Select,
+  ))), showAdvanced && /* @__PURE__ */ import_react4.default.createElement("form", { className: "fim-drawer", onSubmit: saveAdvanced }, /* @__PURE__ */ import_react4.default.createElement("div", { className: "fim-grid-3" }, /* @__PURE__ */ import_react4.default.createElement("div", { className: "fim-field" }, /* @__PURE__ */ import_react4.default.createElement("span", { className: "fim-label" }, "\u8F6E\u8BE2\u95F4\u9694\uFF08\u79D2\uFF09", /* @__PURE__ */ import_react4.default.createElement(Tip, { text: "\u8303\u56F4 5\u2013120 \u79D2\uFF0C\u9ED8\u8BA4 30 \u79D2" })), /* @__PURE__ */ import_react4.default.createElement("input", { className: "fim-input", type: "number", min: "5", max: "120", value: form.pollSec, onChange: (e) => set("pollSec", e.target.value) })), /* @__PURE__ */ import_react4.default.createElement("div", { className: "fim-field" }, /* @__PURE__ */ import_react4.default.createElement("span", { className: "fim-label" }, "\u8FDE\u53D1\u9632\u6296\uFF08\u79D2\uFF09", /* @__PURE__ */ import_react4.default.createElement(Tip, { text: "\u5BF9\u65B9\u8FDE\u53D1\u591A\u6761\u6D88\u606F\u65F6\u5408\u5E76\u4E3A\u4E00\u6279\u6D3E\u53D1\uFF0C\u9ED8\u8BA4 20 \u79D2" })), /* @__PURE__ */ import_react4.default.createElement("input", { className: "fim-input", type: "number", min: "0", max: "60", value: form.debounceSec, onChange: (e) => set("debounceSec", e.target.value) })), /* @__PURE__ */ import_react4.default.createElement("div", { className: "fim-field" }, /* @__PURE__ */ import_react4.default.createElement("span", { className: "fim-label" }, "\u6700\u957F\u5408\u6279\u7B49\u5F85\uFF08\u79D2\uFF09"), /* @__PURE__ */ import_react4.default.createElement("input", { className: "fim-input", type: "number", min: "10", max: "300", value: form.maxWaitSec, onChange: (e) => set("maxWaitSec", e.target.value) }))), /* @__PURE__ */ import_react4.default.createElement("div", { className: "fim-divider" }), /* @__PURE__ */ import_react4.default.createElement("span", { className: "fim-section-label" }, /* @__PURE__ */ import_react4.default.createElement(Icon, { name: "sliders", size: 12 }), /* @__PURE__ */ import_react4.default.createElement("span", null, "\u9ED8\u8BA4 Worker \u914D\u7F6E"), /* @__PURE__ */ import_react4.default.createElement(Tip, { align: "left", text: "\u5BF9\u9F50\u673A\u5668\u4EBA\u7B56\u7565\u7684\u5168\u90E8 5 \u9879\u9ED8\u8BA4\u914D\u7F6E\uFF1B\u7559\u7A7A\u5219\u7EE7\u627F\u673A\u5668\u4EBA\u7B56\u7565\u6216 DSH \u9ED8\u8BA4" })), /* @__PURE__ */ import_react4.default.createElement(
+    WorkerConfigFields,
     {
-      value: form.permissionPreset,
-      options: permissionOptions,
-      onChange: (val) => set("permissionPreset", val),
-      ariaLabel: "Worker \u6743\u9650\u6863\u4F4D"
+      columns: 3,
+      draft: form,
+      onChange: set,
+      catalogs,
+      fallbackModel: app?.model,
+      defaultLabel: "\u8DDF\u968F\u673A\u5668\u4EBA\u9ED8\u8BA4"
     }
-  )), /* @__PURE__ */ import_react4.default.createElement("div", { className: "fim-field" }, /* @__PURE__ */ import_react4.default.createElement("span", { className: "fim-label" }, "Worker \u5DE5\u4F5C\u76EE\u5F55"), /* @__PURE__ */ import_react4.default.createElement(
-    Select,
-    {
-      value: form.workspace,
-      options: workspaceOptions,
-      onChange: (val) => set("workspace", val),
-      searchable: true,
-      ariaLabel: "Worker \u5DE5\u4F5C\u76EE\u5F55"
-    }
-  )), /* @__PURE__ */ import_react4.default.createElement("div", { className: "fim-field" }, /* @__PURE__ */ import_react4.default.createElement("span", { className: "fim-label" }, "Worker \u6A21\u578B"), /* @__PURE__ */ import_react4.default.createElement(
-    Select,
-    {
-      value: form.modelKey,
-      options: modelOptions,
-      onChange: (val) => set("modelKey", val),
-      searchable: true,
-      ariaLabel: "Worker \u6A21\u578B"
-    }
-  ))), dirty && /* @__PURE__ */ import_react4.default.createElement("div", { className: "fim-savebar" }, /* @__PURE__ */ import_react4.default.createElement("span", { style: { fontWeight: 580, color: "var(--fim-brand)" } }, "\u53C2\u6570\u672A\u4FDD\u5B58"), /* @__PURE__ */ import_react4.default.createElement("div", { className: "fim-row" }, /* @__PURE__ */ import_react4.default.createElement("button", { type: "button", className: "fim-btn fim-btn-sm fim-btn-ghost", onClick: () => {
+  ), dirty && /* @__PURE__ */ import_react4.default.createElement("div", { className: "fim-savebar" }, /* @__PURE__ */ import_react4.default.createElement("span", { style: { fontWeight: 580, color: "var(--fim-brand)" } }, "\u53C2\u6570\u672A\u4FDD\u5B58"), /* @__PURE__ */ import_react4.default.createElement("div", { className: "fim-row" }, /* @__PURE__ */ import_react4.default.createElement("button", { type: "button", className: "fim-btn fim-btn-sm fim-btn-ghost", onClick: () => {
     setForm(toWorkerForm(avatar));
     setDirty(false);
-  } }, "\u653E\u5F03"), /* @__PURE__ */ import_react4.default.createElement("button", { type: "submit", className: "fim-btn fim-btn-sm fim-btn-primary", disabled: busy === "save-adv" }, /* @__PURE__ */ import_react4.default.createElement(Icon, { name: "save", size: 13 }), /* @__PURE__ */ import_react4.default.createElement("span", null, "\u4FDD\u5B58\u53C2\u6570")))))), /* @__PURE__ */ import_react4.default.createElement("section", { className: "fim-card" }, /* @__PURE__ */ import_react4.default.createElement("div", { className: "fim-card-head" }, /* @__PURE__ */ import_react4.default.createElement("h2", { className: "fim-card-title" }, /* @__PURE__ */ import_react4.default.createElement("span", { className: "fim-icon-badge" }, /* @__PURE__ */ import_react4.default.createElement(Icon, { name: "chat", size: 14.5 })), /* @__PURE__ */ import_react4.default.createElement("span", null, "\u76D1\u542C\u5217\u8868"), /* @__PURE__ */ import_react4.default.createElement("span", { className: "fim-chip fim-chip-sm" }, chats.length), /* @__PURE__ */ import_react4.default.createElement(Tip, { align: "left", text: "\u7FA4\u804A\u624B\u52A8\u6DFB\u52A0\uFF08\u6700\u591A 20 \u4E2A\uFF09\uFF1B\u79C1\u804A\u5F00\u542F\u4E0A\u65B9\u5F00\u5173\u540E\u81EA\u52A8\u6309\u6D3B\u8DC3\u5EA6\u8DDF\u8E2A" })), /* @__PURE__ */ import_react4.default.createElement(
+  } }, "\u653E\u5F03"), /* @__PURE__ */ import_react4.default.createElement("button", { type: "submit", className: "fim-btn fim-btn-sm fim-btn-primary", disabled: busy === "save-adv" }, /* @__PURE__ */ import_react4.default.createElement(Icon, { name: "save", size: 13 }), /* @__PURE__ */ import_react4.default.createElement("span", null, "\u4FDD\u5B58\u53C2\u6570")))))), /* @__PURE__ */ import_react4.default.createElement("section", { className: "fim-card" }, /* @__PURE__ */ import_react4.default.createElement("div", { className: "fim-card-head" }, /* @__PURE__ */ import_react4.default.createElement("h2", { className: "fim-card-title" }, /* @__PURE__ */ import_react4.default.createElement("span", { className: "fim-icon-badge", "data-tone": "ok" }, /* @__PURE__ */ import_react4.default.createElement(Icon, { name: "user", size: 14.5 })), /* @__PURE__ */ import_react4.default.createElement("span", null, "\u6D3B\u8DC3\u79C1\u804A"), /* @__PURE__ */ import_react4.default.createElement("span", { className: "fim-chip fim-chip-sm" }, p2pChats.length), /* @__PURE__ */ import_react4.default.createElement(Tip, { align: "left", text: "\u6309\u6D3B\u8DC3\u5EA6\u4E0E\u6700\u8FD1\u5904\u7406\u65F6\u95F4\u5012\u5E8F\u6392\u5217\uFF1B\u5F00\u542F\u300C\u76D1\u542C\u6D3B\u8DC3\u79C1\u804A\u300D\u540E\u81EA\u52A8\u8DDF\u8E2A\uFF0C\u6BCF\u4E2A\u8054\u7CFB\u4EBA\u53EF\u5355\u72EC\u8986\u76D6 Worker \u4E0E\u6280\u80FD" })), /* @__PURE__ */ import_react4.default.createElement(StatusChip, { tone: avatar?.directEnabled ? "ok" : "idle" }, avatar?.directEnabled ? "\u81EA\u52A8\u8DDF\u8E2A\u4E2D" : "\u672A\u5F00\u542F")), p2pChats.length === 0 ? /* @__PURE__ */ import_react4.default.createElement("div", { className: "fim-empty" }, /* @__PURE__ */ import_react4.default.createElement("span", { className: "fim-empty-icon" }, /* @__PURE__ */ import_react4.default.createElement(Icon, { name: "user", size: 16 })), /* @__PURE__ */ import_react4.default.createElement("span", null, avatar?.directEnabled ? "\u6682\u65E0\u6D3B\u8DC3\u79C1\u804A\u8BB0\u5F55\uFF0C\u65B0\u6D88\u606F\u5230\u6765\u540E\u5C06\u6309\u6D3B\u8DC3\u5EA6\u6392\u5728\u6700\u524D" : "\u5F00\u542F\u4E0A\u65B9\u300C\u76D1\u542C\u6D3B\u8DC3\u79C1\u804A\u300D\u540E\u81EA\u52A8\u53D1\u73B0\u5E76\u8DDF\u8E2A\u79C1\u804A\u8054\u7CFB\u4EBA")) : /* @__PURE__ */ import_react4.default.createElement("div", { className: "fim-chat-grid" }, p2pChats.map(renderChatCard))), /* @__PURE__ */ import_react4.default.createElement("section", { className: "fim-card" }, /* @__PURE__ */ import_react4.default.createElement("div", { className: "fim-card-head" }, /* @__PURE__ */ import_react4.default.createElement("h2", { className: "fim-card-title" }, /* @__PURE__ */ import_react4.default.createElement("span", { className: "fim-icon-badge" }, /* @__PURE__ */ import_react4.default.createElement(Icon, { name: "chat", size: 14.5 })), /* @__PURE__ */ import_react4.default.createElement("span", null, "\u5173\u6CE8\u7FA4\u804A"), /* @__PURE__ */ import_react4.default.createElement("span", { className: "fim-chip fim-chip-sm" }, groupChats.length), /* @__PURE__ */ import_react4.default.createElement(Tip, { align: "left", text: "\u624B\u52A8\u6DFB\u52A0\u5173\u6CE8\u7FA4\uFF08\u6700\u591A 20 \u4E2A\uFF09\uFF0C\u6309\u6D3B\u8DC3\u5EA6\u4E0E\u6700\u8FD1\u5904\u7406\u65F6\u95F4\u5012\u5E8F\u6392\u5217\uFF1B\u652F\u6301\u9010\u7FA4\u914D\u7F6E\u89E6\u53D1\u6A21\u5F0F\u3001\u4E13\u5C5E\u6280\u80FD\u4E0E Worker" })), /* @__PURE__ */ import_react4.default.createElement(
     "button",
     {
       type: "button",
@@ -2343,7 +2790,7 @@ function AvatarView({ connection, snapshot, openSession, onRefresh, onNotify }) 
       onChange: (e) => setGroupQuery(e.target.value)
     }
   )), /* @__PURE__ */ import_react4.default.createElement("button", { type: "submit", className: "fim-btn", disabled: busy === "discover" }, busy === "discover" ? "\u641C\u7D22\u4E2D\u2026" : "\u641C\u7D22")), candidates.length > 0 && /* @__PURE__ */ import_react4.default.createElement("div", { className: "fim-stack", style: { gap: 6, maxHeight: 230, overflow: "auto" } }, candidates.map((g) => {
-    const added = existingIds.has(g.chatId);
+    const added = existingGroupIds.has(g.chatId);
     return /* @__PURE__ */ import_react4.default.createElement("div", { key: g.chatId, className: "fim-between", style: { padding: "8px 10px", borderRadius: 8, background: "var(--fim-surface)", border: "1px solid var(--fim-border)" } }, /* @__PURE__ */ import_react4.default.createElement("div", { style: { minWidth: 0 } }, /* @__PURE__ */ import_react4.default.createElement("strong", null, g.title || g.chatId), /* @__PURE__ */ import_react4.default.createElement("span", { className: "fim-muted", style: { marginLeft: 8 } }, /* @__PURE__ */ import_react4.default.createElement("code", null, g.chatId))), /* @__PURE__ */ import_react4.default.createElement(
       "button",
       {
@@ -2363,113 +2810,7 @@ function AvatarView({ connection, snapshot, openSession, onRefresh, onNotify }) 
       },
       added ? "\u5DF2\u6DFB\u52A0" : "\u6DFB\u52A0"
     ));
-  }))), chats.length === 0 ? /* @__PURE__ */ import_react4.default.createElement("div", { className: "fim-empty" }, /* @__PURE__ */ import_react4.default.createElement("span", { className: "fim-empty-icon" }, /* @__PURE__ */ import_react4.default.createElement(Icon, { name: "radio", size: 16 })), /* @__PURE__ */ import_react4.default.createElement("span", null, "\u6682\u65E0\u76D1\u542C\u4F1A\u8BDD\uFF0C\u5F00\u542F\u300C\u76D1\u542C\u6D3B\u8DC3\u79C1\u804A\u300D\u6216\u70B9\u51FB\u53F3\u4E0A\u89D2\u6DFB\u52A0\u5173\u6CE8\u7FA4")) : /* @__PURE__ */ import_react4.default.createElement("div", { className: "fim-stack", style: { gap: 8 } }, chats.map((c) => {
-    const isGroup = c.chatType === "group";
-    const kwVal = kwDrafts[c.chatId] ?? (c.keywords ?? []).join(", ");
-    const kwDirty = isGroup && c.mode === "keyword" && kwVal !== (c.keywords ?? []).join(", ");
-    return /* @__PURE__ */ import_react4.default.createElement("div", { key: c.chatId, className: "fim-binding-row" }, /* @__PURE__ */ import_react4.default.createElement("div", { style: { minWidth: 0 } }, /* @__PURE__ */ import_react4.default.createElement("div", { className: "fim-row", style: { gap: 6 } }, /* @__PURE__ */ import_react4.default.createElement("strong", { style: { overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" } }, c.title || "\u672A\u547D\u540D\u4F1A\u8BDD"), /* @__PURE__ */ import_react4.default.createElement("span", { className: "fim-chip fim-chip-sm" }, isGroup ? "\u7FA4\u804A" : "\u79C1\u804A"), c.pendingCount > 0 && /* @__PURE__ */ import_react4.default.createElement("span", { className: "fim-chip fim-chip-sm", "data-tone": "brand" }, "\u5F85\u6D3E\u53D1 ", c.pendingCount)), /* @__PURE__ */ import_react4.default.createElement("div", { className: "fim-muted", style: { marginTop: 2 } }, /* @__PURE__ */ import_react4.default.createElement("code", null, c.chatId), c.lastError && /* @__PURE__ */ import_react4.default.createElement("span", { style: { color: "var(--fim-err)", marginLeft: 6 } }, c.lastError))), isGroup ? /* @__PURE__ */ import_react4.default.createElement("div", { className: "fim-row", style: { gap: 10 } }, /* @__PURE__ */ import_react4.default.createElement(
-      Select,
-      {
-        size: "sm",
-        style: { width: 108 },
-        value: c.mode,
-        options: GROUP_MODE_OPTIONS,
-        searchable: false,
-        ariaLabel: "\u89E6\u53D1\u6A21\u5F0F",
-        onChange: (val) => run(`mode:${c.chatId}`, async () => {
-          await callRpc(connection, "avatar.manage", {
-            action: "update_group",
-            chatId: c.chatId,
-            mode: val
-          });
-          await onRefresh();
-        })
-      }
-    ), /* @__PURE__ */ import_react4.default.createElement(
-      Switch,
-      {
-        size: "sm",
-        checked: c.replyToBots === true,
-        label: /* @__PURE__ */ import_react4.default.createElement("span", { style: { fontSize: 12 } }, "\u542B\u673A\u5668\u4EBA"),
-        onChange: (checked) => run(`bot:${c.chatId}`, async () => {
-          await callRpc(connection, "avatar.manage", {
-            action: "update_group",
-            chatId: c.chatId,
-            replyToBots: checked
-          });
-          await onRefresh();
-        })
-      }
-    )) : /* @__PURE__ */ import_react4.default.createElement("span", { className: "fim-muted" }, "\u79C1\u804A\u5168\u90E8\u771F\u4EBA\u6D88\u606F"), isGroup && c.mode === "keyword" ? /* @__PURE__ */ import_react4.default.createElement("div", { className: "fim-row", style: { gap: 4, flexWrap: "nowrap" } }, /* @__PURE__ */ import_react4.default.createElement(
-      "input",
-      {
-        className: "fim-input fim-input-sm",
-        placeholder: "\u5173\u952E\u8BCD\uFF0C\u9017\u53F7\u5206\u9694",
-        value: kwVal,
-        onChange: (e) => setKwDrafts((p) => ({ ...p, [c.chatId]: e.target.value }))
-      }
-    ), kwDirty && /* @__PURE__ */ import_react4.default.createElement(
-      "button",
-      {
-        type: "button",
-        className: "fim-btn fim-btn-sm fim-btn-primary",
-        onClick: () => run(`kw:${c.chatId}`, async () => {
-          const keywords = kwVal.split(/[,，\s]+/).map((s) => s.trim()).filter(Boolean);
-          await callRpc(connection, "avatar.manage", {
-            action: "update_group",
-            chatId: c.chatId,
-            keywords
-          });
-          onNotify("ok", "\u5173\u952E\u8BCD\u5DF2\u66F4\u65B0");
-          await onRefresh();
-        })
-      },
-      "\u5B58"
-    )) : /* @__PURE__ */ import_react4.default.createElement("span", { className: "fim-muted" }, c.lastDispatchAt ? `\u4E0A\u6B21\u6D3E\u53D1 ${shortClock(c.lastDispatchAt)}` : c.lastPollAt ? `\u5DF2\u67E5 ${shortClock(c.lastPollAt)}` : "\u5F85\u8F6E\u8BE2"), /* @__PURE__ */ import_react4.default.createElement("div", { className: "fim-row", style: { justifyContent: "flex-end" } }, /* @__PURE__ */ import_react4.default.createElement(
-      SkillPicker,
-      {
-        selected: chatBoundSkills[c.chatId] ?? [],
-        allSkills: allSkillNames,
-        disabled: !app,
-        saving: busy === `skill:${c.chatId}`,
-        onSave: (skills) => run(`skill:${c.chatId}`, async () => {
-          await callRpc(connection, "skill.manage", {
-            action: "bind",
-            chatId: c.chatId,
-            chatSkills: skills
-          });
-          onNotify("ok", "\u4F1A\u8BDD\u6280\u80FD\u5DF2\u66F4\u65B0");
-          await onRefresh();
-        })
-      }
-    ), c.pendingCount > 0 && /* @__PURE__ */ import_react4.default.createElement(
-      "button",
-      {
-        type: "button",
-        className: "fim-btn fim-btn-sm fim-btn-primary",
-        disabled: busy === `flush:${c.chatId}`,
-        onClick: () => run(`flush:${c.chatId}`, async () => {
-          await callRpc(connection, "avatar.manage", { action: "flush", chatId: c.chatId });
-          onNotify("ok", "\u5DF2\u7ACB\u5373\u6D3E\u53D1");
-          await onRefresh();
-        })
-      },
-      /* @__PURE__ */ import_react4.default.createElement(Icon, { name: "send", size: 12 }),
-      /* @__PURE__ */ import_react4.default.createElement("span", null, "\u5904\u7406")
-    ), c.sessionId && typeof openSession === "function" && /* @__PURE__ */ import_react4.default.createElement("button", { type: "button", className: "fim-btn fim-btn-sm", onClick: () => openSession(c.sessionId) }, /* @__PURE__ */ import_react4.default.createElement(Icon, { name: "external", size: 12 }), /* @__PURE__ */ import_react4.default.createElement("span", null, "\u6253\u5F00")), isGroup && /* @__PURE__ */ import_react4.default.createElement(
-      "button",
-      {
-        type: "button",
-        className: "fim-btn fim-btn-sm fim-btn-danger",
-        onClick: () => run(`rm:${c.chatId}`, async () => {
-          await callRpc(connection, "avatar.manage", { action: "remove_group", chatId: c.chatId });
-          onNotify("ok", "\u5DF2\u79FB\u9664\u76D1\u542C");
-          await onRefresh();
-        })
-      },
-      "\u79FB\u9664"
-    )));
-  }))));
+  }))), groupChats.length === 0 ? /* @__PURE__ */ import_react4.default.createElement("div", { className: "fim-empty" }, /* @__PURE__ */ import_react4.default.createElement("span", { className: "fim-empty-icon" }, /* @__PURE__ */ import_react4.default.createElement(Icon, { name: "chat", size: 16 })), /* @__PURE__ */ import_react4.default.createElement("span", null, "\u6682\u65E0\u5173\u6CE8\u7FA4\u804A\uFF0C\u70B9\u51FB\u53F3\u4E0A\u89D2\u300C\u6DFB\u52A0\u5173\u6CE8\u7FA4\u300D\u641C\u7D22\u52A0\u5165")) : /* @__PURE__ */ import_react4.default.createElement("div", { className: "fim-chat-grid" }, groupChats.map(renderChatCard))));
 }
 
 // client/SkillsView.jsx

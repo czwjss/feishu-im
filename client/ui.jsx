@@ -438,6 +438,255 @@ export function SkillPicker({
   );
 }
 
+export function formatActiveTime(ms) {
+  if (!ms) return '';
+  const ts = typeof ms === 'number' ? ms : Date.parse(ms);
+  if (!Number.isFinite(ts) || ts <= 0) return '';
+  const diffSec = Math.floor((Date.now() - ts) / 1000);
+  if (diffSec >= 0 && diffSec < 60) return '刚刚';
+  if (diffSec >= 60 && diffSec < 3600) return `${Math.floor(diffSec / 60)} 分钟前`;
+  const d = new Date(ts);
+  const pad = (n) => String(n).padStart(2, '0');
+  const now = new Date();
+  if (d.toDateString() === now.toDateString()) {
+    return `${pad(d.getHours())}:${pad(d.getMinutes())}`;
+  }
+  return `${d.getMonth() + 1}/${d.getDate()} ${pad(d.getHours())}:${pad(d.getMinutes())}`;
+}
+
+export function workerToDraft(worker) {
+  const w = worker && typeof worker === 'object' ? worker : {};
+  const modelKey = w.model?.provider && w.model?.model ? `${w.model.provider}::${w.model.model}` : '';
+  return {
+    workspace: w.workspace ?? '',
+    modelKey,
+    reasoningEffort: w.reasoningEffort ?? w.model?.reasoningEffort ?? '',
+    permissionPreset: w.permissionPreset ?? '',
+    agentPreset: w.agentPreset ?? '',
+  };
+}
+
+export function draftToWorkerPayload(draft) {
+  let model = null;
+  if (draft.modelKey) {
+    const [provider, ...rest] = draft.modelKey.split('::');
+    const modelName = rest.join('::');
+    if (provider && modelName) {
+      model = {
+        provider,
+        model: modelName,
+        ...(draft.reasoningEffort ? { reasoningEffort: draft.reasoningEffort } : {}),
+      };
+    }
+  }
+  const workspace = (draft.workspace ?? '').trim() || null;
+  const reasoningEffort = (draft.reasoningEffort ?? '').trim() || null;
+  const permissionPreset = (draft.permissionPreset ?? '').trim() || null;
+  const agentPreset = (draft.agentPreset ?? '').trim() || null;
+  if (!workspace && !model && !reasoningEffort && !permissionPreset && !agentPreset) return null;
+  return { workspace, model, reasoningEffort, permissionPreset, agentPreset };
+}
+
+export function countWorkerOverrides(worker) {
+  if (!worker || typeof worker !== 'object') return 0;
+  let n = 0;
+  if (worker.workspace) n += 1;
+  if (worker.model?.provider && worker.model?.model) n += 1;
+  if (worker.reasoningEffort || worker.model?.reasoningEffort) n += 1;
+  if (worker.permissionPreset) n += 1;
+  if (worker.agentPreset) n += 1;
+  return n;
+}
+
+export function summarizeWorkerOverrides(worker, catalogs = {}) {
+  if (!worker || typeof worker !== 'object') return [];
+  const pills = [];
+  if (worker.permissionPreset) {
+    const p = (catalogs.permissionPresets ?? []).find((x) => x.value === worker.permissionPreset);
+    pills.push(`档位: ${p?.label || worker.permissionPreset}`);
+  }
+  if (worker.workspace) {
+    const w = (catalogs.workspaces ?? []).find((x) => (x.path ?? x.rootPath) === worker.workspace);
+    const label = w?.title || w?.name || worker.workspace.split('/').filter(Boolean).pop() || worker.workspace;
+    pills.push(`工作区: ${label}`);
+  }
+  if (worker.model?.model) {
+    const m = (catalogs.models ?? []).find((x) => x.provider === worker.model.provider && (x.model ?? x.id) === worker.model.model);
+    pills.push(`模型: ${m?.model || worker.model.model}`);
+  }
+  const effort = worker.reasoningEffort || worker.model?.reasoningEffort;
+  if (effort) pills.push(`思考: ${effort}`);
+  if (worker.agentPreset) {
+    const a = (catalogs.agentPresets ?? []).find((x) => (x.value ?? x.id ?? x.name) === worker.agentPreset);
+    pills.push(`预设: ${a?.label || a?.name || worker.agentPreset}`);
+  }
+  return pills;
+}
+
+const DEFAULT_EFFORT_OPTIONS = [
+  { value: 'off', label: '关闭 (off)' },
+  { value: 'low', label: '低 (low)' },
+  { value: 'medium', label: '中 (medium)' },
+  { value: 'high', label: '高 (high)' },
+  { value: 'max', label: '最高 (max)' },
+];
+
+export function buildReasoningEffortOptions({ modelKey, catalogs = {}, fallbackModel = null, defaultLabel = '跟随默认' }) {
+  const models = catalogs.models ?? [];
+  let targetModel = null;
+  if (modelKey) {
+    const [provider, ...rest] = modelKey.split('::');
+    const id = rest.join('::');
+    targetModel = models.find((m) => m.provider === provider && (m.model ?? m.id) === id) ?? null;
+  } else if (fallbackModel?.provider && fallbackModel?.model) {
+    targetModel = models.find((m) => m.provider === fallbackModel.provider && (m.model ?? m.id) === fallbackModel.model) ?? null;
+  } else if (catalogs.defaultModel?.provider && catalogs.defaultModel?.model) {
+    targetModel = models.find((m) => m.provider === catalogs.defaultModel.provider && (m.model ?? m.id) === catalogs.defaultModel.model) ?? null;
+  }
+
+  const rawEfforts = targetModel?.reasoning?.efforts;
+  const efforts = Array.isArray(rawEfforts) && rawEfforts.length > 0
+    ? rawEfforts.map((e) => ({
+      value: typeof e === 'string' ? e : (e.id ?? e.value ?? ''),
+      label: typeof e === 'string' ? e : (e.label || e.name || e.id || e.value || ''),
+    })).filter((e) => e.value)
+    : DEFAULT_EFFORT_OPTIONS;
+
+  return [{ value: '', label: defaultLabel }, ...efforts];
+}
+
+/**
+ * Unified 5-knob Worker / Session configuration grid (工作区 · 模型 · 思考强度 · 权限档位 · Agent 预设).
+ * Shared across Bot policy, Bot per-chat override, Avatar default worker, and Avatar per-chat override.
+ */
+export function WorkerConfigFields({
+  draft,
+  onChange,
+  catalogs = {},
+  disabled = false,
+  defaultLabel = '跟随默认',
+  fallbackModel = null,
+  size = 'md',
+  columns = 2,
+}) {
+  const workspaceOptions = React.useMemo(
+    () => buildWorkspaceOptions(catalogs.workspaces, draft.workspace, defaultLabel),
+    [catalogs.workspaces, draft.workspace, defaultLabel],
+  );
+
+  const modelOptions = React.useMemo(() => [
+    { value: '', label: defaultLabel },
+    ...(catalogs.models ?? [])
+      .map((m) => {
+        const provider = m?.provider ?? '';
+        const model = m?.model ?? m?.id ?? '';
+        if (!provider || !model) return null;
+        return { value: `${provider}::${model}`, label: m.label || `${provider} / ${model}` };
+      })
+      .filter(Boolean),
+  ], [catalogs.models, defaultLabel]);
+
+  const effortOptions = React.useMemo(
+    () => buildReasoningEffortOptions({ modelKey: draft.modelKey, catalogs, fallbackModel, defaultLabel }),
+    [draft.modelKey, catalogs, fallbackModel, defaultLabel],
+  );
+
+  const permissionOptions = React.useMemo(() => [
+    { value: '', label: defaultLabel },
+    ...(catalogs.permissionPresets ?? []).map((p) => ({
+      value: p.value,
+      label: p.label || p.value,
+    })),
+  ], [catalogs.permissionPresets, defaultLabel]);
+
+  const agentPresetOptions = React.useMemo(() => {
+    const list = (catalogs.agentPresets ?? [])
+      .map((p) => {
+        const v = p?.value ?? p?.id ?? p?.name ?? '';
+        return v ? { value: v, label: p?.label || p?.name || v } : null;
+      })
+      .filter(Boolean);
+    return [{ value: '', label: defaultLabel }, ...list];
+  }, [catalogs.agentPresets, defaultLabel]);
+
+  return (
+    <div className={columns === 3 ? 'fim-worker-grid' : 'fim-grid-2'}>
+      <div className="fim-field">
+        <span className="fim-label">工作区 <Tip text="新建会话时使用的目录；留空跟随上级默认" /></span>
+        <Select
+          size={size}
+          value={draft.workspace}
+          options={workspaceOptions}
+          onChange={(v) => onChange('workspace', v)}
+          disabled={disabled}
+          searchable
+          ariaLabel="工作区"
+        />
+      </div>
+
+      <div className="fim-field">
+        <span className="fim-label">模型</span>
+        <Select
+          size={size}
+          value={draft.modelKey}
+          options={modelOptions}
+          onChange={(v) => onChange('modelKey', v)}
+          disabled={disabled}
+          searchable
+          ariaLabel="模型"
+        />
+      </div>
+
+      <div className="fim-field">
+        <span className="fim-label">思考强度 <Tip text="按当前选定模型支持的思考档位调节推理深度" /></span>
+        <Select
+          size={size}
+          value={draft.reasoningEffort}
+          options={effortOptions}
+          onChange={(v) => onChange('reasoningEffort', v)}
+          disabled={disabled}
+          searchable={false}
+          ariaLabel="思考强度"
+        />
+      </div>
+
+      <div className="fim-field">
+        <span className="fim-label">权限档位 <Tip text="只读档位下飞书工具自动拦截所有写操作；审批档位发消息前先经确认" /></span>
+        <Select
+          size={size}
+          value={draft.permissionPreset}
+          options={permissionOptions}
+          onChange={(v) => onChange('permissionPreset', v)}
+          disabled={disabled}
+          ariaLabel="权限档位"
+        />
+      </div>
+
+      <div className="fim-field">
+        <span className="fim-label">Agent 预设</span>
+        {agentPresetOptions.length > 1 ? (
+          <Select
+            size={size}
+            value={draft.agentPreset}
+            options={agentPresetOptions}
+            onChange={(v) => onChange('agentPreset', v)}
+            disabled={disabled}
+            ariaLabel="Agent 预设"
+          />
+        ) : (
+          <input
+            className={`fim-input ${size === 'sm' ? 'fim-input-sm' : ''}`}
+            placeholder={defaultLabel}
+            value={draft.agentPreset}
+            onChange={(e) => onChange('agentPreset', e.target.value)}
+            disabled={disabled}
+          />
+        )}
+      </div>
+    </div>
+  );
+}
+
 /**
  * Click-to-copy compact inline button for IDs (e.g. App ID).
  */

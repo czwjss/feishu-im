@@ -297,6 +297,28 @@ test('avatar: handles 429 rate-limit backoff, account switch reset, and console 
     assert.equal(added.ok, true);
     assert.equal(added.value.avatar.chats[0].mode, 'keyword');
 
+    // Per-chat 5-knob Worker override + activity sorting check
+    const cwRes = await rpc(RPC_METHODS.AVATAR_MANAGE, {
+      action: 'chat_worker',
+      chatId: 'oc_found',
+      worker: {
+        workspace: '/tmp/ws-x',
+        model: { provider: 'deepseek', model: 'deepseek-chat', reasoningEffort: 'medium' },
+        reasoningEffort: 'medium',
+        permissionPreset: 'workspace-write',
+        agentPreset: 'coder',
+      },
+    });
+    assert.equal(cwRes.ok, true);
+    assert.equal(cwRes.value.avatar.chats[0].worker.reasoningEffort, 'medium');
+    assert.equal(cwRes.value.avatar.chats[0].worker.agentPreset, 'coder');
+
+    await env.store.updateChatState('oc_p2p_old', () => ({ chatType: 'p2p', title: '旧联系人', cursorMs: 1_700_000_001_000 }));
+    await env.store.updateChatState('oc_p2p_new', () => ({ chatType: 'p2p', title: '刚聊过', cursorMs: 1_700_000_099_000, lastDispatchAt: 1_700_000_100_000 }));
+    const sortedP2p = env.poller.status().chats.filter((c) => c.chatType === 'p2p');
+    assert.equal(sortedP2p[0].chatId, 'oc_p2p_new');
+    assert.equal(sortedP2p[1].chatId, 'oc_p2p_old');
+
     await rpc(RPC_METHODS.AVATAR_MANAGE, { action: 'config', enabled: true, directEnabled: true, excludeMuted: false });
 
     // Trigger 429 backoff

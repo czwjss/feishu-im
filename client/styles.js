@@ -816,21 +816,109 @@ export const CONSOLE_CSS = `
 .fim-toast[data-tone="ok"] { border-color: rgba(0, 179, 101, 0.35); color: var(--fim-ok); background: var(--fim-ok-soft); }
 .fim-toast[data-tone="err"] { border-color: rgba(229, 72, 77, 0.38); color: var(--fim-err); background: var(--fim-err-soft); }
 
-/* ─── Chat Binding / Avatar Rows ─── */
-.fim-binding-row {
-  display: grid;
-  grid-template-columns: minmax(150px, 1.15fr) minmax(170px, 1.1fr) minmax(160px, 1.05fr) auto;
-  align-items: center;
+/* ─── Chat Cards (Bot Routing & Avatar Monitored Chats) ─── */
+.fim-chat-grid {
+  display: flex;
+  flex-direction: column;
   gap: 10px;
-  padding: 11px 13px;
+}
+.fim-chat-card {
+  display: flex;
+  flex-direction: column;
+  gap: 11px;
+  padding: 13px 15px;
   border-radius: var(--fim-radius-md);
   background: var(--fim-subtle);
   border: 1px solid var(--fim-border);
-  transition: border-color .15s ease, background .15s ease;
+  transition: border-color .16s ease, box-shadow .16s ease, background .16s ease;
 }
-.fim-binding-row:hover { border-color: var(--fim-border-strong); }
+.fim-chat-card:hover {
+  border-color: var(--fim-border-strong);
+}
+.fim-chat-card[data-expanded="true"] {
+  background: var(--fim-surface);
+  border-color: rgba(51, 112, 255, 0.28);
+  box-shadow: var(--fim-shadow);
+}
+.fim-chat-head {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+.fim-chat-meta {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  min-width: 0;
+  flex: 1;
+}
+.fim-chat-title-row {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  min-width: 0;
+  flex-wrap: wrap;
+}
+.fim-chat-title {
+  font-size: 13.5px;
+  font-weight: 630;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  max-width: 300px;
+}
+.fim-chat-sub {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+  font-size: 11.5px;
+  color: var(--fim-muted);
+}
+.fim-chat-controls {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+.fim-worker-pills {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  flex-wrap: wrap;
+}
+.fim-worker-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 1px 7px;
+  height: 20px;
+  border-radius: 6px;
+  font-size: 11px;
+  font-weight: 520;
+  background: var(--fim-brand-soft);
+  color: var(--fim-brand);
+}
+.fim-chat-worker-box {
+  padding: 12px 13px;
+  border-radius: var(--fim-radius-sm);
+  background: var(--fim-bg);
+  border: 1px solid var(--fim-border);
+  display: flex;
+  flex-direction: column;
+  gap: 11px;
+  animation: fim-fade-in .14s ease;
+}
+.fim-worker-grid {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 10px;
+}
 @container (max-width: 780px) {
-  .fim-binding-row { grid-template-columns: 1fr; }
+  .fim-worker-grid { grid-template-columns: 1fr; }
 }
 
 /* ─── Empty State ─── */
