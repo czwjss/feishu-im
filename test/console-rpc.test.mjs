@@ -64,17 +64,38 @@ function createFakeBot(configStore) {
     syncPolicy() {
       syncCalls += 1;
     },
+    async resolveChatTitle({ chatId }) {
+      if (chatId === 'oc_placeholder_99a966') return '陈志文';
+      return '';
+    },
+    async discoverBindTargets({ query = '' } = {}) {
+      const all = [
+        { chatId: 'oc_group_a', title: '研发核心群', chatType: 'group', source: 'bot_group' },
+        { chatId: 'oc_placeholder_99a966', title: '陈志文', chatType: 'p2p', source: 'existing' },
+      ];
+      return query ? all.filter((x) => x.title.includes(query)) : all;
+    },
   };
 }
 
 function createFakeHarness() {
+  const renamed = [];
   return {
     available: true,
+    renamed,
     async listSessions() {
-      return [{ sessionId: 'sess_1', title: '主研发会话' }];
+      return [
+        { sessionId: 'sess_1', cwd: '/tmp/ws-a', updatedAt: '2026-11-27T10:00:00Z', projections: { values: { title: '主研发会话' } } },
+        { sessionId: 'sess_archived', projections: { values: { title: '已归档' } } },
+        { sessionId: 'sess_sub', origin: 'subagent', projections: { values: { title: '子任务' } } },
+      ];
+    },
+    async renameSession(sessionId, title) {
+      renamed.push({ sessionId, title });
+      return title;
     },
     async workspaceBaseline() {
-      return { items: [{ path: '/tmp/ws-a' }] };
+      return { items: [{ path: '/tmp/ws-a', title: '工作区 A' }], archivedSessionIds: ['sess_archived'] };
     },
     async modelCatalog() {
       return {
@@ -277,6 +298,25 @@ test('console RPC handles binding.list/set and skill.manage CRUD + bindings', as
     assert.equal(bList.ok, true);
     assert.equal(bList.value.bindings.length, 1);
     assert.equal(bList.value.sessions.length, 1);
+    assert.equal(bList.value.sessions[0].title, '主研发会话');
+
+    // Placeholder title enrichment + discoverable contacts/groups
+    await env.handler(RPC_METHODS.BINDING_SET, {
+      action: 'bind',
+      chatId: 'oc_placeholder_99a966',
+      sessionId: 'sess_1',
+      chatType: 'p2p',
+      title: '飞书会话 · 99a966',
+    });
+    const enriched = await env.handler(RPC_METHODS.BINDING_LIST, {});
+    assert.equal(enriched.ok, true);
+    const p2pRow = enriched.value.bindings.find((b) => b.chatId === 'oc_placeholder_99a966');
+    assert.equal(p2pRow.title, '陈志文');
+
+    const discovered = await env.handler(RPC_METHODS.BINDING_LIST, { action: 'discover', query: '研发' });
+    assert.equal(discovered.ok, true);
+    assert.equal(discovered.value.targets.length, 1);
+    assert.equal(discovered.value.targets[0].title, '研发核心群');
 
     const bUnbind = await env.handler(RPC_METHODS.BINDING_SET, { action: 'unbind', chatId: 'oc_chat_1' });
     assert.equal(bUnbind.ok, true);

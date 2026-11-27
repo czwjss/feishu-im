@@ -310,6 +310,134 @@ export function buildWorkspaceOptions(workspaces = [], currentValue = '', defaul
   return list;
 }
 
+export function buildAllSkillNames(skills) {
+  const set = new Set([
+    ...(skills?.bundled ?? []).map((s) => s.name),
+    ...(skills?.custom ?? []).map((s) => s.name),
+  ]);
+  return [...set].sort();
+}
+
+/**
+ * Inline per-chat priority skill picker popover attached directly to a chat row.
+ */
+export function SkillPicker({
+  selected = [],
+  allSkills = [],
+  disabled = false,
+  saving = false,
+  onSave,
+}) {
+  const [open, setOpen] = React.useState(false);
+  const [dir, setDir] = React.useState('down');
+  const [draft, setDraft] = React.useState(selected);
+  const wrapRef = React.useRef(null);
+
+  React.useEffect(() => {
+    if (!open) setDraft(selected);
+  }, [selected, open]);
+
+  React.useEffect(() => {
+    if (!open) return undefined;
+    const onDoc = (e) => {
+      if (wrapRef.current && !wrapRef.current.contains(e.target)) setOpen(false);
+    };
+    const onKey = (e) => { if (e.key === 'Escape') setOpen(false); };
+    document.addEventListener('mousedown', onDoc);
+    document.addEventListener('keydown', onKey);
+    return () => {
+      document.removeEventListener('mousedown', onDoc);
+      document.removeEventListener('keydown', onKey);
+    };
+  }, [open]);
+
+  const toggleOpen = () => {
+    if (disabled) return;
+    setOpen((prev) => {
+      if (!prev && wrapRef.current && typeof window !== 'undefined') {
+        const rect = wrapRef.current.getBoundingClientRect();
+        const below = window.innerHeight - rect.bottom;
+        setDir(below < 230 && rect.top > below ? 'up' : 'down');
+      }
+      return !prev;
+    });
+  };
+
+  const toggleItem = (name) => {
+    setDraft((prev) => (prev.includes(name) ? prev.filter((x) => x !== name) : [...prev, name]));
+  };
+
+  const dirty = draft.length !== selected.length || draft.some((x) => !selected.includes(x));
+  const count = selected.length;
+
+  return (
+    <div ref={wrapRef} className="fim-skill-pop-wrap">
+      <button
+        type="button"
+        className={`fim-btn fim-btn-sm ${count > 0 ? 'fim-btn-soft' : 'fim-btn-ghost'}`}
+        disabled={disabled}
+        onClick={toggleOpen}
+        title={count > 0 ? `专属技能：${selected.join(', ')}` : '为此会话配备专属优先技能'}
+      >
+        <Icon name="sparkles" size={12} />
+        <span>{count > 0 ? `技能 ${count}` : '技能'}</span>
+      </button>
+
+      {open && (
+        <div className="fim-skill-pop" data-dir={dir}>
+          <div className="fim-between">
+            <span className="fim-section-label">
+              <Icon name="sparkles" size={12} />
+              <span>该会话优先技能</span>
+            </span>
+            {draft.length > 0 && (
+              <button type="button" className="fim-btn fim-btn-sm fim-btn-ghost" onClick={() => setDraft([])}>
+                清空
+              </button>
+            )}
+          </div>
+          <div className="fim-row" style={{ gap: 6 }}>
+            {allSkills.length === 0 ? (
+              <span className="fim-muted">暂无可选技能</span>
+            ) : allSkills.map((name) => {
+              const active = draft.includes(name);
+              return (
+                <button
+                  key={name}
+                  type="button"
+                  className="fim-tag"
+                  data-active={active}
+                  onClick={() => toggleItem(name)}
+                >
+                  {active && <Icon name="check" size={11} />}
+                  <span>{name}</span>
+                </button>
+              );
+            })}
+          </div>
+          <div className="fim-between">
+            <span className="fim-muted" style={{ fontSize: 11 }}>与全局技能叠加生效</span>
+            <div className="fim-row" style={{ gap: 6 }}>
+              <button type="button" className="fim-btn fim-btn-sm fim-btn-ghost" onClick={() => setOpen(false)}>取消</button>
+              <button
+                type="button"
+                className="fim-btn fim-btn-sm fim-btn-primary"
+                disabled={!dirty || saving}
+                onClick={async () => {
+                  await onSave?.(draft);
+                  setOpen(false);
+                }}
+              >
+                {saving ? '保存中…' : '保存'}
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+    </div>
+  );
+}
+
 /**
  * Click-to-copy compact inline button for IDs (e.g. App ID).
  */

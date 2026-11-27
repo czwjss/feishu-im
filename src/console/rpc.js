@@ -18,6 +18,7 @@ import {
   loadOfflineScopesSnapshot,
   SCOPE_PRESETS,
 } from '../core/scopes.js';
+import { isPlaceholderTitle } from '../connectors/session-router.js';
 
 export const RPC_ENDPOINT = 'feishu-im';
 export const RPC_PATH = `/api/${RPC_ENDPOINT}`;
@@ -99,11 +100,39 @@ function normalizeModelCatalog(modelCatalog) {
   return [];
 }
 
+function normalizeSessions(rawSessions, archivedIds = new Set()) {
+  if (!Array.isArray(rawSessions)) return [];
+  return rawSessions
+    .filter((s) => {
+      const id = cleanStr(s?.sessionId ?? s?.id);
+      if (!id) return false;
+      if (archivedIds.has(id)) return false;
+      if (s?.origin === 'subagent') return false;
+      if (s?.formatStatus === 'migration-required') return false;
+      return true;
+    })
+    .map((s) => {
+      const sessionId = cleanStr(s?.sessionId ?? s?.id);
+      const title = cleanStr(s?.projections?.values?.title)
+        || cleanStr(s?.title)
+        || cleanStr(s?.name)
+        || sessionId;
+      return {
+        sessionId,
+        title,
+        cwd: cleanStr(s?.cwd) || null,
+        updatedAt: s?.updatedAt ?? null,
+        running: s?.running === true,
+      };
+    })
+    .sort((a, b) => (Number(new Date(b.updatedAt)) || 0) - (Number(new Date(a.updatedAt)) || 0));
+}
+
 async function fetchCatalogs(harness, listAgentPresets = null) {
   if (!harness?.available) {
     return { sessions: [], workspaces: [], models: [], permissionPresets: [], agentPresets: [] };
   }
-  const [sessions, workspaceBaseline, modelCatalog, permCatalog] = await Promise.all([
+  const [rawSessions, workspaceBaseline, modelCatalog, permCatalog] = await Promise.all([
     harness.listSessions().catch(() => []),
     harness.workspaceBaseline().catch(() => ({ items: [] })),
     harness.modelCatalog().catch(() => null),
@@ -118,6 +147,8 @@ async function fetchCatalogs(harness, listAgentPresets = null) {
     } catch {}
   }
 
+  const archivedIds = new Set(Array.isArray(workspaceBaseline?.archivedSessionIds) ? workspaceBaseline.archivedSessionIds : []);
+  const sessions = normalizeSessions(rawSessions, archivedIds);
   const workspaces = Array.isArray(workspaceBaseline?.items) ? workspaceBaseline.items : [];
   const models = normalizeModelCatalog(modelCatalog);
   const permissionPresets = Array.isArray(permCatalog?.options) ? permCatalog.options : [];
@@ -164,6 +195,30 @@ export function createConsoleRpcHandler({
     }
   }
 
+  async function enrichBindingTitles(sessions = []) {
+    if (typeof connectors?.bot?.resolveChatTitle !== 'function' || !core.configStore.app) return;
+    const bindings = connectors.router.listBindings();
+    const stale = bindings.filter((b) => isPlaceholderTitle(b.title));
+    if (!stale.length) return;
+    const sessionTitleMap = new Map(sessions.map((s) => [s.sessionId, s.title]));
+    await Promise.all(stale.slice(0, 10).map(async (b) => {
+      try {
+        const title = await connectors.bot.resolveChatTitle({
+          chatId: b.chatId,
+          chatType: b.chatType,
+        });
+        if (!title) return;
+        await connectors.router.updateTitle(b.chatId, title);
+        const curSessTitle = b.sessionId ? sessionTitleMap.get(b.sessionId) : '';
+        if (b.sessionId && (!curSessTitle || isPlaceholderTitle(curSessTitle))) {
+          await connectors.harness?.renameSession?.(b.sessionId, `飞书 · ${title}`).catch(() => undefined);
+          const sessObj = sessions.find((s) => s.sessionId === b.sessionId);
+          if (sessObj) sessObj.title = `飞书 · ${title}`;
+        }
+      } catch {}
+    }));
+  }
+
   return async function handle(method, payload) {
     const input = payload && typeof payload === 'object' ? payload : {};
 
@@ -174,6 +229,7 @@ export function createConsoleRpcHandler({
           skills.listAll(),
           fetchCatalogs(connectors.harness, listAgentPresets),
         ]);
+        await enrichBindingTitles(catalogs.sessions);
         const app = core.configStore.app;
         return ok({
           version,
@@ -357,9 +413,23 @@ export function createConsoleRpcHandler({
       }
 
       case RPC_METHODS.BINDING_LIST: {
-        const sessions = connectors.harness?.available
-          ? await connectors.harness.listSessions().catch(() => [])
-          : [];
+        const action = cleanStr(input.action) || 'list';
+        if (action === 'discover') {
+          if (typeof connectors?.bot?.discoverBindTargets !== 'function') {
+            return ok({ targets: [] });
+          }
+          const targets = await connectors.bot.discoverBindTargets({ query: cleanStr(input.query) });
+          return ok({ targets });
+        }
+        const [rawSessions, baseline] = connectors.harness?.available
+          ? await Promise.all([
+            connectors.harness.listSessions().catch(() => []),
+            connectors.harness.workspaceBaseline().catch(() => ({})),
+          ])
+          : [[], {}];
+        const archivedIds = new Set(Array.isArray(baseline?.archivedSessionIds) ? baseline.archivedSessionIds : []);
+        const sessions = normalizeSessions(rawSessions, archivedIds);
+        await enrichBindingTitles(sessions);
         return ok({
           bindings: connectors.router.listBindings(),
           sessions,

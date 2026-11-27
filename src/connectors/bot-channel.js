@@ -11,6 +11,7 @@ import { join } from 'node:path';
 import { ACCESS_MODES, BRANDS } from '../core/store.js';
 import { sanitizeCardMarkdown, sniffImageMediaType } from '../tools/im.js';
 import { withTurnReaction } from './reaction.js';
+import { isPlaceholderTitle } from './session-router.js';
 
 const MAX_INBOUND_IMAGE_BYTES = 10 * 1024 * 1024;
 const STREAM_CHUNK_FALLBACK_LIMIT = 3_500;
@@ -73,6 +74,7 @@ export class BotConnector {
   #state = 'stopped';
   #lastError = null;
   #activeTurns = new Map(); // sessionId -> { chatId, messageId, pump, streamPromise, started }
+  #titleCache = new Map(); // chatId -> { title, expiresAt }
 
   constructor({
     core,
@@ -227,6 +229,157 @@ export class BotConnector {
     await this.#channel.updateCard(messageId, card);
   }
 
+  /**
+   * Resolve a human-readable Feishu contact name (for P2P) or group name (for group).
+   * Cached in-memory for 10 minutes to avoid redundant OpenAPI calls.
+   */
+  async resolveChatTitle({ chatId, chatType = 'p2p', senderId = '' } = {}) {
+    if (!chatId || !this.#core?.configStore?.app) return '';
+    const cached = this.#titleCache.get(chatId);
+    if (cached && Date.now() < cached.expiresAt) return cached.title;
+
+    const app = this.#core.configStore.app;
+    const clean = (v) => (typeof v === 'string' && v.trim() ? v.trim() : '');
+    let title = '';
+
+    if (chatType === 'group') {
+      try {
+        const res = await this.#core.client.request({
+          method: 'GET',
+          path: `/open-apis/im/v1/chats/${encodeURIComponent(chatId)}`,
+          identity: 'bot',
+        });
+        title = clean(res?.data?.name);
+      } catch {}
+    } else {
+      if (senderId) {
+        try {
+          const res = await this.#core.client.request({
+            method: 'GET',
+            path: `/open-apis/contact/v3/users/${encodeURIComponent(senderId)}`,
+            params: { user_id_type: 'open_id' },
+            identity: 'bot',
+          });
+          title = clean(res?.data?.user?.name || res?.data?.user?.en_name);
+        } catch {}
+      }
+      if (!title) {
+        try {
+          const res = await this.#core.client.request({
+            method: 'GET',
+            path: `/open-apis/im/v1/chats/${encodeURIComponent(chatId)}/members`,
+            params: { member_id_type: 'open_id', page_size: 10 },
+            identity: 'bot',
+          });
+          const items = Array.isArray(res?.data?.items) ? res.data.items : [];
+          const peer = items.find((m) => m?.member_id && m.member_id !== app.botOpenId && clean(m.name));
+          title = clean(peer?.name);
+        } catch {}
+      }
+      if (!title) {
+        try {
+          const res = await this.#core.client.request({
+            method: 'GET',
+            path: `/open-apis/im/v1/chats/${encodeURIComponent(chatId)}`,
+            identity: 'bot',
+          });
+          title = clean(res?.data?.name);
+        } catch {}
+      }
+      if (!title && this.#core.userAuth?.isAuthorized?.()) {
+        try {
+          const res = await this.#core.client.request({
+            method: 'GET',
+            path: `/open-apis/im/v1/chats/${encodeURIComponent(chatId)}`,
+            identity: 'user',
+          });
+          title = clean(res?.data?.name);
+        } catch {}
+      }
+    }
+
+    if (title) {
+      this.#titleCache.set(chatId, { title, expiresAt: Date.now() + 10 * 60_000 });
+    }
+    return title;
+  }
+
+  /**
+   * Discover selectable Feishu groups (Bot joined) and P2P contacts for manual binding.
+   */
+  async discoverBindTargets({ query = '' } = {}) {
+    if (!this.#core?.configStore?.app) return [];
+    const q = typeof query === 'string' ? query.trim().toLowerCase() : '';
+    const map = new Map();
+    const put = (item) => {
+      if (!item?.chatId) return;
+      const prev = map.get(item.chatId);
+      if (!prev || (isPlaceholderTitle(prev.title) && !isPlaceholderTitle(item.title))) {
+        map.set(item.chatId, item);
+      }
+    };
+
+    // 1. Existing bindings (includes Bot P2P contacts & groups)
+    for (const b of this.#router.listBindings()) {
+      put({
+        chatId: b.chatId,
+        title: b.title || b.chatId,
+        chatType: b.chatType === 'group' ? 'group' : 'p2p',
+        source: 'existing',
+      });
+    }
+
+    // 2. Groups the Bot has joined
+    try {
+      const res = await this.#core.client.request({
+        method: 'GET',
+        path: '/open-apis/im/v1/chats',
+        params: { page_size: 50 },
+        identity: 'bot',
+      });
+      for (const item of res?.data?.items ?? []) {
+        const chatId = item?.chat_id;
+        if (!chatId) continue;
+        put({
+          chatId,
+          title: item?.name || chatId,
+          chatType: item?.chat_mode === 'p2p' ? 'p2p' : 'group',
+          source: 'bot_group',
+        });
+      }
+    } catch {}
+
+    // 3. When user identity is authorized, include user's active P2P/group chats (deduped)
+    if (this.#core.userAuth?.isAuthorized?.()) {
+      try {
+        const res = await this.#core.client.request({
+          method: 'GET',
+          path: '/open-apis/im/v1/chats',
+          params: { sort_type: 'ByActiveTimeDesc', page_size: 50 },
+          identity: 'user',
+        });
+        for (const item of res?.data?.items ?? []) {
+          const chatId = item?.chat_id;
+          if (!chatId) continue;
+          const chatType = item?.chat_mode === 'group' ? 'group' : 'p2p';
+          put({
+            chatId,
+            title: item?.name || chatId,
+            chatType,
+            source: chatType === 'p2p' ? 'user_p2p' : 'user_group',
+          });
+        }
+      } catch {}
+    }
+
+    const list = [...map.values()];
+    if (!q) return list.slice(0, 50);
+    return list.filter((it) => (
+      String(it.title ?? '').toLowerCase().includes(q)
+      || String(it.chatId ?? '').toLowerCase().includes(q)
+    )).slice(0, 50);
+  }
+
   async #handleCommand(msg, text) {
     const cmd = text.trim().split(/\s+/)[0].toLowerCase();
     if (!['/new', '/stop', '/status'].includes(cmd)) return false;
@@ -307,17 +460,29 @@ export class BotConnector {
       const text = (msg.content ?? '').trim();
       if (text.startsWith('/') && await this.#handleCommand(msg, text)) return;
 
+      const existingBinding = this.#router.getBinding(msg.chatId);
+      let resolvedTitle = msg.senderName || '';
+      if (!existingBinding || isPlaceholderTitle(existingBinding.title)) {
+        const fetched = await this.resolveChatTitle({
+          chatId: msg.chatId,
+          chatType: msg.chatType,
+          senderId: msg.senderId,
+        }).catch(() => '');
+        if (fetched) resolvedTitle = fetched;
+      }
+
       const sessionId = await this.#router.ensureSession({
         chatId: msg.chatId,
         chatType: msg.chatType,
-        senderName: msg.senderName,
+        title: resolvedTitle,
+        senderName: msg.senderName || (msg.chatType === 'p2p' ? resolvedTitle : ''),
       });
 
       this.#router.recordInboundSource(sessionId, {
         chatId: msg.chatId,
         chatType: msg.chatType,
         senderId: msg.senderId,
-        senderName: msg.senderName,
+        senderName: msg.senderName || (msg.chatType === 'p2p' ? resolvedTitle : ''),
         messageId: msg.messageId,
         replyToMessageId: msg.replyToMessageId,
         threadId: msg.threadId,

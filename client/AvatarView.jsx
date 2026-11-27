@@ -1,6 +1,6 @@
 import React from 'react';
 import { callRpc } from './rpc.js';
-import { Icon, Select, StatusChip, Switch, Tip, buildWorkspaceOptions } from './ui.jsx';
+import { Icon, Select, SkillPicker, StatusChip, Switch, Tip, buildAllSkillNames, buildWorkspaceOptions } from './ui.jsx';
 
 function shortClock(ms) {
   if (!ms) return '—';
@@ -31,10 +31,13 @@ const GROUP_MODE_OPTIONS = [
 
 export function AvatarView({ connection, snapshot, openSession, onRefresh, onNotify }) {
   const avatar = snapshot?.avatar ?? null;
+  const app = snapshot?.app ?? null;
   const catalogs = snapshot?.catalogs ?? { workspaces: [], models: [], permissionPresets: [], agentPresets: [] };
   const authorized = avatar?.authorized === true;
   const chats = avatar?.chats ?? [];
   const totalPending = chats.reduce((acc, c) => acc + (c.pendingCount || 0), 0);
+  const allSkillNames = React.useMemo(() => buildAllSkillNames(snapshot?.skills), [snapshot?.skills]);
+  const chatBoundSkills = app?.boundSkills?.chats ?? {};
 
   const [showAdvanced, setShowAdvanced] = React.useState(false);
   const [form, setForm] = React.useState(() => toWorkerForm(avatar));
@@ -463,6 +466,21 @@ export function AvatarView({ connection, snapshot, openSession, onRefresh, onNot
                   )}
 
                   <div className="fim-row" style={{ justifyContent: 'flex-end' }}>
+                    <SkillPicker
+                      selected={chatBoundSkills[c.chatId] ?? []}
+                      allSkills={allSkillNames}
+                      disabled={!app}
+                      saving={busy === `skill:${c.chatId}`}
+                      onSave={(skills) => run(`skill:${c.chatId}`, async () => {
+                        await callRpc(connection, 'skill.manage', {
+                          action: 'bind',
+                          chatId: c.chatId,
+                          chatSkills: skills,
+                        });
+                        onNotify('ok', '会话技能已更新');
+                        await onRefresh();
+                      })}
+                    />
                     {c.pendingCount > 0 && (
                       <button
                         type="button"

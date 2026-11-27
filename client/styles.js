@@ -566,6 +566,29 @@ export const CONSOLE_CSS = `
 }
 .fim-sel-pop[data-dir="up"] { top: auto; bottom: calc(100% + 5px); }
 .fim-sel-pop[data-align="right"] { left: auto; right: 0; }
+
+/* ─── Inline Per-Chat Skill Picker Popover ─── */
+.fim-skill-pop-wrap {
+  position: relative;
+  display: inline-flex;
+}
+.fim-skill-pop {
+  position: absolute;
+  right: 0;
+  top: calc(100% + 6px);
+  width: 280px;
+  padding: 12px;
+  border-radius: var(--fim-radius-md);
+  border: 1px solid var(--fim-border-strong);
+  background: var(--fim-surface);
+  box-shadow: var(--fim-shadow-pop);
+  z-index: 85;
+  animation: fim-pop-in .14s ease;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+.fim-skill-pop[data-dir="up"] { top: auto; bottom: calc(100% + 6px); }
 .fim-sel-search {
   padding: 3px 3px 4px;
   border-bottom: 1px solid var(--fim-border);

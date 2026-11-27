@@ -5,6 +5,17 @@ import { readFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { JsonStore } from '../core/store.js';
 
+export function isPlaceholderTitle(title) {
+  const s = typeof title === 'string' ? title.trim() : '';
+  return !s || /^飞书会话\s*·/.test(s) || /^oc_[a-zA-Z0-9]+$/.test(s);
+}
+
+function cleanDisplayTitle(title) {
+  const s = typeof title === 'string' ? title.trim() : '';
+  if (!s || isPlaceholderTitle(s)) return '';
+  return s.replace(/^飞书\s*·\s*/, '').trim();
+}
+
 function normalizeBindingsDoc(raw) {
   const src = raw && typeof raw === 'object' ? raw : {};
   const chats = {};
@@ -123,13 +134,38 @@ export class SessionRouter {
     return this.getBinding(chatId);
   }
 
+  async updateTitle(chatId, title) {
+    const clean = cleanDisplayTitle(title);
+    if (!chatId || !clean) return this.getBinding(chatId);
+    const existing = this.getBinding(chatId);
+    if (!existing || existing.title === clean) return existing;
+    await this.#store.update((prev) => ({
+      version: 1,
+      chats: {
+        ...prev.chats,
+        [chatId]: {
+          ...existing,
+          title: clean,
+          updatedAt: new Date().toISOString(),
+        },
+      },
+    }));
+    return this.getBinding(chatId);
+  }
+
   /**
    * Ensure a live (non-archived) DSH Session exists for `chatId`, creating and
    * configuring a new one if needed.
    */
   async ensureSession({ chatId, chatType = 'p2p', title = '', senderName = '' }) {
     const existing = this.getBinding(chatId);
+    const resolvedName = cleanDisplayTitle(title) || cleanDisplayTitle(senderName);
+
     if (existing?.sessionId && !this.#harness.isSessionArchived(existing.sessionId)) {
+      if (resolvedName && isPlaceholderTitle(existing.title)) {
+        await this.updateTitle(chatId, resolvedName);
+        await this.#harness.renameSession(existing.sessionId, `飞书 · ${resolvedName}`).catch(() => undefined);
+      }
       return existing.sessionId;
     }
 
@@ -145,7 +181,11 @@ export class SessionRouter {
       ...(app?.agentPreset ? { agentPreset: app.agentPreset } : {}),
     });
 
-    const sessionTitle = title || (chatType === 'p2p' && senderName ? `飞书 · ${senderName}` : `飞书会话 · ${chatId.slice(-6)}`);
+    const existingClean = cleanDisplayTitle(existing?.title);
+    const displayName = resolvedName || existingClean;
+    const bindingTitle = displayName || `飞书会话 · ${chatId.slice(-6)}`;
+    const sessionTitle = displayName ? `飞书 · ${displayName}` : bindingTitle;
+
     await this.#harness.renameSession(sessionId, sessionTitle).catch(() => undefined);
     if (app?.model) {
       await this.#harness.selectModel(sessionId, app.model).catch(() => undefined);
@@ -154,7 +194,7 @@ export class SessionRouter {
       await this.#harness.setPermission(sessionId, app.permissionPreset).catch(() => undefined);
     }
 
-    await this.bind(chatId, sessionId, { chatType, title: sessionTitle });
+    await this.bind(chatId, sessionId, { chatType, title: bindingTitle });
     return sessionId;
   }
 

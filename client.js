@@ -622,6 +622,29 @@ var CONSOLE_CSS = `
 }
 .fim-sel-pop[data-dir="up"] { top: auto; bottom: calc(100% + 5px); }
 .fim-sel-pop[data-align="right"] { left: auto; right: 0; }
+
+/* \u2500\u2500\u2500 Inline Per-Chat Skill Picker Popover \u2500\u2500\u2500 */
+.fim-skill-pop-wrap {
+  position: relative;
+  display: inline-flex;
+}
+.fim-skill-pop {
+  position: absolute;
+  right: 0;
+  top: calc(100% + 6px);
+  width: 280px;
+  padding: 12px;
+  border-radius: var(--fim-radius-md);
+  border: 1px solid var(--fim-border-strong);
+  background: var(--fim-surface);
+  box-shadow: var(--fim-shadow-pop);
+  z-index: 85;
+  animation: fim-pop-in .14s ease;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+.fim-skill-pop[data-dir="up"] { top: auto; bottom: calc(100% + 6px); }
 .fim-sel-search {
   padding: 3px 3px 4px;
   border-bottom: 1px solid var(--fim-border);
@@ -1198,6 +1221,97 @@ function buildWorkspaceOptions(workspaces = [], currentValue = "", defaultLabel 
   }
   return list;
 }
+function buildAllSkillNames(skills) {
+  const set = /* @__PURE__ */ new Set([
+    ...(skills?.bundled ?? []).map((s) => s.name),
+    ...(skills?.custom ?? []).map((s) => s.name)
+  ]);
+  return [...set].sort();
+}
+function SkillPicker({
+  selected = [],
+  allSkills = [],
+  disabled = false,
+  saving = false,
+  onSave
+}) {
+  const [open, setOpen] = import_react.default.useState(false);
+  const [dir, setDir] = import_react.default.useState("down");
+  const [draft, setDraft] = import_react.default.useState(selected);
+  const wrapRef = import_react.default.useRef(null);
+  import_react.default.useEffect(() => {
+    if (!open) setDraft(selected);
+  }, [selected, open]);
+  import_react.default.useEffect(() => {
+    if (!open) return void 0;
+    const onDoc = (e) => {
+      if (wrapRef.current && !wrapRef.current.contains(e.target)) setOpen(false);
+    };
+    const onKey = (e) => {
+      if (e.key === "Escape") setOpen(false);
+    };
+    document.addEventListener("mousedown", onDoc);
+    document.addEventListener("keydown", onKey);
+    return () => {
+      document.removeEventListener("mousedown", onDoc);
+      document.removeEventListener("keydown", onKey);
+    };
+  }, [open]);
+  const toggleOpen = () => {
+    if (disabled) return;
+    setOpen((prev) => {
+      if (!prev && wrapRef.current && typeof window !== "undefined") {
+        const rect = wrapRef.current.getBoundingClientRect();
+        const below = window.innerHeight - rect.bottom;
+        setDir(below < 230 && rect.top > below ? "up" : "down");
+      }
+      return !prev;
+    });
+  };
+  const toggleItem = (name) => {
+    setDraft((prev) => prev.includes(name) ? prev.filter((x) => x !== name) : [...prev, name]);
+  };
+  const dirty = draft.length !== selected.length || draft.some((x) => !selected.includes(x));
+  const count = selected.length;
+  return /* @__PURE__ */ import_react.default.createElement("div", { ref: wrapRef, className: "fim-skill-pop-wrap" }, /* @__PURE__ */ import_react.default.createElement(
+    "button",
+    {
+      type: "button",
+      className: `fim-btn fim-btn-sm ${count > 0 ? "fim-btn-soft" : "fim-btn-ghost"}`,
+      disabled,
+      onClick: toggleOpen,
+      title: count > 0 ? `\u4E13\u5C5E\u6280\u80FD\uFF1A${selected.join(", ")}` : "\u4E3A\u6B64\u4F1A\u8BDD\u914D\u5907\u4E13\u5C5E\u4F18\u5148\u6280\u80FD"
+    },
+    /* @__PURE__ */ import_react.default.createElement(Icon, { name: "sparkles", size: 12 }),
+    /* @__PURE__ */ import_react.default.createElement("span", null, count > 0 ? `\u6280\u80FD ${count}` : "\u6280\u80FD")
+  ), open && /* @__PURE__ */ import_react.default.createElement("div", { className: "fim-skill-pop", "data-dir": dir }, /* @__PURE__ */ import_react.default.createElement("div", { className: "fim-between" }, /* @__PURE__ */ import_react.default.createElement("span", { className: "fim-section-label" }, /* @__PURE__ */ import_react.default.createElement(Icon, { name: "sparkles", size: 12 }), /* @__PURE__ */ import_react.default.createElement("span", null, "\u8BE5\u4F1A\u8BDD\u4F18\u5148\u6280\u80FD")), draft.length > 0 && /* @__PURE__ */ import_react.default.createElement("button", { type: "button", className: "fim-btn fim-btn-sm fim-btn-ghost", onClick: () => setDraft([]) }, "\u6E05\u7A7A")), /* @__PURE__ */ import_react.default.createElement("div", { className: "fim-row", style: { gap: 6 } }, allSkills.length === 0 ? /* @__PURE__ */ import_react.default.createElement("span", { className: "fim-muted" }, "\u6682\u65E0\u53EF\u9009\u6280\u80FD") : allSkills.map((name) => {
+    const active = draft.includes(name);
+    return /* @__PURE__ */ import_react.default.createElement(
+      "button",
+      {
+        key: name,
+        type: "button",
+        className: "fim-tag",
+        "data-active": active,
+        onClick: () => toggleItem(name)
+      },
+      active && /* @__PURE__ */ import_react.default.createElement(Icon, { name: "check", size: 11 }),
+      /* @__PURE__ */ import_react.default.createElement("span", null, name)
+    );
+  })), /* @__PURE__ */ import_react.default.createElement("div", { className: "fim-between" }, /* @__PURE__ */ import_react.default.createElement("span", { className: "fim-muted", style: { fontSize: 11 } }, "\u4E0E\u5168\u5C40\u6280\u80FD\u53E0\u52A0\u751F\u6548"), /* @__PURE__ */ import_react.default.createElement("div", { className: "fim-row", style: { gap: 6 } }, /* @__PURE__ */ import_react.default.createElement("button", { type: "button", className: "fim-btn fim-btn-sm fim-btn-ghost", onClick: () => setOpen(false) }, "\u53D6\u6D88"), /* @__PURE__ */ import_react.default.createElement(
+    "button",
+    {
+      type: "button",
+      className: "fim-btn fim-btn-sm fim-btn-primary",
+      disabled: !dirty || saving,
+      onClick: async () => {
+        await onSave?.(draft);
+        setOpen(false);
+      }
+    },
+    saving ? "\u4FDD\u5B58\u4E2D\u2026" : "\u4FDD\u5B58"
+  )))));
+}
 function CopyButton({ text, title = "\u590D\u5236" }) {
   const [copied, setCopied] = import_react.default.useState(false);
   return /* @__PURE__ */ import_react.default.createElement(
@@ -1607,10 +1721,19 @@ function BotView({ connection, snapshot, openSession, onRefresh, onNotify }) {
   const [form, setForm] = import_react3.default.useState(() => toFormState(app));
   const [dirty, setDirty] = import_react3.default.useState(false);
   const [showAddBind, setShowAddBind] = import_react3.default.useState(false);
+  const [bindTargets, setBindTargets] = import_react3.default.useState([]);
+  const [manualChatMode, setManualChatMode] = import_react3.default.useState(false);
   const [newChatId, setNewChatId] = import_react3.default.useState("");
+  const [newChatTitle, setNewChatTitle] = import_react3.default.useState("");
   const [newSessionId, setNewSessionId] = import_react3.default.useState("");
   const [newChatType, setNewChatType] = import_react3.default.useState("group");
   const [busy, setBusy] = import_react3.default.useState("");
+  const allSkillNames = import_react3.default.useMemo(() => buildAllSkillNames(snapshot?.skills), [snapshot?.skills]);
+  const chatBoundSkills = app?.boundSkills?.chats ?? {};
+  const loadBindTargets = () => run("discover-bind", async () => {
+    const res = await callRpc(connection, "binding.list", { action: "discover" });
+    setBindTargets(res?.targets ?? []);
+  });
   import_react3.default.useEffect(() => {
     if (!dirty) setForm(toFormState(app));
   }, [app, dirty]);
@@ -1638,8 +1761,15 @@ function BotView({ connection, snapshot, openSession, onRefresh, onNotify }) {
   }, [catalogs.sessions]);
   const sessionBaseOptions = import_react3.default.useMemo(() => (catalogs.sessions ?? []).map((s) => {
     const id = s?.sessionId ?? s?.id;
-    return id ? { value: id, label: s.title || id } : null;
+    if (!id) return null;
+    const folder = typeof s?.cwd === "string" && s.cwd ? s.cwd.split("/").filter(Boolean).pop() : "";
+    return { value: id, label: s.title || id, meta: folder || void 0 };
   }).filter(Boolean), [catalogs.sessions]);
+  const bindTargetOptions = import_react3.default.useMemo(() => bindTargets.map((t) => ({
+    value: t.chatId,
+    label: t.title || t.chatId,
+    meta: t.chatType === "p2p" ? "\u79C1\u804A" : "\u7FA4\u804A"
+  })), [bindTargets]);
   const modelOptions = import_react3.default.useMemo(() => [
     { value: "", label: "\u8DDF\u968F DSH \u9ED8\u8BA4" },
     ...(catalogs.models ?? []).map((m) => {
@@ -1724,7 +1854,11 @@ function BotView({ connection, snapshot, openSession, onRefresh, onNotify }) {
     {
       type: "button",
       className: "fim-btn fim-btn-sm fim-btn-soft",
-      onClick: () => setShowAddBind((v) => !v)
+      onClick: () => {
+        const next = !showAddBind;
+        setShowAddBind(next);
+        if (next && bindTargets.length === 0 && app) loadBindTargets();
+      }
     },
     /* @__PURE__ */ import_react3.default.createElement(Icon, { name: showAddBind ? "x" : "plus", size: 12.5 }),
     /* @__PURE__ */ import_react3.default.createElement("span", null, showAddBind ? "\u6536\u8D77" : "\u624B\u52A8\u7ED1\u5B9A")
@@ -1740,9 +1874,11 @@ function BotView({ connection, snapshot, openSession, onRefresh, onNotify }) {
             action: "bind",
             chatId: newChatId.trim(),
             sessionId: newSessionId.trim(),
-            chatType: newChatType
+            chatType: newChatType,
+            ...newChatTitle ? { title: newChatTitle } : {}
           });
           setNewChatId("");
+          setNewChatTitle("");
           setNewSessionId("");
           setShowAddBind(false);
           onNotify("ok", "\u5DF2\u7ED1\u5B9A\u4F1A\u8BDD");
@@ -1750,14 +1886,45 @@ function BotView({ connection, snapshot, openSession, onRefresh, onNotify }) {
         });
       }
     },
-    /* @__PURE__ */ import_react3.default.createElement("div", { className: "fim-row" }, /* @__PURE__ */ import_react3.default.createElement(
+    /* @__PURE__ */ import_react3.default.createElement("div", { className: "fim-row" }, !manualChatMode ? /* @__PURE__ */ import_react3.default.createElement(import_react3.default.Fragment, null, /* @__PURE__ */ import_react3.default.createElement(
+      Select,
+      {
+        value: newChatId,
+        options: bindTargetOptions,
+        placeholder: busy === "discover-bind" ? "\u52A0\u8F7D\u8054\u7CFB\u4EBA\u4E0E\u7FA4\u7EC4\u2026" : "\u9009\u62E9\u8054\u7CFB\u4EBA\u6216\u7FA4\u7EC4",
+        searchable: true,
+        style: { flex: 1.2, minWidth: 200 },
+        ariaLabel: "\u9009\u62E9\u8054\u7CFB\u4EBA\u6216\u7FA4\u7EC4",
+        onChange: (val) => {
+          setNewChatId(val);
+          const hit = bindTargets.find((t) => t.chatId === val);
+          if (hit) {
+            setNewChatType(hit.chatType === "p2p" ? "p2p" : "group");
+            setNewChatTitle(hit.title || "");
+          }
+        }
+      }
+    ), /* @__PURE__ */ import_react3.default.createElement(
+      "button",
+      {
+        type: "button",
+        className: "fim-btn fim-btn-sm fim-btn-icon",
+        title: "\u5237\u65B0\u98DE\u4E66\u8054\u7CFB\u4EBA\u4E0E\u7FA4\u7EC4",
+        disabled: busy === "discover-bind" || !app,
+        onClick: loadBindTargets
+      },
+      /* @__PURE__ */ import_react3.default.createElement(Icon, { name: "refresh", size: 13, className: busy === "discover-bind" ? "fim-spin" : "" })
+    )) : /* @__PURE__ */ import_react3.default.createElement(import_react3.default.Fragment, null, /* @__PURE__ */ import_react3.default.createElement(
       "input",
       {
         className: "fim-input",
         style: { flex: 1, minWidth: 160 },
         placeholder: "chat_id (oc_...)",
         value: newChatId,
-        onChange: (e) => setNewChatId(e.target.value)
+        onChange: (e) => {
+          setNewChatId(e.target.value);
+          setNewChatTitle("");
+        }
       }
     ), /* @__PURE__ */ import_react3.default.createElement(
       Select,
@@ -1766,21 +1933,33 @@ function BotView({ connection, snapshot, openSession, onRefresh, onNotify }) {
         options: CHAT_TYPE_OPTIONS,
         onChange: setNewChatType,
         searchable: false,
-        style: { width: 96 },
+        style: { width: 92 },
         ariaLabel: "\u4F1A\u8BDD\u7C7B\u578B"
       }
-    ), /* @__PURE__ */ import_react3.default.createElement(
+    )), /* @__PURE__ */ import_react3.default.createElement(
       Select,
       {
         value: newSessionId,
         options: sessionBaseOptions,
-        placeholder: "\u9009\u62E9\u76EE\u6807 Session",
+        placeholder: "\u9009\u62E9\u76EE\u6807\u4F1A\u8BDD",
         onChange: setNewSessionId,
         searchable: true,
         style: { flex: 1.2, minWidth: 190 },
-        ariaLabel: "\u76EE\u6807 Session"
+        ariaLabel: "\u76EE\u6807\u4F1A\u8BDD"
       }
-    ), /* @__PURE__ */ import_react3.default.createElement("button", { type: "submit", className: "fim-btn fim-btn-primary", disabled: !newChatId.trim() || !newSessionId.trim() }, /* @__PURE__ */ import_react3.default.createElement(Icon, { name: "check", size: 13.5 }), /* @__PURE__ */ import_react3.default.createElement("span", null, "\u7ED1\u5B9A")))
+    ), /* @__PURE__ */ import_react3.default.createElement("button", { type: "submit", className: "fim-btn fim-btn-primary", disabled: !newChatId.trim() || !newSessionId.trim() }, /* @__PURE__ */ import_react3.default.createElement(Icon, { name: "check", size: 13.5 }), /* @__PURE__ */ import_react3.default.createElement("span", null, "\u7ED1\u5B9A")), /* @__PURE__ */ import_react3.default.createElement(
+      "button",
+      {
+        type: "button",
+        className: "fim-btn fim-btn-sm fim-btn-ghost",
+        onClick: () => {
+          setManualChatMode((v) => !v);
+          setNewChatId("");
+          setNewChatTitle("");
+        }
+      },
+      manualChatMode ? "\u4ECE\u5217\u8868\u9009" : "\u8F93 ID"
+    ))
   ), bindings.length === 0 ? /* @__PURE__ */ import_react3.default.createElement("div", { className: "fim-empty" }, /* @__PURE__ */ import_react3.default.createElement("span", { className: "fim-empty-icon" }, /* @__PURE__ */ import_react3.default.createElement(Icon, { name: "chat", size: 16 })), /* @__PURE__ */ import_react3.default.createElement("span", null, "\u6682\u65E0\u98DE\u4E66\u4F1A\u8BDD\u8DEF\u7531\uFF0C\u5728\u98DE\u4E66\u79C1\u804A\u6216 @ \u673A\u5668\u4EBA\u540E\u5C06\u81EA\u52A8\u51FA\u73B0\u5728\u8FD9\u91CC")) : /* @__PURE__ */ import_react3.default.createElement("div", { className: "fim-stack", style: { gap: 8 } }, bindings.map((b) => {
     const sess = b.sessionId ? sessionMap.get(b.sessionId) : null;
     const rowSessionOptions = [
@@ -1821,7 +2000,24 @@ function BotView({ connection, snapshot, openSession, onRefresh, onNotify }) {
           await onRefresh();
         })
       }
-    ), /* @__PURE__ */ import_react3.default.createElement("div", { className: "fim-row", style: { justifyContent: "flex-end" } }, b.sessionId && typeof openSession === "function" && /* @__PURE__ */ import_react3.default.createElement("button", { type: "button", className: "fim-btn fim-btn-sm", onClick: () => openSession(b.sessionId) }, /* @__PURE__ */ import_react3.default.createElement(Icon, { name: "external", size: 12 }), /* @__PURE__ */ import_react3.default.createElement("span", null, "\u6253\u5F00")), b.sessionId && /* @__PURE__ */ import_react3.default.createElement(
+    ), /* @__PURE__ */ import_react3.default.createElement("div", { className: "fim-row", style: { justifyContent: "flex-end" } }, /* @__PURE__ */ import_react3.default.createElement(
+      SkillPicker,
+      {
+        selected: chatBoundSkills[b.chatId] ?? [],
+        allSkills: allSkillNames,
+        disabled: !app,
+        saving: busy === `skill:${b.chatId}`,
+        onSave: (skills) => run(`skill:${b.chatId}`, async () => {
+          await callRpc(connection, "skill.manage", {
+            action: "bind",
+            chatId: b.chatId,
+            chatSkills: skills
+          });
+          onNotify("ok", "\u4F1A\u8BDD\u6280\u80FD\u5DF2\u66F4\u65B0");
+          await onRefresh();
+        })
+      }
+    ), b.sessionId && typeof openSession === "function" && /* @__PURE__ */ import_react3.default.createElement("button", { type: "button", className: "fim-btn fim-btn-sm", onClick: () => openSession(b.sessionId) }, /* @__PURE__ */ import_react3.default.createElement(Icon, { name: "external", size: 12 }), /* @__PURE__ */ import_react3.default.createElement("span", null, "\u6253\u5F00")), b.sessionId && /* @__PURE__ */ import_react3.default.createElement(
       "button",
       {
         type: "button",
@@ -1933,10 +2129,13 @@ var GROUP_MODE_OPTIONS = [
 ];
 function AvatarView({ connection, snapshot, openSession, onRefresh, onNotify }) {
   const avatar = snapshot?.avatar ?? null;
+  const app = snapshot?.app ?? null;
   const catalogs = snapshot?.catalogs ?? { workspaces: [], models: [], permissionPresets: [], agentPresets: [] };
   const authorized = avatar?.authorized === true;
   const chats = avatar?.chats ?? [];
   const totalPending = chats.reduce((acc, c) => acc + (c.pendingCount || 0), 0);
+  const allSkillNames = import_react4.default.useMemo(() => buildAllSkillNames(snapshot?.skills), [snapshot?.skills]);
+  const chatBoundSkills = app?.boundSkills?.chats ?? {};
   const [showAdvanced, setShowAdvanced] = import_react4.default.useState(false);
   const [form, setForm] = import_react4.default.useState(() => toWorkerForm(avatar));
   const [dirty, setDirty] = import_react4.default.useState(false);
@@ -2223,7 +2422,24 @@ function AvatarView({ connection, snapshot, openSession, onRefresh, onNotify }) 
         })
       },
       "\u5B58"
-    )) : /* @__PURE__ */ import_react4.default.createElement("span", { className: "fim-muted" }, c.lastDispatchAt ? `\u4E0A\u6B21\u6D3E\u53D1 ${shortClock(c.lastDispatchAt)}` : c.lastPollAt ? `\u5DF2\u67E5 ${shortClock(c.lastPollAt)}` : "\u5F85\u8F6E\u8BE2"), /* @__PURE__ */ import_react4.default.createElement("div", { className: "fim-row", style: { justifyContent: "flex-end" } }, c.pendingCount > 0 && /* @__PURE__ */ import_react4.default.createElement(
+    )) : /* @__PURE__ */ import_react4.default.createElement("span", { className: "fim-muted" }, c.lastDispatchAt ? `\u4E0A\u6B21\u6D3E\u53D1 ${shortClock(c.lastDispatchAt)}` : c.lastPollAt ? `\u5DF2\u67E5 ${shortClock(c.lastPollAt)}` : "\u5F85\u8F6E\u8BE2"), /* @__PURE__ */ import_react4.default.createElement("div", { className: "fim-row", style: { justifyContent: "flex-end" } }, /* @__PURE__ */ import_react4.default.createElement(
+      SkillPicker,
+      {
+        selected: chatBoundSkills[c.chatId] ?? [],
+        allSkills: allSkillNames,
+        disabled: !app,
+        saving: busy === `skill:${c.chatId}`,
+        onSave: (skills) => run(`skill:${c.chatId}`, async () => {
+          await callRpc(connection, "skill.manage", {
+            action: "bind",
+            chatId: c.chatId,
+            chatSkills: skills
+          });
+          onNotify("ok", "\u4F1A\u8BDD\u6280\u80FD\u5DF2\u66F4\u65B0");
+          await onRefresh();
+        })
+      }
+    ), c.pendingCount > 0 && /* @__PURE__ */ import_react4.default.createElement(
       "button",
       {
         type: "button",
@@ -2266,46 +2482,20 @@ description: \u4E00\u53E5\u8BDD\u8BF4\u660E\u8BE5\u6280\u80FD\u89E3\u51B3\u4EC0\
 function SkillsView({ connection, snapshot, onRefresh, onNotify }) {
   const skillData = snapshot?.skills ?? { bundled: [], custom: [], customDir: "~/.dsh/feishu-skills" };
   const app = snapshot?.app ?? null;
-  const knownChats = import_react5.default.useMemo(() => {
-    const map = /* @__PURE__ */ new Map();
-    for (const b of snapshot?.bindings ?? []) {
-      map.set(b.chatId, { chatId: b.chatId, title: b.title || b.chatId, chatType: b.chatType });
-    }
-    for (const c of snapshot?.avatar?.chats ?? []) {
-      if (!map.has(c.chatId)) map.set(c.chatId, { chatId: c.chatId, title: c.title || c.chatId, chatType: c.chatType });
-    }
-    return [...map.values()];
-  }, [snapshot?.bindings, snapshot?.avatar?.chats]);
   const boundSkills = app?.boundSkills ?? { default: [], chats: {} };
   const [selected, setSelected] = import_react5.default.useState(null);
   const [skillName, setSkillName] = import_react5.default.useState("");
   const [content, setContent] = import_react5.default.useState("");
   const [loadedSource, setLoadedSource] = import_react5.default.useState("");
   const [confirmDelete, setConfirmDelete] = import_react5.default.useState(false);
-  const [bindScope, setBindScope] = import_react5.default.useState("default");
-  const [scopeSkills, setScopeSkills] = import_react5.default.useState(boundSkills.default ?? []);
+  const [defaultSkills, setDefaultSkills] = import_react5.default.useState(boundSkills.default ?? []);
   const [bindDirty, setBindDirty] = import_react5.default.useState(false);
   const [busy, setBusy] = import_react5.default.useState("");
   import_react5.default.useEffect(() => {
-    const next = bindScope === "default" ? boundSkills.default ?? [] : boundSkills.chats?.[bindScope] ?? [];
-    setScopeSkills(next);
+    setDefaultSkills(boundSkills.default ?? []);
     setBindDirty(false);
-  }, [bindScope, app?.boundSkills]);
-  const allSkillNames = import_react5.default.useMemo(() => {
-    const set = /* @__PURE__ */ new Set([
-      ...(skillData.bundled ?? []).map((s) => s.name),
-      ...(skillData.custom ?? []).map((s) => s.name)
-    ]);
-    return [...set].sort();
-  }, [skillData.bundled, skillData.custom]);
-  const scopeOptions = import_react5.default.useMemo(() => [
-    { value: "default", label: "\u5168\u90E8\u98DE\u4E66\u4F1A\u8BDD\uFF08\u5168\u5C40\uFF09" },
-    ...knownChats.map((b) => ({
-      value: b.chatId,
-      label: b.title || b.chatId,
-      meta: b.chatType === "p2p" ? "\u79C1\u804A" : "\u7FA4\u804A"
-    }))
-  ], [knownChats]);
+  }, [app?.boundSkills]);
+  const allSkillNames = import_react5.default.useMemo(() => buildAllSkillNames(skillData), [skillData]);
   const run = async (key, fn) => {
     setBusy(key);
     try {
@@ -2331,15 +2521,14 @@ function SkillsView({ connection, snapshot, onRefresh, onNotify }) {
     setLoadedSource("new");
     setConfirmDelete(false);
   };
-  const toggleScopeSkill = (name) => {
-    setScopeSkills((prev) => prev.includes(name) ? prev.filter((x) => x !== name) : [...prev, name]);
+  const toggleDefaultSkill = (name) => {
+    setDefaultSkills((prev) => prev.includes(name) ? prev.filter((x) => x !== name) : [...prev, name]);
     setBindDirty(true);
   };
-  const saveScopeBindings = () => run("bind", async () => {
-    const payload = bindScope === "default" ? { action: "bind", defaultSkills: scopeSkills } : { action: "bind", chatId: bindScope, chatSkills: scopeSkills };
-    await callRpc(connection, "skill.manage", payload);
+  const saveDefaultBindings = () => run("bind", async () => {
+    await callRpc(connection, "skill.manage", { action: "bind", defaultSkills });
     setBindDirty(false);
-    onNotify("ok", "\u4F18\u5148\u6280\u80FD\u5DF2\u66F4\u65B0");
+    onNotify("ok", "\u5168\u5C40\u4F18\u5148\u6280\u80FD\u5DF2\u66F4\u65B0");
     await onRefresh();
   });
   return /* @__PURE__ */ import_react5.default.createElement("div", { className: "fim-workbench" }, /* @__PURE__ */ import_react5.default.createElement("div", { className: "fim-stack", style: { gap: 14 } }, /* @__PURE__ */ import_react5.default.createElement("section", { className: "fim-card", style: { padding: 14, gap: 10 } }, /* @__PURE__ */ import_react5.default.createElement("div", { className: "fim-between" }, /* @__PURE__ */ import_react5.default.createElement("span", { className: "fim-section-label" }, /* @__PURE__ */ import_react5.default.createElement(Icon, { name: "sparkles", size: 12.5 }), /* @__PURE__ */ import_react5.default.createElement("span", null, "\u5185\u7F6E\u6280\u80FD"), /* @__PURE__ */ import_react5.default.createElement("span", { className: "fim-chip fim-chip-sm" }, (skillData.bundled ?? []).length), /* @__PURE__ */ import_react5.default.createElement(Tip, { align: "left", text: "\u968F\u63D2\u4EF6\u6CE8\u518C\u5230 ctx.skills\uFF1B\u540C\u540D\u81EA\u5B9A\u4E49\u6280\u80FD\u4F1A\u81EA\u52A8\u8986\u76D6\u5185\u7F6E\u7248\u672C" }))), /* @__PURE__ */ import_react5.default.createElement("div", { className: "fim-stack", style: { gap: 3 } }, (skillData.bundled ?? []).map((s) => /* @__PURE__ */ import_react5.default.createElement(Tip, { key: s.name, text: s.description, align: "left" }, /* @__PURE__ */ import_react5.default.createElement(
@@ -2361,18 +2550,8 @@ function SkillsView({ connection, snapshot, onRefresh, onNotify }) {
       onClick: () => openSkill(s.name, "custom")
     },
     /* @__PURE__ */ import_react5.default.createElement("span", { className: "fim-skill-name" }, s.name)
-  ))))), /* @__PURE__ */ import_react5.default.createElement("section", { className: "fim-card", style: { padding: 14, gap: 10 } }, /* @__PURE__ */ import_react5.default.createElement("div", { className: "fim-between" }, /* @__PURE__ */ import_react5.default.createElement("span", { className: "fim-section-label" }, /* @__PURE__ */ import_react5.default.createElement(Icon, { name: "sliders", size: 12.5 }), /* @__PURE__ */ import_react5.default.createElement("span", null, "\u4F18\u5148\u6280\u80FD"), /* @__PURE__ */ import_react5.default.createElement(Tip, { align: "left", text: "\u63D0\u793A Agent \u5728\u5BF9\u5E94\u98DE\u4E66\u4F1A\u8BDD\u91CC\u4F18\u5148\u52A0\u8F7D\u9009\u4E2D\u7684\u6280\u80FD\uFF1B\u652F\u6301\u5168\u5C40\u9ED8\u8BA4\u6216\u6309\u5355\u7FA4\u5355\u72EC\u914D\u7F6E" }))), /* @__PURE__ */ import_react5.default.createElement(
-    Select,
-    {
-      size: "sm",
-      value: bindScope,
-      options: scopeOptions,
-      onChange: setBindScope,
-      disabled: !app,
-      ariaLabel: "\u7ED1\u5B9A\u8303\u56F4"
-    }
-  ), /* @__PURE__ */ import_react5.default.createElement("div", { className: "fim-row", style: { gap: 6 } }, allSkillNames.map((name) => {
-    const active = scopeSkills.includes(name);
+  ))))), /* @__PURE__ */ import_react5.default.createElement("section", { className: "fim-card", style: { padding: 14, gap: 10 } }, /* @__PURE__ */ import_react5.default.createElement("div", { className: "fim-between" }, /* @__PURE__ */ import_react5.default.createElement("span", { className: "fim-section-label" }, /* @__PURE__ */ import_react5.default.createElement(Icon, { name: "sliders", size: 12.5 }), /* @__PURE__ */ import_react5.default.createElement("span", null, "\u5168\u5C40\u9ED8\u8BA4\u6280\u80FD"), /* @__PURE__ */ import_react5.default.createElement(Tip, { align: "left", text: "\u5BF9\u6240\u6709\u98DE\u4E66\u4F1A\u8BDD\u9ED8\u8BA4\u751F\u6548\uFF1B\u5355\u4E2A\u4F1A\u8BDD\u7684\u4E13\u5C5E\u6280\u80FD\u8BF7\u76F4\u63A5\u5728\u300C\u4F1A\u8BDD\u4E0E\u7B56\u7565\u300D\u6216\u300C\u5206\u8EAB\u300D\u7684\u5BF9\u5E94\u884C\u91CC\u70B9\u300C\u6280\u80FD\u300D\u914D\u7F6E" }))), /* @__PURE__ */ import_react5.default.createElement("div", { className: "fim-row", style: { gap: 6 } }, allSkillNames.map((name) => {
+    const active = defaultSkills.includes(name);
     return /* @__PURE__ */ import_react5.default.createElement(
       "button",
       {
@@ -2381,7 +2560,7 @@ function SkillsView({ connection, snapshot, onRefresh, onNotify }) {
         className: "fim-tag",
         "data-active": active,
         disabled: !app,
-        onClick: () => toggleScopeSkill(name)
+        onClick: () => toggleDefaultSkill(name)
       },
       active && /* @__PURE__ */ import_react5.default.createElement(Icon, { name: "check", size: 11.5 }),
       /* @__PURE__ */ import_react5.default.createElement("span", null, name)
@@ -2392,10 +2571,10 @@ function SkillsView({ connection, snapshot, onRefresh, onNotify }) {
       type: "button",
       className: "fim-btn fim-btn-primary fim-btn-sm",
       disabled: !app || busy === "bind",
-      onClick: saveScopeBindings
+      onClick: saveDefaultBindings
     },
     /* @__PURE__ */ import_react5.default.createElement(Icon, { name: "save", size: 12.5 }),
-    /* @__PURE__ */ import_react5.default.createElement("span", null, busy === "bind" ? "\u4FDD\u5B58\u4E2D\u2026" : "\u4FDD\u5B58\u7ED1\u5B9A")
+    /* @__PURE__ */ import_react5.default.createElement("span", null, busy === "bind" ? "\u4FDD\u5B58\u4E2D\u2026" : "\u4FDD\u5B58\u9ED8\u8BA4\u6280\u80FD")
   ))), /* @__PURE__ */ import_react5.default.createElement("section", { className: "fim-card" }, !selected ? /* @__PURE__ */ import_react5.default.createElement("div", { className: "fim-empty", style: { minHeight: 380 } }, /* @__PURE__ */ import_react5.default.createElement("span", { className: "fim-empty-icon" }, /* @__PURE__ */ import_react5.default.createElement(Icon, { name: "sparkles", size: 18 })), /* @__PURE__ */ import_react5.default.createElement("span", null, "\u9009\u62E9\u5DE6\u4FA7\u6280\u80FD\u67E5\u770B\u6E90\u7801\u3001\u6D3E\u751F\u8986\u76D6\uFF0C\u6216\u65B0\u5EFA\u81EA\u5B9A\u4E49\u6280\u80FD"), /* @__PURE__ */ import_react5.default.createElement("button", { type: "button", className: "fim-btn fim-btn-primary fim-btn-sm", onClick: startNew }, /* @__PURE__ */ import_react5.default.createElement(Icon, { name: "plus", size: 12.5 }), /* @__PURE__ */ import_react5.default.createElement("span", null, "\u65B0\u5EFA\u6280\u80FD"))) : /* @__PURE__ */ import_react5.default.createElement(
     "form",
     {

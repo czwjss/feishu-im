@@ -1,6 +1,6 @@
 import React from 'react';
 import { callRpc } from './rpc.js';
-import { Icon, Select, Tip } from './ui.jsx';
+import { Icon, Tip, buildAllSkillNames } from './ui.jsx';
 
 const NEW_TEMPLATE = (name = 'feishu-custom-skill') => `---
 name: ${name}
@@ -14,16 +14,6 @@ description: 一句话说明该技能解决什么任务
 export function SkillsView({ connection, snapshot, onRefresh, onNotify }) {
   const skillData = snapshot?.skills ?? { bundled: [], custom: [], customDir: '~/.dsh/feishu-skills' };
   const app = snapshot?.app ?? null;
-  const knownChats = React.useMemo(() => {
-    const map = new Map();
-    for (const b of snapshot?.bindings ?? []) {
-      map.set(b.chatId, { chatId: b.chatId, title: b.title || b.chatId, chatType: b.chatType });
-    }
-    for (const c of snapshot?.avatar?.chats ?? []) {
-      if (!map.has(c.chatId)) map.set(c.chatId, { chatId: c.chatId, title: c.title || c.chatId, chatType: c.chatType });
-    }
-    return [...map.values()];
-  }, [snapshot?.bindings, snapshot?.avatar?.chats]);
   const boundSkills = app?.boundSkills ?? { default: [], chats: {} };
 
   const [selected, setSelected] = React.useState(null);
@@ -32,36 +22,17 @@ export function SkillsView({ connection, snapshot, onRefresh, onNotify }) {
   const [loadedSource, setLoadedSource] = React.useState('');
   const [confirmDelete, setConfirmDelete] = React.useState(false);
 
-  // Per-scope priority binding selector: 'default' or a specific chatId
-  const [bindScope, setBindScope] = React.useState('default');
-  const [scopeSkills, setScopeSkills] = React.useState(boundSkills.default ?? []);
+  // Global default priority skills (per-chat skills live directly on each chat row)
+  const [defaultSkills, setDefaultSkills] = React.useState(boundSkills.default ?? []);
   const [bindDirty, setBindDirty] = React.useState(false);
   const [busy, setBusy] = React.useState('');
 
   React.useEffect(() => {
-    const next = bindScope === 'default'
-      ? (boundSkills.default ?? [])
-      : (boundSkills.chats?.[bindScope] ?? []);
-    setScopeSkills(next);
+    setDefaultSkills(boundSkills.default ?? []);
     setBindDirty(false);
-  }, [bindScope, app?.boundSkills]);
+  }, [app?.boundSkills]);
 
-  const allSkillNames = React.useMemo(() => {
-    const set = new Set([
-      ...(skillData.bundled ?? []).map((s) => s.name),
-      ...(skillData.custom ?? []).map((s) => s.name),
-    ]);
-    return [...set].sort();
-  }, [skillData.bundled, skillData.custom]);
-
-  const scopeOptions = React.useMemo(() => [
-    { value: 'default', label: '全部飞书会话（全局）' },
-    ...knownChats.map((b) => ({
-      value: b.chatId,
-      label: b.title || b.chatId,
-      meta: b.chatType === 'p2p' ? '私聊' : '群聊',
-    })),
-  ], [knownChats]);
+  const allSkillNames = React.useMemo(() => buildAllSkillNames(skillData), [skillData]);
 
   const run = async (key, fn) => {
     setBusy(key);
@@ -85,18 +56,15 @@ export function SkillsView({ connection, snapshot, onRefresh, onNotify }) {
     setConfirmDelete(false);
   };
 
-  const toggleScopeSkill = (name) => {
-    setScopeSkills((prev) => (prev.includes(name) ? prev.filter((x) => x !== name) : [...prev, name]));
+  const toggleDefaultSkill = (name) => {
+    setDefaultSkills((prev) => (prev.includes(name) ? prev.filter((x) => x !== name) : [...prev, name]));
     setBindDirty(true);
   };
 
-  const saveScopeBindings = () => run('bind', async () => {
-    const payload = bindScope === 'default'
-      ? { action: 'bind', defaultSkills: scopeSkills }
-      : { action: 'bind', chatId: bindScope, chatSkills: scopeSkills };
-    await callRpc(connection, 'skill.manage', payload);
+  const saveDefaultBindings = () => run('bind', async () => {
+    await callRpc(connection, 'skill.manage', { action: 'bind', defaultSkills });
     setBindDirty(false);
-    onNotify('ok', '优先技能已更新');
+    onNotify('ok', '全局优先技能已更新');
     await onRefresh();
   });
 
@@ -162,28 +130,19 @@ export function SkillsView({ connection, snapshot, onRefresh, onNotify }) {
           )}
         </section>
 
-        {/* Priority Skill Binding (Global or Per-Chat) */}
+        {/* Global Default Priority Skills */}
         <section className="fim-card" style={{ padding: 14, gap: 10 }}>
           <div className="fim-between">
             <span className="fim-section-label">
               <Icon name="sliders" size={12.5} />
-              <span>优先技能</span>
-              <Tip align="left" text="提示 Agent 在对应飞书会话里优先加载选中的技能；支持全局默认或按单群单独配置" />
+              <span>全局默认技能</span>
+              <Tip align="left" text="对所有飞书会话默认生效；单个会话的专属技能请直接在「会话与策略」或「分身」的对应行里点「技能」配置" />
             </span>
           </div>
 
-          <Select
-            size="sm"
-            value={bindScope}
-            options={scopeOptions}
-            onChange={setBindScope}
-            disabled={!app}
-            ariaLabel="绑定范围"
-          />
-
           <div className="fim-row" style={{ gap: 6 }}>
             {allSkillNames.map((name) => {
-              const active = scopeSkills.includes(name);
+              const active = defaultSkills.includes(name);
               return (
                 <button
                   key={name}
@@ -191,7 +150,7 @@ export function SkillsView({ connection, snapshot, onRefresh, onNotify }) {
                   className="fim-tag"
                   data-active={active}
                   disabled={!app}
-                  onClick={() => toggleScopeSkill(name)}
+                  onClick={() => toggleDefaultSkill(name)}
                 >
                   {active && <Icon name="check" size={11.5} />}
                   <span>{name}</span>
@@ -205,10 +164,10 @@ export function SkillsView({ connection, snapshot, onRefresh, onNotify }) {
               type="button"
               className="fim-btn fim-btn-primary fim-btn-sm"
               disabled={!app || busy === 'bind'}
-              onClick={saveScopeBindings}
+              onClick={saveDefaultBindings}
             >
               <Icon name="save" size={12.5} />
-              <span>{busy === 'bind' ? '保存中…' : '保存绑定'}</span>
+              <span>{busy === 'bind' ? '保存中…' : '保存默认技能'}</span>
             </button>
           )}
         </section>

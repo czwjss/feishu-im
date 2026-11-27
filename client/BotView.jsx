@@ -1,6 +1,17 @@
 import React from 'react';
 import { callRpc } from './rpc.js';
-import { Icon, Segmented, Select, StatusChip, Switch, Tip, botStateLabel, buildWorkspaceOptions } from './ui.jsx';
+import {
+  Icon,
+  Segmented,
+  Select,
+  SkillPicker,
+  StatusChip,
+  Switch,
+  Tip,
+  botStateLabel,
+  buildAllSkillNames,
+  buildWorkspaceOptions,
+} from './ui.jsx';
 
 function toFormState(app) {
   return {
@@ -53,10 +64,21 @@ export function BotView({ connection, snapshot, openSession, onRefresh, onNotify
   const [form, setForm] = React.useState(() => toFormState(app));
   const [dirty, setDirty] = React.useState(false);
   const [showAddBind, setShowAddBind] = React.useState(false);
+  const [bindTargets, setBindTargets] = React.useState([]);
+  const [manualChatMode, setManualChatMode] = React.useState(false);
   const [newChatId, setNewChatId] = React.useState('');
+  const [newChatTitle, setNewChatTitle] = React.useState('');
   const [newSessionId, setNewSessionId] = React.useState('');
   const [newChatType, setNewChatType] = React.useState('group');
   const [busy, setBusy] = React.useState('');
+
+  const allSkillNames = React.useMemo(() => buildAllSkillNames(snapshot?.skills), [snapshot?.skills]);
+  const chatBoundSkills = app?.boundSkills?.chats ?? {};
+
+  const loadBindTargets = () => run('discover-bind', async () => {
+    const res = await callRpc(connection, 'binding.list', { action: 'discover' });
+    setBindTargets(res?.targets ?? []);
+  });
 
   React.useEffect(() => {
     if (!dirty) setForm(toFormState(app));
@@ -85,10 +107,20 @@ export function BotView({ connection, snapshot, openSession, onRefresh, onNotify
     (catalogs.sessions ?? [])
       .map((s) => {
         const id = s?.sessionId ?? s?.id;
-        return id ? { value: id, label: s.title || id } : null;
+        if (!id) return null;
+        const folder = typeof s?.cwd === 'string' && s.cwd ? s.cwd.split('/').filter(Boolean).pop() : '';
+        return { value: id, label: s.title || id, meta: folder || undefined };
       })
       .filter(Boolean)
   ), [catalogs.sessions]);
+
+  const bindTargetOptions = React.useMemo(() => (
+    bindTargets.map((t) => ({
+      value: t.chatId,
+      label: t.title || t.chatId,
+      meta: t.chatType === 'p2p' ? '私聊' : '群聊',
+    }))
+  ), [bindTargets]);
 
   const modelOptions = React.useMemo(() => [
     { value: '', label: '跟随 DSH 默认' },
@@ -191,7 +223,11 @@ export function BotView({ connection, snapshot, openSession, onRefresh, onNotify
             <button
               type="button"
               className="fim-btn fim-btn-sm fim-btn-soft"
-              onClick={() => setShowAddBind((v) => !v)}
+              onClick={() => {
+                const next = !showAddBind;
+                setShowAddBind(next);
+                if (next && bindTargets.length === 0 && app) loadBindTargets();
+              }}
             >
               <Icon name={showAddBind ? 'x' : 'plus'} size={12.5} />
               <span>{showAddBind ? '收起' : '手动绑定'}</span>
@@ -217,8 +253,10 @@ export function BotView({ connection, snapshot, openSession, onRefresh, onNotify
                   chatId: newChatId.trim(),
                   sessionId: newSessionId.trim(),
                   chatType: newChatType,
+                  ...(newChatTitle ? { title: newChatTitle } : {}),
                 });
                 setNewChatId('');
+                setNewChatTitle('');
                 setNewSessionId('');
                 setShowAddBind(false);
                 onNotify('ok', '已绑定会话');
@@ -227,33 +265,77 @@ export function BotView({ connection, snapshot, openSession, onRefresh, onNotify
             }}
           >
             <div className="fim-row">
-              <input
-                className="fim-input"
-                style={{ flex: 1, minWidth: 160 }}
-                placeholder="chat_id (oc_...)"
-                value={newChatId}
-                onChange={(e) => setNewChatId(e.target.value)}
-              />
-              <Select
-                value={newChatType}
-                options={CHAT_TYPE_OPTIONS}
-                onChange={setNewChatType}
-                searchable={false}
-                style={{ width: 96 }}
-                ariaLabel="会话类型"
-              />
+              {!manualChatMode ? (
+                <>
+                  <Select
+                    value={newChatId}
+                    options={bindTargetOptions}
+                    placeholder={busy === 'discover-bind' ? '加载联系人与群组…' : '选择联系人或群组'}
+                    searchable
+                    style={{ flex: 1.2, minWidth: 200 }}
+                    ariaLabel="选择联系人或群组"
+                    onChange={(val) => {
+                      setNewChatId(val);
+                      const hit = bindTargets.find((t) => t.chatId === val);
+                      if (hit) {
+                        setNewChatType(hit.chatType === 'p2p' ? 'p2p' : 'group');
+                        setNewChatTitle(hit.title || '');
+                      }
+                    }}
+                  />
+                  <button
+                    type="button"
+                    className="fim-btn fim-btn-sm fim-btn-icon"
+                    title="刷新飞书联系人与群组"
+                    disabled={busy === 'discover-bind' || !app}
+                    onClick={loadBindTargets}
+                  >
+                    <Icon name="refresh" size={13} className={busy === 'discover-bind' ? 'fim-spin' : ''} />
+                  </button>
+                </>
+              ) : (
+                <>
+                  <input
+                    className="fim-input"
+                    style={{ flex: 1, minWidth: 160 }}
+                    placeholder="chat_id (oc_...)"
+                    value={newChatId}
+                    onChange={(e) => { setNewChatId(e.target.value); setNewChatTitle(''); }}
+                  />
+                  <Select
+                    value={newChatType}
+                    options={CHAT_TYPE_OPTIONS}
+                    onChange={setNewChatType}
+                    searchable={false}
+                    style={{ width: 92 }}
+                    ariaLabel="会话类型"
+                  />
+                </>
+              )}
+
               <Select
                 value={newSessionId}
                 options={sessionBaseOptions}
-                placeholder="选择目标 Session"
+                placeholder="选择目标会话"
                 onChange={setNewSessionId}
                 searchable
                 style={{ flex: 1.2, minWidth: 190 }}
-                ariaLabel="目标 Session"
+                ariaLabel="目标会话"
               />
               <button type="submit" className="fim-btn fim-btn-primary" disabled={!newChatId.trim() || !newSessionId.trim()}>
                 <Icon name="check" size={13.5} />
                 <span>绑定</span>
+              </button>
+              <button
+                type="button"
+                className="fim-btn fim-btn-sm fim-btn-ghost"
+                onClick={() => {
+                  setManualChatMode((v) => !v);
+                  setNewChatId('');
+                  setNewChatTitle('');
+                }}
+              >
+                {manualChatMode ? '从列表选' : '输 ID'}
               </button>
             </div>
           </form>
@@ -319,6 +401,21 @@ export function BotView({ connection, snapshot, openSession, onRefresh, onNotify
                   />
 
                   <div className="fim-row" style={{ justifyContent: 'flex-end' }}>
+                    <SkillPicker
+                      selected={chatBoundSkills[b.chatId] ?? []}
+                      allSkills={allSkillNames}
+                      disabled={!app}
+                      saving={busy === `skill:${b.chatId}`}
+                      onSave={(skills) => run(`skill:${b.chatId}`, async () => {
+                        await callRpc(connection, 'skill.manage', {
+                          action: 'bind',
+                          chatId: b.chatId,
+                          chatSkills: skills,
+                        });
+                        onNotify('ok', '会话技能已更新');
+                        await onRefresh();
+                      })}
+                    />
                     {b.sessionId && typeof openSession === 'function' && (
                       <button type="button" className="fim-btn fim-btn-sm" onClick={() => openSession(b.sessionId)}>
                         <Icon name="external" size={12} />
