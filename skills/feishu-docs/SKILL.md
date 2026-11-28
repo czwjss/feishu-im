@@ -15,7 +15,12 @@ description: 飞书云文档（docs_ai/v1）、知识库（Wiki）与云空间�
 - **整篇覆写**：仅在用户明确要求重写全文时才用 `command="overwrite"`，严禁对已有长文档随手全量覆盖。
 - 完整编辑参数见 `references/docs-ai.md`。
 
-## 容易混淆的边界与安全
+## 文件上传与知识库挂载（Drive ↔ Wiki）
+- **本地文件直接上传到知识库**：
+  - 挂到指定知识库页面下：`feishu_docs(action="upload", localPath, destination="<wiki节点链接或token>")`（自动走 `parent_type="wiki"`，超 20 MB 自动分片上传）。
+  - 挂到知识空间根目录（含我的文档库）：`feishu_docs(action="upload", localPath, spaceId="<spaceId或my_library>")`（自动上传并迁入空间根目录）。
+- **已有云盘文件/文档迁入知识库**：用 `feishu_docs(action="move", target="<file_token或链接>", targetType="file", spaceId="<spaceId或my_library>", destination="<可选父节点>")`（走 `move_docs_to_wiki` 并自动轮询异步任务）。
+- **知识库节点移出到云盘**：用 `feishu_docs(action="move", target="<wiki节点链接>", destination="<云盘文件夹链接或drive_root>")`。
 - **云文档 vs 云盘 `.md` 文件**：在线飞书文档（`/docx/`、`/wiki/`）用 `fetch / create / update`；云盘原始 `.md` 文件用 `download / replace`（`targetType="markdown"`）。
 - **我的文档库**：归属 Wiki（`action="list", target="my_library"`），不在 Drive 根目录。
 - **定位入口**：不确定路径或 token 时先用 `feishu_docs(action="search", query)`。

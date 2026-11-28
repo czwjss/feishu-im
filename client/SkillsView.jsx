@@ -46,7 +46,7 @@ export function SkillsView({ connection, snapshot, onRefresh, onNotify }) {
   );
 
   const defaultSelectableSkills = React.useMemo(
-    () => buildAllSkillNames(skillData).filter((s) => s !== 'feishu-avatar'),
+    () => buildAllSkillNames(skillData),
     [skillData],
   );
 
@@ -167,7 +167,7 @@ export function SkillsView({ connection, snapshot, onRefresh, onNotify }) {
             <span className="fim-section-label">
               <Icon name="sliders" size={12.5} />
               <span>全局默认技能</span>
-              <Tip align="left" text="分别为机器人和分身提示优先技能；分身始终优先使用 feishu-avatar" />
+              <Tip align="left" text="勾选的技能会加入对应会话的优先提示" />
             </span>
           </div>
 

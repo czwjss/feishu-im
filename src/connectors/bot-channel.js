@@ -10,8 +10,8 @@ import { mkdir, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { ACCESS_MODES, BRANDS } from '../core/store.js';
 import {
+  fetchMessageImagePart,
   fetchQuotedMessageSummary,
-  formatQuotedMessage,
   sanitizeCardMarkdown,
   sniffImageMediaType,
 } from '../core/message-codec.js';
@@ -20,6 +20,7 @@ import { isPlaceholderTitle } from './session-router.js';
 import { TurnStreamManager } from './turn-stream.js';
 
 const MAX_INBOUND_IMAGE_BYTES = 10 * 1024 * 1024;
+const MAX_QUOTED_IMAGES = 4;
 const STREAM_CHUNK_FALLBACK_LIMIT = 3_500;
 const POSITIVE_TITLE_CACHE_MS = 10 * 60_000;
 const NEGATIVE_TITLE_CACHE_MS = 2 * 60_000;
@@ -103,6 +104,7 @@ export class BotConnector {
     this.#avatarStore = avatarStore;
     this.#channelFactory = channelFactory;
     this.#logger = logger;
+    this.#router.setActiveSourceResolver?.((sid) => this.#streams.headTurn(sid)?.meta?.source ?? null);
   }
 
   get channel() { return this.#channel; }
@@ -429,15 +431,6 @@ export class BotConnector {
     const parts = [];
     const textLines = [];
 
-    // Resolve quoted/replied message content (including CardKit 2.0 raw_card_content)
-    // so the model always sees what the user is referring to, even if it was sent via a tool.
-    const replyToId = msg.replyToMessageId || msg.raw?.message?.parent_id || '';
-    if (replyToId) {
-      const quote = await fetchQuotedMessageSummary(this.#core?.client, replyToId, { identity: 'bot' });
-      const formattedQuote = formatQuotedMessage(quote);
-      if (formattedQuote) textLines.push(`${formattedQuote}\n`);
-    }
-
     if (msg.content?.trim()) textLines.push(msg.content.trim());
 
     for (const res of msg.resources ?? []) {
@@ -531,7 +524,30 @@ export class BotConnector {
       });
 
       const replyToId = msg.replyToMessageId || msg.raw?.message?.parent_id || '';
-      this.#router.recordInboundSource(sessionId, {
+      const [parts, quoted] = await Promise.all([
+        this.#prepareInboundParts(msg),
+        replyToId ? fetchQuotedMessageSummary(this.#core?.client, replyToId, { identity: 'bot' }) : Promise.resolve(null),
+      ]);
+
+      // Auto-attach quoted message images (≤4, ≤10MB) so the model sees referenced screenshots
+      // immediately without an extra tool turn; failures degrade gracefully to read_image fallback.
+      if (quoted?.imageKeys?.length) {
+        const quotedImages = await Promise.all(
+          quoted.imageKeys.slice(0, MAX_QUOTED_IMAGES).map((imageKey) => fetchMessageImagePart(this.#core?.client, {
+            messageId: quoted.messageId,
+            imageKey,
+            identity: 'bot',
+            harness: this.#harness,
+            maxBytes: MAX_INBOUND_IMAGE_BYTES,
+            namePrefix: 'feishu-quote',
+          })),
+        );
+        for (const img of quotedImages) {
+          if (img) parts.push(img);
+        }
+      }
+
+      const sourceMeta = {
         chatId: msg.chatId,
         chatType: msg.chatType,
         senderId: msg.senderId,
@@ -539,9 +555,10 @@ export class BotConnector {
         messageId: msg.messageId,
         replyToMessageId: replyToId,
         threadId: msg.threadId,
-      });
+        quoted,
+      };
+      this.#router.recordInboundSource(sessionId, sourceMeta);
 
-      const parts = await this.#prepareInboundParts(msg);
       const isStaleAfterReset = () => {
         const latestReset = this.#resetTimes.get(msg.chatId);
         if (latestReset && msg.createTime > 0 && msg.createTime < latestReset) return true;
@@ -552,8 +569,10 @@ export class BotConnector {
       const busyMode = this.#router.getBinding(msg.chatId)?.busyMode ?? this.#core.configStore.app?.busyMode;
       const mode = busyMode === 'steer' ? 'steer' : 'queue';
 
-      // When steering an already-active turn, inject immediately without replacing the active stream.
+      // When steering an already-active turn, update its active source context and inject immediately.
       if (mode === 'steer' && this.#streams.hasActiveTurn(sessionId)) {
+        const activeTurn = this.#streams.headTurn(sessionId);
+        if (activeTurn?.meta) activeTurn.meta.source = sourceMeta;
         await this.#harness.prompt(sessionId, parts, { mode: 'steer' });
         return;
       }
@@ -565,14 +584,17 @@ export class BotConnector {
           const turn = await this.#enqueueSubmit(msg.chatId, async () => {
             if (isStaleAfterReset()) return null;
             if (mode === 'steer' && this.#streams.hasActiveTurn(sessionId)) {
+              const activeTurn = this.#streams.headTurn(sessionId);
+              if (activeTurn?.meta) activeTurn.meta.source = sourceMeta;
               await this.#harness.prompt(sessionId, parts, { mode: 'steer' });
               return null;
             }
             const sink = this.#createCardKitSink({
+              sessionId,
               chatId: msg.chatId,
               replyTo: msg.chatType === 'group' ? msg.messageId : undefined,
             });
-            const t = this.#streams.enqueue(sessionId, { sink, meta: { chatId: msg.chatId } });
+            const t = this.#streams.enqueue(sessionId, { sink, meta: { chatId: msg.chatId, source: sourceMeta } });
             try {
               await this.#harness.prompt(sessionId, parts, { mode });
             } catch (err) {
@@ -593,10 +615,16 @@ export class BotConnector {
     }
   }
 
-  #createCardKitSink({ chatId, replyTo }) {
+  #createCardKitSink({ sessionId, chatId, replyTo }) {
     const pump = new StreamPump();
     let started = false;
     let streamPromise = null;
+
+    const cleanupQuoteIfIdle = () => {
+      if (sessionId && !this.#streams.hasActiveTurn(sessionId)) {
+        this.#router.clearQuotedSource?.(sessionId);
+      }
+    };
 
     const ensureStarted = () => {
       if (started || !this.#channel) return;
@@ -632,6 +660,7 @@ export class BotConnector {
         pump.push(delta);
       },
       onEnd: (finalText) => {
+        cleanupQuoteIfIdle();
         if (!started && finalText) {
           ensureStarted();
           pump.push(finalText);
@@ -640,6 +669,7 @@ export class BotConnector {
         return streamPromise;
       },
       onCancel: () => {
+        cleanupQuoteIfIdle();
         pump.finish();
         return streamPromise;
       },

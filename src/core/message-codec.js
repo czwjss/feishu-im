@@ -112,7 +112,7 @@ function unwrapCardPayload(parsed) {
   return parsed;
 }
 
-function collectCardText(node, out = []) {
+function collectCardText(node, out = [], imageKeys = null, includeKeys = false) {
   if (!node) return out;
   if (typeof node === 'string') {
     const s = node.trim();
@@ -120,7 +120,7 @@ function collectCardText(node, out = []) {
     return out;
   }
   if (Array.isArray(node)) {
-    for (const item of node) collectCardText(item, out);
+    for (const item of node) collectCardText(item, out, imageKeys, includeKeys);
     return out;
   }
   if (typeof node !== 'object') return out;
@@ -128,6 +128,15 @@ function collectCardText(node, out = []) {
   const tag = node.tag;
   const props = node.property && typeof node.property === 'object' ? node.property : null;
   if (tag === 'button') return out;
+
+  if (tag === 'img') {
+    const key = node.img_key ?? props?.img_key ?? node.image_key ?? props?.image_key ?? '';
+    if (key) {
+      if (imageKeys) imageKeys.push(key);
+      out.push(includeKeys ? `[图片 image_key=${key}]` : '[图片]');
+    }
+    return out;
+  }
 
   if (tag === 'markdown' || tag === 'plain_text' || tag === 'lark_md') {
     const content = typeof node.content === 'string'
@@ -137,9 +146,9 @@ function collectCardText(node, out = []) {
       out.push(content.trim());
       return out;
     }
-    if (props?.elements) collectCardText(props.elements, out);
-    if (props?.markdownElements) collectCardText(props.markdownElements, out);
-    if (node.elements) collectCardText(node.elements, out);
+    if (props?.elements) collectCardText(props.elements, out, imageKeys, includeKeys);
+    if (props?.markdownElements) collectCardText(props.markdownElements, out, imageKeys, includeKeys);
+    if (node.elements) collectCardText(node.elements, out, imageKeys, includeKeys);
     return out;
   }
   if (tag === 'text') {
@@ -162,21 +171,21 @@ function collectCardText(node, out = []) {
     return out;
   }
 
-  if (node.title) collectCardText(node.title, out);
-  if (node.header?.title) collectCardText(node.header.title, out);
-  if (node.header?.property?.title) collectCardText(node.header.property.title, out);
-  if (node.text) collectCardText(node.text, out);
-  if (node.fields) collectCardText(node.fields, out);
-  if (node.body?.elements) collectCardText(node.body.elements, out);
-  if (node.body?.property?.elements) collectCardText(node.body.property.elements, out);
-  if (node.elements) collectCardText(node.elements, out);
-  if (node.columns) collectCardText(node.columns, out);
+  if (node.title) collectCardText(node.title, out, imageKeys, includeKeys);
+  if (node.header?.title) collectCardText(node.header.title, out, imageKeys, includeKeys);
+  if (node.header?.property?.title) collectCardText(node.header.property.title, out, imageKeys, includeKeys);
+  if (node.text) collectCardText(node.text, out, imageKeys, includeKeys);
+  if (node.fields) collectCardText(node.fields, out, imageKeys, includeKeys);
+  if (node.body?.elements) collectCardText(node.body.elements, out, imageKeys, includeKeys);
+  if (node.body?.property?.elements) collectCardText(node.body.property.elements, out, imageKeys, includeKeys);
+  if (node.elements) collectCardText(node.elements, out, imageKeys, includeKeys);
+  if (node.columns) collectCardText(node.columns, out, imageKeys, includeKeys);
   if (props) {
-    if (props.title) collectCardText(props.title, out);
-    if (props.text) collectCardText(props.text, out);
-    if (props.fields) collectCardText(props.fields, out);
-    if (props.elements) collectCardText(props.elements, out);
-    if (props.columns) collectCardText(props.columns, out);
+    if (props.title) collectCardText(props.title, out, imageKeys, includeKeys);
+    if (props.text) collectCardText(props.text, out, imageKeys, includeKeys);
+    if (props.fields) collectCardText(props.fields, out, imageKeys, includeKeys);
+    if (props.elements) collectCardText(props.elements, out, imageKeys, includeKeys);
+    if (props.columns) collectCardText(props.columns, out, imageKeys, includeKeys);
   }
   return out;
 }
@@ -195,14 +204,14 @@ function extractCardTitle(card) {
   return '';
 }
 
-export function extractInteractiveCardText(parsed, raw = '', maxChars = 1200) {
+export function extractInteractiveCardText(parsed, raw = '', maxChars = 1200, { imageKeys = null, includeKeys = false } = {}) {
   if (!parsed || typeof parsed !== 'object') return String(raw).slice(0, 800);
   const card = unwrapCardPayload(parsed);
   const title = extractCardTitle(card);
   const parts = [];
-  if (card.body?.elements) collectCardText(card.body.elements, parts);
-  else if (card.body?.property?.elements) collectCardText(card.body.property.elements, parts);
-  else if (card.elements) collectCardText(card.elements, parts);
+  if (card.body?.elements) collectCardText(card.body.elements, parts, imageKeys, includeKeys);
+  else if (card.body?.property?.elements) collectCardText(card.body.property.elements, parts, imageKeys, includeKeys);
+  else if (card.elements) collectCardText(card.elements, parts, imageKeys, includeKeys);
   const bodyText = [...new Set(parts)].join('\n').trim();
   if (title && bodyText) return `[卡片: ${title}]\n${bodyText}`.slice(0, maxChars);
   if (bodyText) return bodyText.slice(0, maxChars);
@@ -240,7 +249,7 @@ export function extractMessageContent(msg, { includeKeys = false } = {}) {
         if (node.tag === 'at') return `@${node.user_name ?? node.user_id ?? ''}`;
         if (node.tag === 'img') {
           if (node.image_key) imageKeys.push(node.image_key);
-          return `[图片:${node.image_key ?? ''}]`;
+          return includeKeys ? `[图片 image_key=${node.image_key ?? ''}]` : '[图片]';
         }
         return '';
       }).join(''));
@@ -266,7 +275,7 @@ export function extractMessageContent(msg, { includeKeys = false } = {}) {
     streamingCard = card?.config?.streaming_mode === true
       || card?.config?.streamingMode === true
       || /"streaming_?[Mm]ode"\s*:\s*true/.test(raw);
-    text = extractInteractiveCardText(card, raw);
+    text = extractInteractiveCardText(card, raw, 1200, { imageKeys, includeKeys });
   } else {
     text = raw || `[${msgType}]`;
   }
@@ -280,7 +289,7 @@ export function extractMessageContent(msg, { includeKeys = false } = {}) {
     }
   }
 
-  return { text: text.trim(), imageKeys, streamingCard };
+  return { text: text.trim(), imageKeys: [...new Set(imageKeys)], streamingCard };
 }
 
 /**
@@ -316,8 +325,102 @@ export async function fetchQuotedMessageSummary(client, messageId, { identity = 
   }
 }
 
+/**
+ * Download and validate one Feishu message image as a DSH multimodal image part.
+ * Returns `null` on any error or unsupported format so callers can degrade gracefully.
+ */
+export async function fetchMessageImagePart(client, {
+  messageId,
+  imageKey,
+  identity = 'bot',
+  harness = null,
+  maxBytes = 10 * 1024 * 1024,
+  namePrefix = 'feishu-img',
+} = {}) {
+  if (!messageId || !imageKey || typeof client?.call !== 'function') return null;
+  try {
+    const resp = await client.call(
+      (sdk, opt) => sdk.im.v1.messageResource.get(
+        { path: { message_id: messageId, file_key: imageKey }, params: { type: 'image' } },
+        opt,
+      ),
+      { identity },
+    );
+    const streamOrBuf = typeof resp?.getReadableStream === 'function'
+      ? resp.getReadableStream()
+      : (Buffer.isBuffer(resp) ? resp : resp?.data);
+    const buf = await readStreamToBuffer(streamOrBuf, maxBytes);
+    const mediaType = sniffImageMediaType(buf);
+    if (!buf || !mediaType) return null;
+    const name = `${namePrefix}-${messageId}-${imageKey}`;
+    await harness?.validateImage?.({ data: buf, mediaType, name });
+    return { type: 'image', mediaType, data: buf.toString('base64'), name };
+  } catch {
+    return null;
+  }
+}
+
+const CONTEXT_TAG_RE = /<\/?(?:feishu_context|session|quoted_message|delivery|priority_skills)\b[^>]*>/gi;
+
+function escapeContextTags(text) {
+  return String(text ?? '').replace(CONTEXT_TAG_RE, (tag) => tag.replace(/</g, '&lt;').replace(/>/g, '&gt;'));
+}
+
+function cleanInlineField(value) {
+  return escapeContextTags(String(value ?? '').replace(/[\r\n]+/g, ' ').trim());
+}
+
+function escapeXmlAttr(value) {
+  return cleanInlineField(value).replace(/&/g, '&amp;').replace(/"/g, '&quot;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
+}
+
+/**
+ * Render structured, boundary-isolated Feishu system-prompt context shared by
+ * Bot (`mode="bot"`) and Personal Avatar (`mode="avatar"`) sessions.
+ */
+export function renderFeishuSystemContext({
+  mode = 'bot',
+  session = [],
+  quoted = null,
+  delivery = '',
+  prioritySkills = [],
+} = {}) {
+  const blocks = [];
+
+  const sessionLines = session
+    .filter((entry) => entry && entry[0] && entry[1])
+    .map(([key, val]) => `${key}: ${cleanInlineField(val)}`);
+  if (sessionLines.length > 0) {
+    blocks.push(`<session>\n${sessionLines.join('\n')}\n</session>`);
+  }
+
+  if (quoted?.text) {
+    const attrs = [
+      ...(quoted.senderName ? [`from="${escapeXmlAttr(quoted.senderName)}"`] : []),
+      ...(quoted.messageId ? [`message_id="${escapeXmlAttr(quoted.messageId)}"`] : []),
+    ];
+    const open = attrs.length ? `<quoted_message ${attrs.join(' ')}>` : '<quoted_message>';
+    blocks.push(`${open}\n${escapeContextTags(quoted.text.trim())}\n</quoted_message>`);
+  }
+
+  const cleanDelivery = String(delivery ?? '').trim();
+  if (cleanDelivery) {
+    blocks.push(`<delivery>\n${cleanDelivery}\n</delivery>`);
+  }
+
+  const cleanSkills = (prioritySkills ?? []).map((s) => cleanInlineField(s)).filter(Boolean);
+  if (cleanSkills.length > 0) {
+    blocks.push(`<priority_skills>\n${cleanSkills.join(', ')}\n</priority_skills>`);
+  }
+
+  if (blocks.length === 0) return '';
+  return `<feishu_context mode="${mode}">\n${blocks.join('\n\n')}\n</feishu_context>`;
+}
+
 export function formatQuotedMessage(quote) {
   if (!quote?.text) return '';
-  const meta = [quote.senderName, quote.messageId].filter(Boolean).join(' · ');
-  return `[引用消息${meta ? ` · ${meta}` : ''}]\n${quote.text}`;
+  const who = quote.senderName ? ` ${quote.senderName}` : '';
+  const lines = quote.text.split(/\r?\n/);
+  if (lines.length === 1) return `> 引用${who}：${lines[0]}`;
+  return [`> 引用${who}：`, ...lines.map((line) => `> ${line}`)].join('\n');
 }

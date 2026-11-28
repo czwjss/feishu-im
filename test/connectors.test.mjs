@@ -90,19 +90,19 @@ test('session-router: binds chats, rebuilds archived sessions, injects source he
       chatId: 'oc_g1', chatType: 'group', senderId: 'ou_1', senderName: 'Bob', messageId: 'om_9',
     });
     const ctx = router.contextForSession('sess_2');
-    assert.ok(ctx.includes('## Feishu Session Context (Bot)'));
-    assert.ok(ctx.includes('- Channel: Group · 研发群 (`oc_g1`)'));
-    assert.ok(ctx.includes('- Sender: Bob (`ou_1`)'));
-    assert.ok(ctx.includes('`feishu-im-reply`, `feishu-oncall`'));
-    assert.equal(ctx.includes('feishu-avatar'), false);
+    assert.ok(ctx.startsWith('<feishu_context mode="bot">\n'));
+    assert.ok(ctx.endsWith('\n</feishu_context>'));
+    assert.ok(ctx.includes('<session>\nchat: Group · 研发群 (oc_g1)\nsender: Bob (ou_1)\nmessage_id: om_9\n</session>'));
+    assert.ok(ctx.includes('<delivery>'));
+    assert.ok(ctx.includes('<priority_skills>\nfeishu-im-reply, feishu-avatar, feishu-oncall\n</priority_skills>'));
 
     // Restart simulation: persisted binding still injects Feishu context without in-memory inbound meta
     const restarted = await new SessionRouter({ path: join(dir, 'bindings.json'), configStore, harness }).load();
     assert.equal(restarted.getBinding('oc_g1').busyMode, 'steer');
     const persistedCtx = restarted.contextForSession('sess_2');
-    assert.ok(persistedCtx.includes('## Feishu Session Context (Bot)'));
-    assert.ok(persistedCtx.includes('- Channel: Group · 研发群 (`oc_g1`)'));
-    assert.ok(persistedCtx.includes('`feishu-im-reply`, `feishu-oncall`'));
+    assert.ok(persistedCtx.startsWith('<feishu_context mode="bot">\n'));
+    assert.ok(persistedCtx.includes('<session>\nchat: Group · 研发群 (oc_g1)\n</session>'));
+    assert.ok(persistedCtx.includes('<priority_skills>\nfeishu-im-reply, feishu-avatar, feishu-oncall\n</priority_skills>'));
   } finally {
     await rm(dir, { recursive: true, force: true });
   }
@@ -633,6 +633,10 @@ test('bot-channel: quoted reply auto-fetches original CardKit 2.0 raw_card_conte
           property: {
             elements: [{ id: 'stream_md_0', tag: 'plain_text', property: { content: '1. 架构评审\n2. 灰测上线' } }],
           },
+        }, {
+          id: 'card_img',
+          tag: 'img',
+          img_key: 'img_card_1',
         }],
       },
     },
@@ -643,6 +647,18 @@ test('bot-channel: quoted reply auto-fetches original CardKit 2.0 raw_card_conte
     paths: { inboxDir: join(dir, 'inbox'), bindings: join(dir, 'bindings.json') },
     configStore,
     client: {
+      call: async (op) => op({
+        im: {
+          v1: {
+            messageResource: {
+              get: async (p) => {
+                fetchedQuotes.push({ kind: 'resource', ...p });
+                return Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 1, 2, 3, 4]);
+              },
+            },
+          },
+        },
+      }),
       request: async (req) => {
         fetchedQuotes.push(req);
         if (req.method === 'GET' && req.path === '/open-apis/im/v1/messages/om_card_04') {
@@ -663,7 +679,9 @@ test('bot-channel: quoted reply auto-fetches original CardKit 2.0 raw_card_conte
   };
 
   const prompts = [];
+  const activeContexts = [];
   let bot;
+  let router;
   const harness = {
     isSessionArchived: () => false,
     ensureWorkspace: async () => null,
@@ -674,6 +692,7 @@ test('bot-channel: quoted reply auto-fetches original CardKit 2.0 raw_card_conte
     cancel: async () => null,
     async prompt(sessionId, parts) {
       prompts.push({ sessionId, parts });
+      activeContexts.push(router.contextForSession(sessionId));
       queueMicrotask(() => {
         bot.dispatchAssistantStream({ session: { id: sessionId } }, { type: 'chunk', chunk: { type: 'text-delta', text: '这是第 04 号任务拆解演示卡片。' } });
         bot.dispatchSessionEvent({ id: sessionId }, { type: 'turn/end' });
@@ -681,7 +700,7 @@ test('bot-channel: quoted reply auto-fetches original CardKit 2.0 raw_card_conte
     },
   };
 
-  const router = await new SessionRouter({ path: core.paths.bindings, configStore, harness }).load();
+  router = await new SessionRouter({ path: core.paths.bindings, configStore, harness }).load();
   const interactions = new InteractionController({
     sendCard: async () => ({ messageId: 'om_i' }),
     updateCard: async () => {},
@@ -718,12 +737,27 @@ test('bot-channel: quoted reply auto-fetches original CardKit 2.0 raw_card_conte
     });
 
     assert.equal(prompts.length, 1);
-    const inputText = prompts[0].parts[0].text;
+    // User prompt bubble stays 100% clean (no [引用消息] prefix baked into user message),
+    // while quoted card image is automatically attached as a multimodal image part.
+    assert.equal(prompts[0].parts[0].text, '这是什么');
+    assert.equal(prompts[0].parts.length, 2);
+    assert.equal(prompts[0].parts[1].type, 'image');
+    assert.equal(prompts[0].parts[1].mediaType, 'image/png');
+    assert.ok(fetchedQuotes.some((r) => r.kind === 'resource' && r.path?.message_id === 'om_card_04' && r.path?.file_key === 'img_card_1'));
     assert.ok(fetchedQuotes.some((r) => r.path === '/open-apis/im/v1/messages/om_card_04' && r.params?.card_msg_content_type === 'raw_card_content'));
-    assert.ok(inputText.includes('[引用消息 · 小金刚 · om_card_04]'));
-    assert.ok(inputText.includes('流式卡片演示 · 04 / 任务拆解与交付清单'));
-    assert.ok(inputText.includes('1. 架构评审'));
-    assert.ok(inputText.includes('这是什么'));
+
+    // Quoted CardKit 2.0 content is injected cleanly into a concise <quoted_message> block (no duplicate reply_to or P2P name)
+    const ctxText = activeContexts[0];
+    assert.ok(ctxText.includes('<quoted_message from="小金刚" message_id="om_card_04">'));
+    assert.ok(ctxText.includes('流式卡片演示 · 04 / 任务拆解与交付清单'));
+    assert.ok(ctxText.includes('1. 架构评审'));
+    assert.ok(ctxText.includes('[图片 image_key=img_card_1]'));
+    assert.ok(ctxText.includes('</quoted_message>'));
+    assert.equal(ctxText.includes('reply_to:'), false);
+    assert.ok(ctxText.includes('chat: P2P · 陈志文 (oc_dm_q)\nsender: ou_user_1\n'));
+
+    // Once the turn settles, stale quoted context is cleared so later Web UI turns don't inherit it
+    assert.equal(router.contextForSession('sess_quote_1').includes('<quoted_message'), false);
   } finally {
     await bot.stop();
     interactions.dispose();

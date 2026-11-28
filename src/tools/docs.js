@@ -25,6 +25,8 @@ import {
 } from './contract.js';
 
 const MAX_UPLOAD_ALL_BYTES = 20 * 1024 * 1024;
+const MAX_UPLOAD_MULTIPART_BYTES = 500 * 1024 * 1024;
+const WIKI_MOVE_OBJ_TYPES = new Set(['doc', 'docx', 'sheet', 'bitable', 'mindnote', 'file', 'slides']);
 const READ_ACTIONS = new Set(['fetch', 'history', 'search', 'list', 'inspect', 'task']);
 const VALID_COMMANDS = new Set([
   'str_replace',
@@ -37,23 +39,311 @@ const VALID_COMMANDS = new Set([
   'append',
 ]);
 
+async function resolveSpaceId(core, rawSpaceId, { identity, signal }) {
+  const token = parseFeishuResourceRef(rawSpaceId).token;
+  if (token === 'my_library') {
+    const myLibIdentity = resolveActionIdentity(core, identity, { requireUser: true });
+    const myLib = await core.client.request({
+      method: 'GET',
+      path: '/open-apis/wiki/v2/spaces/my_library',
+      identity: myLibIdentity,
+      signal,
+    });
+    const resolved = myLib?.data?.space?.space_id ?? myLib?.data?.space_id;
+    if (!resolved) {
+      throw new FeishuError({ type: 'api', subtype: 'wiki_space_not_found', message: '无法解析个人知识库（my_library）的 space_id' });
+    }
+    return String(resolved);
+  }
+  return token;
+}
+
+async function resolveWikiNode(core, tokenOrUrl, { identity, signal }) {
+  const ref = parseFeishuResourceRef(tokenOrUrl);
+  const params = { token: ref.token };
+  if (ref.kind !== 'wiki' && ref.kind !== 'auto' && ref.kind !== 'wiki_space') {
+    params.obj_type = ref.kind;
+  }
+  const res = await core.client.request({
+    method: 'GET',
+    path: '/open-apis/wiki/v2/spaces/get_node',
+    params,
+    identity,
+    signal,
+  });
+  const node = res?.data?.node;
+  if (!node?.node_token && !node?.obj_token) {
+    throw new FeishuError({ type: 'api', subtype: 'wiki_node_not_found', message: `无法解析知识库节点: ${ref.token}` });
+  }
+  return { ref, node };
+}
+
 async function resolveDocToken(core, docInput, { identity, signal }) {
   const ref = parseFeishuResourceRef(docInput);
   if (ref.kind === 'wiki') {
-    const res = await core.client.request({
-      method: 'GET',
-      path: '/open-apis/wiki/v2/spaces/get_node',
-      params: { token: ref.token },
-      identity,
-      signal,
-    });
-    const node = res?.data?.node;
+    const { node } = await resolveWikiNode(core, docInput, { identity, signal });
     if (!node?.obj_token) {
       throw new FeishuError({ type: 'api', subtype: 'wiki_node_not_found', message: `无法解析知识库节点: ${ref.token}` });
     }
     return { token: node.obj_token, shareBlockId: ref.shareBlockId, wikiNode: node };
   }
   return { token: ref.token, shareBlockId: ref.shareBlockId, wikiNode: null };
+}
+
+async function fetchDriveMetaUrl(core, token, docType, { identity, signal }) {
+  if (!token) return '';
+  try {
+    const res = await core.client.request({
+      method: 'POST',
+      path: '/open-apis/drive/v1/metas/batch_query',
+      data: { request_docs: [{ doc_token: token, doc_type: docType }], with_url: true },
+      identity,
+      signal,
+    });
+    return res?.data?.metas?.[0]?.url || '';
+  } catch {
+    return '';
+  }
+}
+
+async function autoGrantOwnerDrivePerm(core, token, type, { identity, signal }) {
+  const userOpenId = core.userAuth?.status?.().user?.openId;
+  if (identity !== 'bot' || !token || !userOpenId) return false;
+  try {
+    await core.client.request({
+      method: 'POST',
+      path: `/open-apis/drive/v1/permissions/${encodeURIComponent(token)}/members`,
+      params: { type, need_notification: false },
+      data: { member_type: 'openid', member_id: userOpenId, perm: 'full_access' },
+      identity: 'bot',
+      signal,
+    });
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+async function pollWikiTask(core, taskId, { taskType = 'move', identity, signal, maxPolls = 15, intervalMs = 1_500 }) {
+  let lastTask = null;
+  for (let i = 0; i < maxPolls; i++) {
+    signal?.throwIfAborted?.();
+    if (i > 0) await new Promise((r) => setTimeout(r, intervalMs));
+    const res = await core.client.request({
+      method: 'GET',
+      path: `/open-apis/wiki/v2/tasks/${encodeURIComponent(taskId)}`,
+      params: { task_type: taskType },
+      identity,
+      signal,
+    });
+    const task = res?.data?.task ?? res?.data ?? {};
+    lastTask = task;
+
+    if (taskType === 'move') {
+      const results = Array.isArray(task.move_result) ? task.move_result : [];
+      const failed = results.find((r) => Number(r?.status) < 0);
+      if (failed) {
+        throw new FeishuError({
+          type: 'api',
+          subtype: 'wiki_move_failed',
+          message: failed.status_msg || `迁入知识库失败 (taskId=${taskId})`,
+        });
+      }
+      if (results.length > 0 && results.every((r) => Number(r?.status) === 0)) {
+        const node = results[0]?.node ?? null;
+        return { ready: true, taskId, taskType, node, task };
+      }
+    } else {
+      const moveRes = task.move_wiki_to_docs_result ?? task;
+      const status = moveRes?.status;
+      if (typeof status === 'number' && status < 0) {
+        throw new FeishuError({
+          type: 'api',
+          subtype: 'wiki_move_failed',
+          message: moveRes.status_msg || `移出知识库失败 (taskId=${taskId})`,
+        });
+      }
+      if (status === 0) {
+        return { ready: true, taskId, taskType, result: moveRes, task };
+      }
+    }
+  }
+  return { ready: false, timedOut: true, taskId, taskType, task: lastTask };
+}
+
+async function moveDocsToWiki(core, {
+  spaceId,
+  objType,
+  objToken,
+  parentWikiToken = '',
+  apply = false,
+  identity,
+  signal,
+}) {
+  const normalizedType = String(objType || 'file').toLowerCase();
+  if (!WIKI_MOVE_OBJ_TYPES.has(normalizedType)) {
+    throw new FeishuError({
+      type: 'validation',
+      subtype: 'invalid_obj_type',
+      message: `迁入知识库不支持的 targetType "${normalizedType}"（支持: ${[...WIKI_MOVE_OBJ_TYPES].join(' | ')}）`,
+    });
+  }
+  const resolvedSpaceId = await resolveSpaceId(core, spaceId, { identity, signal });
+  const res = await core.client.request({
+    method: 'POST',
+    path: `/open-apis/wiki/v2/spaces/${encodeURIComponent(resolvedSpaceId)}/nodes/move_docs_to_wiki`,
+    data: {
+      obj_type: normalizedType,
+      obj_token: objToken,
+      ...(parentWikiToken ? { parent_wiki_token: parentWikiToken } : {}),
+      ...(apply ? { apply: true } : {}),
+    },
+    identity,
+    signal,
+  });
+  const data = res?.data ?? {};
+  if (data.wiki_token) {
+    return {
+      ready: true,
+      mode: 'docs_to_wiki',
+      spaceId: resolvedSpaceId,
+      wikiToken: data.wiki_token,
+      nodeToken: data.wiki_token,
+      objType: normalizedType,
+      objToken,
+      ...(parentWikiToken ? { parentWikiToken } : {}),
+    };
+  }
+  if (data.applied) {
+    return {
+      ready: false,
+      applied: true,
+      mode: 'docs_to_wiki',
+      spaceId: resolvedSpaceId,
+      objType: normalizedType,
+      objToken,
+      ...(parentWikiToken ? { parentWikiToken } : {}),
+      statusMsg: '已提交知识库迁入申请，等待管理员审批',
+    };
+  }
+  if (data.task_id) {
+    const polled = await pollWikiTask(core, data.task_id, { taskType: 'move', identity, signal });
+    const node = polled.node ?? null;
+    return {
+      mode: 'docs_to_wiki',
+      spaceId: resolvedSpaceId,
+      objType: normalizedType,
+      objToken,
+      ...(parentWikiToken ? { parentWikiToken } : {}),
+      taskId: data.task_id,
+      ready: polled.ready,
+      ...(polled.timedOut ? { timedOut: true } : {}),
+      ...(node?.node_token ? { wikiToken: node.node_token, nodeToken: node.node_token } : {}),
+      ...(node ? { node } : {}),
+    };
+  }
+  return {
+    ready: false,
+    mode: 'docs_to_wiki',
+    spaceId: resolvedSpaceId,
+    objType: normalizedType,
+    objToken,
+    ...data,
+  };
+}
+
+async function uploadFileBytes(core, {
+  filePath,
+  fileName,
+  fileSize,
+  parentType,
+  parentNode,
+  replaceToken = '',
+  identity,
+  signal,
+}) {
+  if (fileSize <= MAX_UPLOAD_ALL_BYTES) {
+    const res = await core.client.call(
+      (sdk, opt) => sdk.drive.v1.file.uploadAll({
+        data: {
+          file_name: fileName,
+          parent_type: parentType,
+          parent_node: parentNode,
+          size: fileSize,
+          file: createReadStream(filePath),
+          ...(replaceToken ? { file_token: replaceToken } : {}),
+        },
+      }, opt),
+      { identity, signal },
+    );
+    const data = res?.data ?? res ?? {};
+    return {
+      fileToken: data.file_token ?? '',
+      version: data.version ?? data.data_version ?? '',
+      url: data.url ?? '',
+      chunked: false,
+      raw: data,
+    };
+  }
+
+  // > 20 MB: official 3-step multipart upload (upload_prepare -> upload_part -> upload_finish)
+  const prepRes = await core.client.call(
+    (sdk, opt) => sdk.drive.v1.file.uploadPrepare({
+      data: {
+        file_name: fileName,
+        parent_type: parentType,
+        parent_node: parentNode,
+        size: fileSize,
+        ...(replaceToken ? { file_token: replaceToken } : {}),
+      },
+    }, opt),
+    { identity, signal },
+  );
+  const prep = prepRes?.data ?? prepRes ?? {};
+  const uploadId = prep.upload_id;
+  const blockSize = Number(prep.block_size);
+  const blockNum = Number(prep.block_num);
+  if (!uploadId || !Number.isFinite(blockSize) || blockSize <= 0 || !Number.isFinite(blockNum) || blockNum <= 0) {
+    throw new FeishuError({
+      type: 'api',
+      subtype: 'upload_prepare_invalid',
+      message: `分片上传初始化返回异常 (upload_id=${uploadId}, block_size=${blockSize}, block_num=${blockNum})`,
+    });
+  }
+
+  for (let seq = 0; seq < blockNum; seq++) {
+    signal?.throwIfAborted?.();
+    const start = seq * blockSize;
+    const partSize = Math.min(blockSize, fileSize - start);
+    const end = start + partSize - 1;
+    await core.client.call(
+      (sdk, opt) => sdk.drive.v1.file.uploadPart({
+        data: {
+          upload_id: uploadId,
+          seq,
+          size: partSize,
+          file: createReadStream(filePath, { start, end }),
+        },
+      }, opt),
+      { identity, signal },
+    );
+  }
+
+  const finishRes = await core.client.call(
+    (sdk, opt) => sdk.drive.v1.file.uploadFinish({
+      data: { upload_id: uploadId, block_num: blockNum },
+    }, opt),
+    { identity, signal },
+  );
+  const finish = finishRes?.data ?? finishRes ?? {};
+  return {
+    fileToken: finish.file_token ?? '',
+    version: finish.version ?? finish.data_version ?? '',
+    url: finish.url ?? '',
+    chunked: true,
+    blockNum,
+    raw: finish,
+  };
 }
 
 function buildExportOption(detail = 'simple') {
@@ -166,16 +456,19 @@ export function createDocsTool({ core, harness = null }) {
         revisionId: { type: 'integer', description: '乐观锁版本号（可选）。' },
         // Drive & Wiki params
         target: { type: 'string', description: '资源链接或 token（/wiki/、/drive/folder/、/file/、my_library 或 space_id）。' },
-        targetType: { type: 'string', description: '资源类型（file/docx/folder/sheet/bitable/wiki/markdown 等）。' },
-        destination: { type: 'string', description: '目标文件夹 token 或目标父节点 token。' },
+        targetType: { type: 'string', description: '资源类型（file/docx/folder/sheet/bitable/mindnote/slides/wiki/markdown 等）。' },
+        destination: { type: 'string', description: '目标文件夹 token/链接、目标 Wiki 父节点 token/链接，或 drive_root（移出 Wiki 到云盘根目录）。' },
+        destinationType: { type: 'string', enum: ['folder', 'wiki'], description: '目标容器类型（传入裸 token 时区分云盘 folder 还是知识库 wiki 节点）。' },
         spaceId: { type: 'string', description: 'Wiki 知识空间 ID（含 my_library）。' },
+        apply: { type: 'boolean', description: 'move 迁入知识库（move_docs_to_wiki）无直接权限时是否提交申请。' },
         name: { type: 'string', description: '名称（mkdir/rename/upload/import 时使用）。' },
         query: { type: 'string', description: 'search 搜索关键词。' },
         docTypes: { type: 'array', items: { type: 'string' }, description: 'search 过滤文档类型数组（DOCX/SHEET/BITABLE/FILE/WIKI 等）。' },
-        localPath: { type: 'string', description: '本地文件路径（upload/download/replace 时使用，受沙箱校验）。' },
+        localPath: { type: 'string', description: '本地文件路径（upload/download/replace 时使用，受沙箱校验；>20MB 自动分片上传）。' },
         fileExtension: { type: 'string', description: 'export/import 目标扩展名（docx/pdf/xlsx/markdown/csv）。' },
         taskId: { type: 'string', description: '异步任务 ID（task 时必填）。' },
         taskKind: { type: 'string', enum: ['drive', 'wiki', 'import', 'export'], default: 'drive', description: 'task 类别，默认 drive。' },
+        taskType: { type: 'string', enum: ['move', 'move_wiki_to_docs'], default: 'move', description: 'taskKind=wiki 时的任务类型，默认 move。' },
         limit: { type: 'integer', default: 20, description: '返回条数上限，默认 20。' },
         pageToken: { type: 'string', description: '分页游标。' },
         confirm: { type: 'boolean', description: '高风险 delete 操作必须显式传 true。' },
@@ -266,21 +559,7 @@ export function createDocsTool({ core, harness = null }) {
         }
 
         const docId = data.document?.document_id;
-        const userOpenId = core.userAuth?.status().user?.openId;
-        let autoGranted = false;
-        if (identity === 'bot' && docId && userOpenId) {
-          try {
-            await core.client.request({
-              method: 'POST',
-              path: `/open-apis/drive/v1/permissions/${encodeURIComponent(docId)}/members`,
-              params: { type: 'docx', need_notification: false },
-              data: { member_type: 'openid', member_id: userOpenId, perm: 'full_access' },
-              identity: 'bot',
-              signal: env.signal,
-            });
-            autoGranted = true;
-          } catch {}
-        }
+        const autoGranted = await autoGrantOwnerDrivePerm(core, docId, 'docx', { identity, signal: env.signal });
         return renderToolResult(
           { ok: true, action: 'create', identity, autoGranted, ...data },
           docId ? `已创建文档 ${docId}` : '文档创建任务已提交',
@@ -357,14 +636,7 @@ export function createDocsTool({ core, harness = null }) {
             return renderToolResult({ ok: true, action: 'list', scope: 'wiki_spaces', identity, ...(res?.data ?? {}) });
           }
           if (spaceId === 'my_library') {
-            const myLibIdentity = resolveActionIdentity(core, args.identity, { requireUser: true });
-            const myLib = await core.client.request({
-              method: 'GET',
-              path: '/open-apis/wiki/v2/spaces/my_library',
-              identity: myLibIdentity,
-              signal: env.signal,
-            });
-            spaceId = myLib?.data?.space?.space_id ?? myLib?.data?.space_id ?? spaceId;
+            spaceId = await resolveSpaceId(core, 'my_library', { identity: args.identity, signal: env.signal });
           }
           const parentNodeToken = args.target && args.target !== spaceId && args.target !== 'my_library'
             ? parseFeishuResourceRef(args.target).token
@@ -427,9 +699,12 @@ export function createDocsTool({ core, harness = null }) {
         const kind = args.taskKind ?? 'drive';
         let path;
         let params;
-        if (kind === 'wiki') path = `/open-apis/wiki/v2/tasks/${encodeURIComponent(args.taskId)}`;
-        else if (kind === 'import') path = `/open-apis/drive/v1/import_tasks/${encodeURIComponent(args.taskId)}`;
-        else if (kind === 'export') {
+        if (kind === 'wiki') {
+          path = `/open-apis/wiki/v2/tasks/${encodeURIComponent(args.taskId)}`;
+          params = { task_type: args.taskType || 'move' };
+        } else if (kind === 'import') {
+          path = `/open-apis/drive/v1/import_tasks/${encodeURIComponent(args.taskId)}`;
+        } else if (kind === 'export') {
           path = `/open-apis/drive/v1/export_tasks/${encodeURIComponent(args.taskId)}`;
           params = args.target ? { token: parseFeishuResourceRef(args.target).token } : undefined;
         } else {
@@ -457,22 +732,104 @@ export function createDocsTool({ core, harness = null }) {
 
       if (args.action === 'move') {
         assertWriteAllowed(env, 'feishu_docs.move');
-        if (!docRefInput || !args.destination) {
-          throw new FeishuError({ type: 'validation', subtype: 'missing_param', message: 'move 需要 target 与 destination' });
+        if (!docRefInput || (!args.destination && !args.spaceId)) {
+          throw new FeishuError({ type: 'validation', subtype: 'missing_param', message: 'move 需要 target，以及 destination 或 spaceId' });
         }
         const ref = parseFeishuResourceRef(docRefInput);
-        const dest = parseFeishuResourceRef(args.destination);
-        if (ref.kind === 'wiki' || args.spaceId) {
-          if (!args.spaceId) throw new FeishuError({ type: 'validation', subtype: 'missing_param', message: '移动 Wiki 节点需要 spaceId' });
+        const isDriveRoot = args.destination === 'drive_root';
+        const dest = args.destination && !isDriveRoot ? parseFeishuResourceRef(args.destination) : null;
+        const sourceIsWiki = ref.kind === 'wiki' || args.targetType === 'wiki';
+
+        // 1. Wiki node -> Drive folder or personal-space root (`move_wiki_to_docs`)
+        if (sourceIsWiki && !args.spaceId && (isDriveRoot || dest?.kind === 'folder' || args.destinationType === 'folder')) {
+          const folderToken = isDriveRoot ? '' : (dest?.token ?? '');
           const res = await core.client.request({
             method: 'POST',
-            path: `/open-apis/wiki/v2/spaces/${encodeURIComponent(args.spaceId)}/nodes/${encodeURIComponent(ref.token)}/move`,
-            data: { target_parent_token: dest.token },
+            path: `/open-apis/wiki/v2/nodes/${encodeURIComponent(ref.token)}/move_wiki_to_docs`,
+            data: folderToken ? { folder_token: folderToken } : {},
             identity,
             signal: env.signal,
           });
-          return renderToolResult({ ok: true, action: 'move', kind: 'wiki', identity, ...(res?.data ?? {}) });
+          const taskId = res?.data?.task_id;
+          const polled = taskId
+            ? await pollWikiTask(core, taskId, { taskType: 'move_wiki_to_docs', identity, signal: env.signal })
+            : { ready: false };
+          return renderToolResult(
+            { ok: true, action: 'move', kind: 'wiki_to_drive', identity, nodeToken: ref.token, folderToken, ...(taskId ? { taskId } : {}), ...polled },
+            polled.ready ? `已将知识库节点 ${ref.token} 移出至云空间` : `已提交移出知识库任务 ${taskId || ''}`.trim(),
+          );
         }
+
+        // 2. Wiki node -> Wiki node / cross-space (`nodes/:node_token/move`)
+        if (sourceIsWiki) {
+          const { node: srcNode } = await resolveWikiNode(core, docRefInput, { identity, signal: env.signal });
+          const sourceSpaceId = srcNode?.space_id;
+          const sourceNodeToken = srcNode?.node_token || ref.token;
+          if (!sourceSpaceId) {
+            throw new FeishuError({ type: 'api', subtype: 'wiki_space_not_found', message: `无法解析源节点所属知识空间: ${ref.token}` });
+          }
+          let targetSpaceId = args.spaceId ? await resolveSpaceId(core, args.spaceId, { identity, signal: env.signal }) : '';
+          let targetParentToken = '';
+          if (dest?.kind === 'wiki_space') {
+            if (!targetSpaceId) targetSpaceId = await resolveSpaceId(core, dest.token, { identity, signal: env.signal });
+          } else if (dest) {
+            const { node: parentNode } = await resolveWikiNode(core, args.destination, { identity, signal: env.signal });
+            targetParentToken = parentNode?.node_token || dest.token;
+            if (!targetSpaceId && parentNode?.space_id) targetSpaceId = parentNode.space_id;
+          }
+          const res = await core.client.request({
+            method: 'POST',
+            path: `/open-apis/wiki/v2/spaces/${encodeURIComponent(sourceSpaceId)}/nodes/${encodeURIComponent(sourceNodeToken)}/move`,
+            data: {
+              ...(targetParentToken ? { target_parent_token: targetParentToken } : {}),
+              ...(targetSpaceId ? { target_space_id: targetSpaceId } : {}),
+            },
+            identity,
+            signal: env.signal,
+          });
+          return renderToolResult(
+            { ok: true, action: 'move', kind: 'wiki', identity, sourceSpaceId, ...(targetSpaceId ? { targetSpaceId } : {}), ...(res?.data ?? {}) },
+            `已移动知识库节点 ${sourceNodeToken}`,
+          );
+        }
+
+        // 3. Drive file/document -> Wiki (`move_docs_to_wiki`)
+        const destIsWiki = Boolean(args.spaceId) || dest?.kind === 'wiki' || dest?.kind === 'wiki_space' || args.destinationType === 'wiki';
+        if (destIsWiki) {
+          const objType = args.targetType || (ref.kind === 'auto' ? 'file' : ref.kind);
+          let targetSpaceId = args.spaceId || '';
+          let parentWikiToken = '';
+          if (dest?.kind === 'wiki_space') {
+            if (!targetSpaceId) targetSpaceId = dest.token;
+          } else if (dest) {
+            parentWikiToken = dest.token;
+            if (!targetSpaceId) {
+              const { node: parentNode } = await resolveWikiNode(core, args.destination, { identity, signal: env.signal });
+              targetSpaceId = parentNode?.space_id || '';
+              if (parentNode?.node_token) parentWikiToken = parentNode.node_token;
+            }
+          }
+          if (!targetSpaceId) {
+            throw new FeishuError({ type: 'validation', subtype: 'missing_param', message: '迁入知识库需要提供 spaceId 或有效的 Wiki 目标父节点' });
+          }
+          const moved = await moveDocsToWiki(core, {
+            spaceId: targetSpaceId,
+            objType,
+            objToken: ref.token,
+            parentWikiToken,
+            apply: args.apply === true,
+            identity,
+            signal: env.signal,
+          });
+          return renderToolResult(
+            { ok: true, action: 'move', kind: 'docs_to_wiki', identity, ...moved },
+            moved.wikiToken
+              ? `已将 ${objType} (${ref.token}) 迁入知识库（node_token=${moved.wikiToken}）`
+              : (moved.applied ? `已提交 ${ref.token} 迁入知识库申请` : `已提交 ${ref.token} 迁入知识库任务`),
+          );
+        }
+
+        // 4. Drive -> Drive folder
         const res = await core.client.request({
           method: 'POST',
           path: `/open-apis/drive/v1/files/${encodeURIComponent(ref.token)}/move`,
@@ -568,28 +925,87 @@ export function createDocsTool({ core, harness = null }) {
         const checked = await assertReadableFile(args.localPath, {
           workspaceDir: env.cwd || null,
           sandboxMode: env.sandboxMode,
-          maxBytes: MAX_UPLOAD_ALL_BYTES,
+          maxBytes: MAX_UPLOAD_MULTIPART_BYTES,
         });
         const fileName = args.name || basename(checked.path);
-        const parentNode = args.destination ? parseFeishuResourceRef(args.destination).token : '';
-        const replaceToken = args.action === 'replace' && docRefInput ? parseFeishuResourceRef(docRefInput).token : undefined;
+        const destRef = args.destination ? parseFeishuResourceRef(args.destination) : null;
+        const replaceToken = args.action === 'replace' && docRefInput ? parseFeishuResourceRef(docRefInput).token : '';
         if (args.action === 'replace' && !replaceToken) {
           throw new FeishuError({ type: 'validation', subtype: 'missing_param', message: 'replace 需要提供原文件 target' });
         }
-        const res = await core.client.call(
-          (sdk, opt) => sdk.drive.v1.file.uploadAll({
-            data: {
-              file_name: fileName,
-              parent_type: 'explorer',
-              parent_node: parentNode,
-              size: checked.size,
-              file: createReadStream(checked.path),
-              ...(replaceToken ? { extra: JSON.stringify({ file_token: replaceToken }) } : {}),
-            },
-          }, opt),
-          { identity, signal: env.signal },
+
+        // Uploading to a specific Wiki node uses parent_type="wiki" directly (1-step).
+        // Uploading to a Wiki space root (spaceId / my_library with no parent node) uploads to Drive first,
+        // then moves the file into the Wiki space root via move_docs_to_wiki (2-step).
+        const isWikiNodeDest = Boolean(
+          destRef?.kind === 'wiki'
+          || (destRef && args.destinationType === 'wiki')
+          || (destRef && destRef.kind !== 'folder' && destRef.kind !== 'wiki_space' && args.spaceId && args.destinationType !== 'folder'),
         );
-        return renderToolResult({ ok: true, action: args.action, identity, fileName, bytes: checked.size, ...(res?.data ?? {}) });
+        const wikiRootSpaceId = args.action === 'upload' && !isWikiNodeDest
+          ? (destRef?.kind === 'wiki_space' ? destRef.token : (args.spaceId || ''))
+          : '';
+        // Resolve spaceId (including my_library user-only check) BEFORE uploading so failures leave no orphan Drive files.
+        const resolvedWikiRootSpaceId = wikiRootSpaceId
+          ? await resolveSpaceId(core, wikiRootSpaceId, { identity: args.identity, signal: env.signal })
+          : '';
+
+        const parentType = isWikiNodeDest ? 'wiki' : 'explorer';
+        const parentNode = isWikiNodeDest
+          ? destRef.token
+          : (resolvedWikiRootSpaceId ? '' : (destRef?.token ?? ''));
+
+        const uploaded = await uploadFileBytes(core, {
+          filePath: checked.path,
+          fileName,
+          fileSize: checked.size,
+          parentType,
+          parentNode,
+          replaceToken,
+          identity,
+          signal: env.signal,
+        });
+
+        const url = uploaded.url || await fetchDriveMetaUrl(core, uploaded.fileToken, 'file', { identity, signal: env.signal });
+        const autoGranted = args.action === 'upload'
+          ? await autoGrantOwnerDrivePerm(core, uploaded.fileToken, 'file', { identity, signal: env.signal })
+          : false;
+
+        let wikiMove = null;
+        if (resolvedWikiRootSpaceId && uploaded.fileToken) {
+          wikiMove = await moveDocsToWiki(core, {
+            spaceId: resolvedWikiRootSpaceId,
+            objType: 'file',
+            objToken: uploaded.fileToken,
+            apply: args.apply === true,
+            identity,
+            signal: env.signal,
+          });
+        }
+
+        return renderToolResult(
+          {
+            ok: true,
+            action: args.action,
+            identity,
+            fileName,
+            bytes: checked.size,
+            parentType,
+            ...(parentNode ? { parentNode } : {}),
+            file_token: uploaded.fileToken,
+            fileToken: uploaded.fileToken,
+            ...(uploaded.version ? { version: uploaded.version } : {}),
+            ...(url ? { url } : {}),
+            ...(uploaded.chunked ? { chunked: true, blockNum: uploaded.blockNum } : {}),
+            ...(args.action === 'upload' ? { autoGranted } : {}),
+            ...(wikiMove ? { wiki: wikiMove, ...(wikiMove.wikiToken ? { wikiToken: wikiMove.wikiToken } : {}) } : {}),
+          },
+          wikiMove?.wikiToken
+            ? `已上传 ${fileName} 并挂载到知识库（node_token=${wikiMove.wikiToken}）`
+            : (parentType === 'wiki'
+              ? `已将 ${fileName} 直接上传到知识库节点 ${parentNode} 下（file_token=${uploaded.fileToken}）`
+              : `已${args.action === 'replace' ? '覆盖' : '上传'} ${fileName}（file_token=${uploaded.fileToken}）`),
+        );
       }
 
       if (args.action === 'import') {

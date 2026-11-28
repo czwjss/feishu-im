@@ -2,6 +2,7 @@
  * Chat <-> DSH Session routing, binding persistence, and minimal per-session source context.
  */
 import { BUSY_MODES, JsonStore } from '../core/store.js';
+import { renderFeishuSystemContext } from '../core/message-codec.js';
 import {
   applyLiveWorkerConfig,
   normalizeWorkerOverride,
@@ -60,6 +61,7 @@ export class SessionRouter {
   #harness;
   #dshHome;
   #lastSourceBySession = new Map();
+  #activeSourceResolver = null;
 
   constructor({ path, configStore, harness, dshHome = null }) {
     this.#store = new JsonStore(path, normalizeBindingsDoc);
@@ -253,13 +255,25 @@ export class SessionRouter {
     return sessionId;
   }
 
+  setActiveSourceResolver(resolver) {
+    this.#activeSourceResolver = typeof resolver === 'function' ? resolver : null;
+  }
+
   recordInboundSource(sessionId, meta) {
     if (!sessionId) return;
     this.#lastSourceBySession.set(sessionId, meta);
   }
 
+  clearQuotedSource(sessionId) {
+    if (!sessionId) return;
+    const prev = this.#lastSourceBySession.get(sessionId);
+    if (!prev || (!prev.quoted && !prev.replyToMessageId)) return;
+    this.#lastSourceBySession.set(sessionId, { ...prev, quoted: null, replyToMessageId: '' });
+  }
+
   getInboundSource(sessionId) {
-    return sessionId ? (this.#lastSourceBySession.get(sessionId) ?? null) : null;
+    if (!sessionId) return null;
+    return this.#activeSourceResolver?.(sessionId) ?? this.#lastSourceBySession.get(sessionId) ?? null;
   }
 
   /**
@@ -267,7 +281,7 @@ export class SessionRouter {
    * Returns empty string for non-Feishu sessions (zero pollution).
    */
   contextForSession(sessionId) {
-    const mem = this.#lastSourceBySession.get(sessionId);
+    const mem = this.#activeSourceResolver?.(sessionId) ?? this.#lastSourceBySession.get(sessionId);
     const persisted = mem ? this.getBinding(mem.chatId) : this.findChatBySession(sessionId);
     if (!mem && !persisted) return '';
     const meta = mem ?? { chatId: persisted.chatId, chatType: persisted.chatType };
@@ -275,34 +289,36 @@ export class SessionRouter {
     const bindingTitle = cleanDisplayTitle(persisted?.title ?? this.getBinding(meta.chatId)?.title);
     const channelKind = meta.chatType === 'group' ? 'Group' : 'P2P';
     const channelLabel = bindingTitle
-      ? `${channelKind} · ${bindingTitle} (\`${meta.chatId}\`)`
-      : `${channelKind} (\`${meta.chatId}\`)`;
+      ? `${channelKind} · ${bindingTitle} (${meta.chatId})`
+      : `${channelKind} (${meta.chatId})`;
 
     const senderName = typeof meta.senderName === 'string' ? meta.senderName.trim() : '';
     const senderId = typeof meta.senderId === 'string' ? meta.senderId.trim() : '';
-    const senderLabel = senderName && senderId && senderName !== senderId
-      ? `${senderName} (\`${senderId}\`)`
-      : (senderName || (senderId ? `\`${senderId}\`` : ''));
+    // Avoid repeating the same contact name in P2P (`chat` already carries the peer's name).
+    const hideDuplicateP2pName = meta.chatType === 'p2p' && senderId && senderName && senderName === bindingTitle;
+    const senderLabel = hideDuplicateP2pName
+      ? senderId
+      : (senderName && senderId && senderName !== senderId
+        ? `${senderName} (${senderId})`
+        : (senderName || senderId));
 
-    const msgExtras = [
-      ...(meta.replyToMessageId ? [`replyTo: \`${meta.replyToMessageId}\``] : []),
-      ...(meta.threadId ? [`thread: \`${meta.threadId}\``] : []),
-    ];
-
-    // Never inject avatar-only persona skills into Bot sessions
     const uniqueSkills = [...new Set([
       ...(app?.boundSkills?.default ?? []),
       ...(app?.boundSkills?.chats?.[meta.chatId] ?? []),
-    ])].filter((s) => s !== 'feishu-avatar' && s !== 'feishu-avatar-reply');
+    ])];
 
-    const lines = [
-      '## Feishu Session Context (Bot)',
-      `- Channel: ${channelLabel}`,
-      ...(senderLabel ? [`- Sender: ${senderLabel}`] : []),
-      ...(meta.messageId ? [`- Message: \`${meta.messageId}\`${msgExtras.length ? ` (${msgExtras.join(', ')})` : ''}`] : []),
-      '- Delivery: Reply directly in Markdown to stream as a native CardKit card; call `feishu_im` for other chats or custom Card 2.0 layouts.',
-      ...(uniqueSkills.length ? [`- Priority skills: ${uniqueSkills.map((s) => `\`${s}\``).join(', ')}`] : []),
-    ];
-    return lines.join('\n');
+    return renderFeishuSystemContext({
+      mode: 'bot',
+      session: [
+        ['chat', channelLabel],
+        ['sender', senderLabel],
+        ['message_id', meta.messageId],
+        // Keep reply_to only when quoted content could not be resolved (avoids duplicating quoted_message.message_id).
+        ['reply_to', meta.quoted?.text ? '' : meta.replyToMessageId],
+      ],
+      quoted: meta.quoted ?? null,
+      delivery: 'Reply directly in Markdown to stream as a CardKit card; use `feishu_im` only for other chats or custom Card 2.0 layouts.',
+      prioritySkills: uniqueSkills,
+    });
   }
 }

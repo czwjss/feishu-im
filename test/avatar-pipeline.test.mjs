@@ -188,16 +188,16 @@ test('avatar: active P2P polling skips muted chats, batches messages + images, a
     // Context injected ONLY for Avatar Worker session
     assert.equal(env.dispatcher.contextForSession('unrelated_session'), '');
     const ctxText = env.dispatcher.contextForSession('avatar_sess_1');
-    assert.ok(ctxText.includes('## Feishu Session Context (Personal Avatar)'));
-    assert.ok(ctxText.includes('- Channel: P2P · 李四 (`oc_p2p_active`)'));
-    assert.ok(ctxText.includes('- Owner: `ou_owner`'));
-    assert.ok(ctxText.includes('`feishu-avatar`'));
-    assert.ok(ctxText.includes('`feishu-im-reply`'));
+    assert.ok(ctxText.startsWith('<feishu_context mode="avatar">\n'));
+    assert.ok(ctxText.endsWith('\n</feishu_context>'));
+    assert.ok(ctxText.includes('<session>\nchat: P2P · 李四 (oc_p2p_active)\nowner: ou_owner\n</session>'));
+    assert.ok(!ctxText.includes('feishu-avatar'));
+    assert.ok(ctxText.includes('<priority_skills>\nfeishu-im-reply\n</priority_skills>'));
     assert.deepEqual(env.core.configStore.app.boundSkills.avatarDefault, ['feishu-im-reply']);
     await env.core.configStore.updateBoundSkills((prev) => ({ ...prev, avatarDefault: ['feishu-workspace-ops'] }));
     const updatedContext = env.dispatcher.contextForSession('avatar_sess_1');
-    assert.ok(updatedContext.includes('`feishu-workspace-ops`'));
-    assert.ok(!updatedContext.includes('`feishu-im-reply`'));
+    assert.ok(updatedContext.includes('<priority_skills>\nfeishu-workspace-ops\n</priority_skills>'));
+    assert.ok(!updatedContext.includes('feishu-im-reply'));
   } finally {
     await env.cleanup();
   }
@@ -409,7 +409,7 @@ test('avatar: explicit feishu_im send records self message so poller does NOT tr
     const sid = res.sessionId;
     assert.equal(env.dispatcher.isAvatarSession(sid), true);
     const ctxText = env.dispatcher.contextForSession(sid);
-    assert.ok(ctxText.includes('feishu_im(action="send", identity="user", chatId="oc_g_tool"'));
+    assert.ok(ctxText.includes('feishu_im(action="send", identity="user", chatId="oc_g_tool")'));
     assert.equal(ctxText.includes('[NO_REPLY]'), false);
     assert.equal(ctxText.includes('[REPLY]'), false);
 
@@ -419,6 +419,12 @@ test('avatar: explicit feishu_im send records self message so poller does NOT tr
       harness: env.harness,
       avatarSendTracker: env.dispatcher,
     }).find((t) => t.name === 'feishu_im');
+    // read_image inside an Avatar session defaults to identity="user"
+    const avatarImg = await imTool.execute(
+      { action: 'read_image', messageId: 'om_in_1', fileKey: 'img_avatar_1' },
+      { agent: { session: { id: sid } } },
+    );
+    assert.equal(avatarImg.identity, 'user');
     const sendRes = await imTool.execute(
       { action: 'send', identity: 'user', chatId: 'oc_g_tool', content: '两点准时开，302 会议室。' },
       { agent: { session: { id: sid } } },
@@ -648,7 +654,7 @@ test('avatar: quoted parentId automatically resolves CardKit 2.0 raw_card_conten
     assert.equal(res.dispatched, 1);
     assert.equal(env.prompts.length, 1);
     const promptText = env.prompts[0].parts[0].text;
-    assert.ok(promptText.includes('[引用消息 · 小金刚 · om_quoted_card]'));
+    assert.ok(promptText.includes('> 引用 小金刚：'));
     assert.ok(promptText.includes('流式卡片演示 · 04 / 任务拆解与交付清单'));
     assert.ok(promptText.includes('阶段 1：接口联调'));
     assert.ok(promptText.includes('这是什么？'));

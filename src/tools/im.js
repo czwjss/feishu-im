@@ -674,7 +674,8 @@ export function createImTool({ core, harness = null, avatarSendTracker = null })
         if (!args.messageId || !args.fileKey) {
           throw new FeishuError({ type: 'validation', subtype: 'missing_param', message: `${args.action} 需要 messageId 与 fileKey` });
         }
-        const identity = resolveActionIdentity(core, args.identity, { defaultIdentity: 'bot' });
+        const isAvatarSession = Boolean(avatarSendTracker?.isAvatarSession?.(context?.agent?.session?.id));
+        const identity = resolveActionIdentity(core, args.identity, { defaultIdentity: isAvatarSession ? 'user' : 'bot' });
         const type = args.action === 'read_image' ? 'image' : 'file';
         const resp = await core.client.call(
           (sdk, opt) => sdk.im.v1.messageResource.get(

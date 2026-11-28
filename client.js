@@ -2042,7 +2042,7 @@ function BotView({ connection, snapshot, openSession, onRefresh, onNotify }) {
   const [workerDrafts, setWorkerDrafts] = import_react3.default.useState({});
   const [busy, setBusy] = import_react3.default.useState("");
   const allSkillNames = import_react3.default.useMemo(
-    () => buildAllSkillNames(snapshot?.skills).filter((s) => s !== "feishu-avatar"),
+    () => buildAllSkillNames(snapshot?.skills),
     [snapshot?.skills]
   );
   const chatBoundSkills = app?.boundSkills?.chats ?? {};
@@ -2890,7 +2890,7 @@ function SkillsView({ connection, snapshot, onRefresh, onNotify }) {
     [files, savedFiles]
   );
   const defaultSelectableSkills = import_react5.default.useMemo(
-    () => buildAllSkillNames(skillData).filter((s) => s !== "feishu-avatar"),
+    () => buildAllSkillNames(skillData),
     [skillData]
   );
   const run = async (key, fn) => {
@@ -2961,7 +2961,7 @@ function SkillsView({ connection, snapshot, onRefresh, onNotify }) {
       onClick: () => openSkill(s.name, "custom")
     },
     /* @__PURE__ */ import_react5.default.createElement("span", { className: "fim-skill-name" }, s.name)
-  ))))), /* @__PURE__ */ import_react5.default.createElement("section", { className: "fim-card", style: { padding: 14, gap: 10 } }, /* @__PURE__ */ import_react5.default.createElement("div", { className: "fim-between" }, /* @__PURE__ */ import_react5.default.createElement("span", { className: "fim-section-label" }, /* @__PURE__ */ import_react5.default.createElement(Icon, { name: "sliders", size: 12.5 }), /* @__PURE__ */ import_react5.default.createElement("span", null, "\u5168\u5C40\u9ED8\u8BA4\u6280\u80FD"), /* @__PURE__ */ import_react5.default.createElement(Tip, { align: "left", text: "\u5206\u522B\u4E3A\u673A\u5668\u4EBA\u548C\u5206\u8EAB\u63D0\u793A\u4F18\u5148\u6280\u80FD\uFF1B\u5206\u8EAB\u59CB\u7EC8\u4F18\u5148\u4F7F\u7528 feishu-avatar" }))), [
+  ))))), /* @__PURE__ */ import_react5.default.createElement("section", { className: "fim-card", style: { padding: 14, gap: 10 } }, /* @__PURE__ */ import_react5.default.createElement("div", { className: "fim-between" }, /* @__PURE__ */ import_react5.default.createElement("span", { className: "fim-section-label" }, /* @__PURE__ */ import_react5.default.createElement(Icon, { name: "sliders", size: 12.5 }), /* @__PURE__ */ import_react5.default.createElement("span", null, "\u5168\u5C40\u9ED8\u8BA4\u6280\u80FD"), /* @__PURE__ */ import_react5.default.createElement(Tip, { align: "left", text: "\u52FE\u9009\u7684\u6280\u80FD\u4F1A\u52A0\u5165\u5BF9\u5E94\u4F1A\u8BDD\u7684\u4F18\u5148\u63D0\u793A" }))), [
     { label: "\u673A\u5668\u4EBA", skills: defaultSkills, setSkills: setDefaultSkills },
     { label: "\u4E2A\u4EBA\u5206\u8EAB", skills: avatarDefaultSkills, setSkills: setAvatarDefaultSkills }
   ].map(({ label, skills, setSkills }) => /* @__PURE__ */ import_react5.default.createElement("div", { key: label, className: "fim-field" }, /* @__PURE__ */ import_react5.default.createElement("span", { className: "fim-label" }, label), /* @__PURE__ */ import_react5.default.createElement("div", { className: "fim-row", style: { gap: 6 } }, defaultSelectableSkills.map((name) => {

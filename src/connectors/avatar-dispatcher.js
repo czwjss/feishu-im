@@ -12,10 +12,10 @@
  */
 import { createHash } from 'node:crypto';
 import {
+  fetchMessageImagePart,
   fetchQuotedMessageSummary,
   formatQuotedMessage,
-  readStreamToBuffer,
-  sniffImageMediaType,
+  renderFeishuSystemContext,
 } from '../core/message-codec.js';
 import { AVATAR_MAX_BATCH_SIZE, AVATAR_MAX_RECENT_IDS } from './avatar-store.js';
 import {
@@ -279,45 +279,41 @@ export class AvatarDispatcher {
     return quotedMap;
   }
 
-  async #loadBatchImages(messages) {
+  async #loadBatchImages(messages, quotedMap = new Map()) {
     const imageParts = [];
     const imageNotes = new Map();
     let count = 0;
 
     for (const msg of messages) {
-      const keys = msg.imageKeys ?? [];
-      if (!keys.length) continue;
       const notes = [];
-      for (const key of keys) {
+      const attach = async (messageId, key, labelPrefix = '图片') => {
         if (count >= MAX_IMAGES_PER_BATCH) {
-          notes.push(`[图片 ${key} 未附带：超过单批图片上限]`);
-          continue;
+          notes.push(`[${labelPrefix} ${key} 未附带：超过单批图片上限]`);
+          return;
         }
-        try {
-          const resp = await this.#core.client.call(
-            (sdk, opt) => sdk.im.v1.messageResource.get(
-              { path: { message_id: msg.messageId, file_key: key }, params: { type: 'image' } },
-              opt,
-            ),
-            { identity: 'user' },
-          );
-          const streamOrBuf = typeof resp?.getReadableStream === 'function'
-            ? resp.getReadableStream()
-            : (Buffer.isBuffer(resp) ? resp : resp?.data);
-          const buf = await readStreamToBuffer(streamOrBuf, MAX_BATCH_IMAGE_BYTES);
-          const mediaType = sniffImageMediaType(buf);
-          if (!buf || !mediaType) {
-            notes.push(`[图片 ${key} 未附带：格式或大小不支持]`);
-            continue;
-          }
-          const name = `feishu-avatar-${msg.messageId}-${key}`;
-          await this.#harness.validateImage?.({ data: buf, mediaType, name });
-          count += 1;
-          imageParts.push({ type: 'image', mediaType, data: buf.toString('base64'), name });
-          notes.push(`[图片已附带为第 ${count} 张图]`);
-        } catch (err) {
-          notes.push(`[图片 ${key} 未附带：${err?.message || '拉取失败'}]`);
+        const img = await fetchMessageImagePart(this.#core.client, {
+          messageId,
+          imageKey: key,
+          identity: 'user',
+          harness: this.#harness,
+          maxBytes: MAX_BATCH_IMAGE_BYTES,
+          namePrefix: 'feishu-avatar',
+        });
+        if (!img) {
+          notes.push(`[${labelPrefix} ${key} 未附带：拉取失败或格式不支持]`);
+          return;
         }
+        count += 1;
+        imageParts.push(img);
+        notes.push(`[${labelPrefix}已附带为第 ${count} 张图]`);
+      };
+
+      const quote = msg.parentId ? quotedMap.get(msg.parentId) : null;
+      for (const qKey of quote?.imageKeys ?? []) {
+        await attach(quote.messageId, qKey, '引用图片');
+      }
+      for (const key of msg.imageKeys ?? []) {
+        await attach(msg.messageId, key, '图片');
       }
       if (notes.length) imageNotes.set(msg.messageId, notes);
     }
@@ -334,10 +330,8 @@ export class AvatarDispatcher {
 
     try {
       const sessionId = await this.#ensureWorkerSession(entry);
-      const [{ imageParts, imageNotes }, quotedMap] = await Promise.all([
-        this.#loadBatchImages(batch),
-        this.#loadBatchQuotes(batch),
-      ]);
+      const quotedMap = await this.#loadBatchQuotes(batch);
+      const { imageParts, imageNotes } = await this.#loadBatchImages(batch, quotedMap);
       const text = renderAvatarBatchText(batch, imageNotes, quotedMap);
       const parts = [{ type: 'text', text }, ...imageParts];
       const digest = createHash('sha256').update(`${chatId}:${batchIds.join(',')}`).digest('hex').slice(0, 16);
@@ -377,24 +371,25 @@ export class AvatarDispatcher {
     const app = this.#core.configStore.app;
     const ownerOpenId = this.#store.state.ownerOpenId || this.#core.userAuth?.status()?.user?.openId || '';
     const uniqueSkills = [...new Set([
-      'feishu-avatar',
       ...(app?.boundSkills?.avatarDefault ?? app?.boundSkills?.default ?? []),
       ...(app?.boundSkills?.chats?.[entry.chatId] ?? []),
-    ])].filter((s) => s !== 'feishu-avatar-reply');
+    ])];
 
     const channelKind = entry.chatType === 'group' ? 'Group' : 'P2P';
     const title = typeof entry.title === 'string' && entry.title.trim() ? entry.title.trim() : '';
     const channelLabel = title
-      ? `${channelKind} · ${title} (\`${entry.chatId}\`)`
-      : `${channelKind} (\`${entry.chatId}\`)`;
+      ? `${channelKind} · ${title} (${entry.chatId})`
+      : `${channelKind} (${entry.chatId})`;
 
-    return [
-      '## Feishu Session Context (Personal Avatar)',
-      `- Channel: ${channelLabel}`,
-      ...(ownerOpenId ? [`- Owner: \`${ownerOpenId}\``] : []),
-      `- Delivery: Plain text stays internal; call \`feishu_im(action="send", identity="user", chatId="${entry.chatId}", ...)\` to send a Card 2.0 reply, or finish without calling it to stay silent (use \`identity="bot"\` only to notify Owner).`,
-      `- Priority skills: ${uniqueSkills.map((s) => `\`${s}\``).join(', ')}`,
-    ].join('\n');
+    return renderFeishuSystemContext({
+      mode: 'avatar',
+      session: [
+        ['chat', channelLabel],
+        ['owner', ownerOpenId],
+      ],
+      delivery: `Plain text stays internal; call \`feishu_im(action="send", identity="user", chatId="${entry.chatId}")\` to reply, or finish without calling it to stay silent (use \`identity="bot"\` only to notify Owner).`,
+      prioritySkills: uniqueSkills,
+    });
   }
 
   dispose() {

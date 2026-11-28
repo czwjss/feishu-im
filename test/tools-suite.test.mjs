@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtemp, readFile, realpath, rm } from 'node:fs/promises';
+import { mkdtemp, readFile, realpath, rm, writeFile } from 'node:fs/promises';
 import { dirname, join } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { tmpdir } from 'node:os';
@@ -55,7 +55,16 @@ function createMockCore(handlers = {}) {
             v1: {
               file: {
                 download: async () => Buffer.from('raw-file-bytes'),
-                uploadAll: async (p) => ({ code: 0, data: { file_token: 'box_up_1', name: p.data.file_name } }),
+                uploadAll: async (p) => (handlers.driveUploadAll
+                  ? handlers.driveUploadAll(p, opts)
+                  : { code: 0, data: { file_token: 'box_up_1', name: p.data.file_name } }),
+                uploadPrepare: async (p) => (handlers.driveUploadPrepare
+                  ? handlers.driveUploadPrepare(p, opts)
+                  : { code: 0, data: { upload_id: 'up_1', block_size: 4, block_num: 1 } }),
+                uploadPart: async (p) => (handlers.driveUploadPart ? handlers.driveUploadPart(p, opts) : {}),
+                uploadFinish: async (p) => (handlers.driveUploadFinish
+                  ? handlers.driveUploadFinish(p, opts)
+                  : { code: 0, data: { file_token: 'box_chunk_1', version: '2' } }),
               },
             },
           },
@@ -366,6 +375,144 @@ test('tools: feishu_docs combines docs_ai/v1, wiki my_library, and drive with de
   assert.equal(parseEnvelope(myLib).spaceId, 'sp_my_lib');
 
   await assertToolError(docs.execute({ action: 'delete', target: 'file:box_1' }), 'confirmation_required');
+});
+
+test('tools: feishu_docs supports uploading files directly into Wiki, move_docs_to_wiki, move_wiki_to_docs, replace, and wiki task_type', async () => {
+  const ws = await mkdtemp(join(tmpdir(), 'feishu-docs-wiki-'));
+  const sampleFile = join(ws, 'report.pdf');
+  await writeFile(sampleFile, 'fake-pdf-content');
+
+  const uploads = [];
+  const requests = [];
+  const core = createMockCore({
+    driveUploadAll: (p) => {
+      uploads.push(p.data);
+      return { code: 0, data: { file_token: `box_up_${uploads.length}`, version: '1' } };
+    },
+    request: async (req) => {
+      requests.push(req);
+      if (req.path === '/open-apis/wiki/v2/spaces/my_library') {
+        return { data: { space: { space_id: 'sp_my_lib' } } };
+      }
+      if (req.path === '/open-apis/wiki/v2/spaces/get_node') {
+        return { data: { node: { space_id: 'sp_team', node_token: req.params?.token || 'wik_parent', obj_token: 'dox_parent' } } };
+      }
+      if (req.path === '/open-apis/drive/v1/metas/batch_query') {
+        const tok = req.data?.request_docs?.[0]?.doc_token;
+        return { data: { metas: [{ doc_token: tok, url: `https://x.feishu.cn/file/${tok}` }] } };
+      }
+      if (req.path === '/open-apis/wiki/v2/spaces/sp_my_lib/nodes/move_docs_to_wiki') {
+        return { data: { task_id: 'task_move_1' } };
+      }
+      if (req.path === '/open-apis/wiki/v2/spaces/sp_team/nodes/move_docs_to_wiki') {
+        return { data: { wiki_token: 'wik_mounted_1' } };
+      }
+      if (req.path === '/open-apis/wiki/v2/tasks/task_move_1') {
+        return {
+          data: {
+            task: {
+              task_id: 'task_move_1',
+              move_result: [{ status: 0, status_msg: 'success', node: { space_id: 'sp_my_lib', node_token: 'wik_root_file_1', obj_token: 'box_up_2' } }],
+            },
+          },
+        };
+      }
+      if (req.path === '/open-apis/wiki/v2/nodes/wik_old_1/move_wiki_to_docs') {
+        return { data: { task_id: 'task_out_1' } };
+      }
+      if (req.path === '/open-apis/wiki/v2/tasks/task_out_1') {
+        return {
+          data: {
+            task: {
+              task_id: 'task_out_1',
+              move_wiki_to_docs_result: { status: 0, status_msg: 'success', obj_token: 'box_moved_out' },
+            },
+          },
+        };
+      }
+      return { data: {} };
+    },
+  });
+  const docs = createFeishuTools({ core }).find((t) => t.name === 'feishu_docs');
+  const ctx = { agent: { session: { header: { cwd: ws } } } };
+
+  try {
+    // 1. Direct 1-step upload under a Wiki node -> parent_type="wiki", parent_node="wik_parent", fetches URL & auto-grants in bot mode
+    const upWikiNode = parseEnvelope(await docs.execute({
+      action: 'upload',
+      localPath: 'report.pdf',
+      destination: 'https://x.feishu.cn/wiki/wik_parent',
+      identity: 'bot',
+    }, ctx));
+    assert.equal(uploads[0].parent_type, 'wiki');
+    assert.equal(uploads[0].parent_node, 'wik_parent');
+    assert.equal(upWikiNode.parentType, 'wiki');
+    assert.equal(upWikiNode.fileToken, 'box_up_1');
+    assert.equal(upWikiNode.url, 'https://x.feishu.cn/file/box_up_1');
+    assert.equal(upWikiNode.autoGranted, true);
+
+    // 2. Upload to Wiki space root (`my_library`) -> uploads to Drive then auto-calls move_docs_to_wiki + polls task_type=move
+    const upWikiRoot = parseEnvelope(await docs.execute({
+      action: 'upload',
+      localPath: 'report.pdf',
+      spaceId: 'my_library',
+    }, ctx));
+    assert.equal(uploads[1].parent_type, 'explorer');
+    assert.equal(uploads[1].parent_node, '');
+    assert.equal(upWikiRoot.wikiToken, 'wik_root_file_1');
+    assert.equal(upWikiRoot.wiki.ready, true);
+    const moveRootReq = requests.find((r) => r.path === '/open-apis/wiki/v2/spaces/sp_my_lib/nodes/move_docs_to_wiki');
+    assert.deepEqual(moveRootReq.data, { obj_type: 'file', obj_token: 'box_up_2' });
+    const pollMoveReq = requests.find((r) => r.path === '/open-apis/wiki/v2/tasks/task_move_1');
+    assert.equal(pollMoveReq.params.task_type, 'move');
+
+    // 3. Replace sends top-level `file_token` (NOT `extra`)
+    await docs.execute({
+      action: 'replace',
+      target: 'file:box_existing_9',
+      localPath: 'report.pdf',
+    }, ctx);
+    assert.equal(uploads[2].file_token, 'box_existing_9');
+    assert.equal(uploads[2].extra, undefined);
+
+    // 4. Move existing Drive file into a Wiki node (spaceId auto-resolved from destination wiki node)
+    const movedIntoWiki = parseEnvelope(await docs.execute({
+      action: 'move',
+      target: 'file:box_existing_9',
+      destination: 'https://x.feishu.cn/wiki/wik_parent',
+      apply: true,
+    }, ctx));
+    assert.equal(movedIntoWiki.kind, 'docs_to_wiki');
+    assert.equal(movedIntoWiki.wikiToken, 'wik_mounted_1');
+    const moveNodeReq = requests.find((r) => r.path === '/open-apis/wiki/v2/spaces/sp_team/nodes/move_docs_to_wiki');
+    assert.deepEqual(moveNodeReq.data, {
+      obj_type: 'file',
+      obj_token: 'box_existing_9',
+      parent_wiki_token: 'wik_parent',
+      apply: true,
+    });
+
+    // 5. Move Wiki node out to a Drive folder (`move_wiki_to_docs`)
+    const movedOut = parseEnvelope(await docs.execute({
+      action: 'move',
+      target: 'https://x.feishu.cn/wiki/wik_old_1',
+      destination: 'https://x.feishu.cn/drive/folder/fld_archive',
+    }, ctx));
+    assert.equal(movedOut.kind, 'wiki_to_drive');
+    assert.equal(movedOut.ready, true);
+    const outReq = requests.find((r) => r.path === '/open-apis/wiki/v2/nodes/wik_old_1/move_wiki_to_docs');
+    assert.deepEqual(outReq.data, { folder_token: 'fld_archive' });
+    const pollOutReq = requests.find((r) => r.path === '/open-apis/wiki/v2/tasks/task_out_1');
+    assert.equal(pollOutReq.params.task_type, 'move_wiki_to_docs');
+
+    // 6. action=task with taskKind=wiki passes required task_type query param
+    await docs.execute({ action: 'task', taskKind: 'wiki', taskId: 'task_move_1' }, ctx);
+    assert.equal(requests.at(-1).params.task_type, 'move');
+    await docs.execute({ action: 'task', taskKind: 'wiki', taskId: 'task_out_1', taskType: 'move_wiki_to_docs' }, ctx);
+    assert.equal(requests.at(-1).params.task_type, 'move_wiki_to_docs');
+  } finally {
+    await rm(ws, { recursive: true, force: true });
+  }
 });
 
 test('tools: session read-only mode automatically blocks Feishu write actions across all tools', async () => {

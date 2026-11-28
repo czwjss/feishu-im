@@ -85,7 +85,7 @@ export function BotView({ connection, snapshot, openSession, onRefresh, onNotify
   const [busy, setBusy] = React.useState('');
 
   const allSkillNames = React.useMemo(
-    () => buildAllSkillNames(snapshot?.skills).filter((s) => s !== 'feishu-avatar'),
+    () => buildAllSkillNames(snapshot?.skills),
     [snapshot?.skills],
   );
   const chatBoundSkills = app?.boundSkills?.chats ?? {};
