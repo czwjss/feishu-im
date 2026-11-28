@@ -5,12 +5,54 @@ import { FeishuError, toToolErrorEnvelope } from '../core/errors.js';
 
 export const MAX_SEND_TEXT_LENGTH = 8_000;
 
-export function renderToolResult(value, summary = '') {
-  const parts = [];
-  if (summary) parts.push(summary);
-  parts.push(JSON.stringify(value));
-  return [{ type: 'text', text: parts.join('\n') }];
+function toLosslessJson(value) {
+  try {
+    const serialized = JSON.stringify(value, (_k, v) => (typeof v === 'bigint' ? v.toString() : v));
+    return serialized === undefined ? null : JSON.parse(serialized);
+  } catch {
+    return null;
+  }
 }
+
+export function renderToolResult(value, summary = '') {
+  const clean = toLosslessJson(value);
+  const out = clean && typeof clean === 'object' && !Array.isArray(clean)
+    ? clean
+    : { ok: true, value: clean };
+  if (typeof summary === 'string' && summary) {
+    out.summary = summary;
+  }
+  return out;
+}
+
+export const DEFAULT_FEISHU_TOOL_OUTPUT = Object.freeze({
+  schema: Object.freeze({
+    type: 'object',
+    additionalProperties: true,
+    properties: Object.freeze({
+      ok: Object.freeze({ type: 'boolean' }),
+      summary: Object.freeze({ type: 'string' }),
+      image: Object.freeze({ type: 'object', additionalProperties: true }),
+    }),
+  }),
+  render(_args, value) {
+    if (value?.image && typeof value.image === 'object') {
+      const summary = typeof value.summary === 'string' && value.summary
+        ? value.summary
+        : `已读取飞书图片（${value.mediaType ?? 'image'}, ${value.bytes ?? 0} 字节）。`;
+      return [
+        { type: 'text', text: summary },
+        { type: 'image', attachment: value.image },
+      ];
+    }
+    const obj = value && typeof value === 'object' && !Array.isArray(value) ? value : { value };
+    const { summary, ...rest } = obj;
+    const parts = [];
+    if (typeof summary === 'string' && summary) parts.push(summary);
+    parts.push(JSON.stringify(rest));
+    return [{ type: 'text', text: parts.join('\n') }];
+  },
+});
 
 export async function resolveToolEnv(context, harness = null) {
   const agent = context?.agent;
@@ -92,6 +134,7 @@ export function defineFeishuTool(def) {
 
   return Object.freeze({
     ...publicDef,
+    output: publicDef.output ?? DEFAULT_FEISHU_TOOL_OUTPUT,
     async execute(args = {}, context) {
       try {
         if (!args || typeof args !== 'object' || Array.isArray(args)) {

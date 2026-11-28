@@ -11,6 +11,8 @@ import { UserAvatarPoller } from './avatar-poller.js';
 
 export { HarnessAdapter } from './harness.js';
 export { withTurnReaction } from './reaction.js';
+export { TurnStreamManager } from './turn-stream.js';
+export * from './worker-session.js';
 export { SessionRouter } from './session-router.js';
 export { InteractionController, buildApprovalCard, buildQuestionCard } from './interactions.js';
 export { BotConnector } from './bot-channel.js';
@@ -32,9 +34,14 @@ export async function createBotConnectors({
     dshHome: core.paths.home,
   }).load();
 
+  const avatarStore = await new AvatarStore({
+    configPath: core.paths.avatarConfig,
+    statePath: core.paths.avatarState,
+  }).load();
+
   let bot = null;
   const interactions = new InteractionController({
-    sendCard: (chatId, card) => bot.sendCard(chatId, card),
+    sendCard: (target, card) => bot.sendCard(target, card),
     updateCard: (messageId, card) => bot.updateCard(messageId, card),
     canApprove: (info) => bot.canManage(info),
     logger,
@@ -45,14 +52,10 @@ export async function createBotConnectors({
     harness,
     router,
     interactions,
+    avatarStore,
     ...(channelFactory ? { channelFactory } : {}),
     logger,
   });
-
-  const avatarStore = await new AvatarStore({
-    configPath: core.paths.avatarConfig,
-    statePath: core.paths.avatarState,
-  }).load();
 
   const avatarDispatcher = new AvatarDispatcher({
     core,

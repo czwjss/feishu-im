@@ -18,19 +18,32 @@ export function SkillsView({ connection, snapshot, onRefresh, onNotify }) {
 
   const [selected, setSelected] = React.useState(null);
   const [skillName, setSkillName] = React.useState('');
-  const [content, setContent] = React.useState('');
+  const [files, setFiles] = React.useState({});
+  const [savedFiles, setSavedFiles] = React.useState({});
+  const [activeFile, setActiveFile] = React.useState('SKILL.md');
+  const [newFilePath, setNewFilePath] = React.useState('');
+  const [fileToDelete, setFileToDelete] = React.useState(null);
+  const editableFile = files[activeFile] !== null;
+  const content = files[activeFile] ?? '';
   const [loadedSource, setLoadedSource] = React.useState('');
   const [confirmDelete, setConfirmDelete] = React.useState(false);
 
   // Global default priority skills (per-chat skills live directly on each chat row)
   const [defaultSkills, setDefaultSkills] = React.useState(boundSkills.default ?? []);
+  const [avatarDefaultSkills, setAvatarDefaultSkills] = React.useState(boundSkills.avatarDefault ?? boundSkills.default ?? []);
   const [bindDirty, setBindDirty] = React.useState(false);
   const [busy, setBusy] = React.useState('');
 
   React.useEffect(() => {
+    if (bindDirty) return;
     setDefaultSkills(boundSkills.default ?? []);
-    setBindDirty(false);
-  }, [app?.boundSkills]);
+    setAvatarDefaultSkills(boundSkills.avatarDefault ?? boundSkills.default ?? []);
+  }, [app?.boundSkills, bindDirty]);
+
+  const dirtyFiles = React.useMemo(
+    () => Object.keys(files).filter((f) => files[f] !== null && files[f] !== savedFiles[f]),
+    [files, savedFiles],
+  );
 
   const defaultSelectableSkills = React.useMemo(
     () => buildAllSkillNames(skillData).filter((s) => s !== 'feishu-avatar'),
@@ -42,30 +55,45 @@ export function SkillsView({ connection, snapshot, onRefresh, onNotify }) {
     try { await fn(); } catch (err) { onNotify('err', err?.message || String(err)); } finally { setBusy(''); }
   };
 
-  const openSkill = (name, prefer) => run('read', async () => {
-    const res = await callRpc(connection, 'skill.manage', { action: 'read', name, prefer });
-    setSelected({ name, source: res.skill.source, isNew: false });
-    setSkillName(res.skill.name);
-    setContent(res.skill.content);
-    setLoadedSource(res.skill.source);
+  const loadSkill = async (name, prefer, file = 'SKILL.md') => {
+    const { skill } = await callRpc(connection, 'skill.manage', { action: 'read', name, prefer });
+    const nextFiles = Object.fromEntries([
+      ['SKILL.md', skill.content],
+      ...(skill.files ?? skill.references ?? []).map(({ file, content }) => [file, content]),
+    ]);
+    setNewFilePath('');
+    setFileToDelete(null);
+    setSelected({ name, source: skill.source, isNew: false });
+    setSkillName(skill.name);
+    setFiles(nextFiles);
+    setSavedFiles(nextFiles);
+    setActiveFile(Object.hasOwn(nextFiles, file) ? file : 'SKILL.md');
+    setLoadedSource(skill.source);
     setConfirmDelete(false);
-  });
+  };
+
+  const openSkill = (name, prefer) => run('read', () => loadSkill(name, prefer));
 
   const startNew = () => {
+    const initial = { 'SKILL.md': NEW_TEMPLATE('feishu-custom-workflow') };
     setSelected({ name: '', source: 'custom', isNew: true });
     setSkillName('feishu-custom-workflow');
-    setContent(NEW_TEMPLATE('feishu-custom-workflow'));
+    setNewFilePath('');
+    setFileToDelete(null);
+    setFiles(initial);
+    setSavedFiles({});
+    setActiveFile('SKILL.md');
     setLoadedSource('new');
     setConfirmDelete(false);
   };
 
-  const toggleDefaultSkill = (name) => {
-    setDefaultSkills((prev) => (prev.includes(name) ? prev.filter((x) => x !== name) : [...prev, name]));
+  const toggleDefaultSkill = (setSkills, name) => {
+    setSkills((prev) => (prev.includes(name) ? prev.filter((x) => x !== name) : [...prev, name]));
     setBindDirty(true);
   };
 
   const saveDefaultBindings = () => run('bind', async () => {
-    await callRpc(connection, 'skill.manage', { action: 'bind', defaultSkills });
+    await callRpc(connection, 'skill.manage', { action: 'bind', defaultSkills, avatarDefaultSkills });
     setBindDirty(false);
     onNotify('ok', '全局优先技能已更新');
     await onRefresh();
@@ -139,28 +167,37 @@ export function SkillsView({ connection, snapshot, onRefresh, onNotify }) {
             <span className="fim-section-label">
               <Icon name="sliders" size={12.5} />
               <span>全局默认技能</span>
-              <Tip align="left" text="对所有飞书会话默认生效；单个会话的专属技能请直接在「会话与策略」或「分身」的对应行里点「技能」配置" />
+              <Tip align="left" text="分别为机器人和分身提示优先技能；分身始终优先使用 feishu-avatar" />
             </span>
           </div>
 
-          <div className="fim-row" style={{ gap: 6 }}>
-            {defaultSelectableSkills.map((name) => {
-              const active = defaultSkills.includes(name);
-              return (
-                <button
-                  key={name}
-                  type="button"
-                  className="fim-tag"
-                  data-active={active}
-                  disabled={!app}
-                  onClick={() => toggleDefaultSkill(name)}
-                >
-                  {active && <Icon name="check" size={11.5} />}
-                  <span>{name}</span>
-                </button>
-              );
-            })}
-          </div>
+          {[
+            { label: '机器人', skills: defaultSkills, setSkills: setDefaultSkills },
+            { label: '个人分身', skills: avatarDefaultSkills, setSkills: setAvatarDefaultSkills },
+          ].map(({ label, skills, setSkills }) => (
+            <div key={label} className="fim-field">
+              <span className="fim-label">{label}</span>
+              <div className="fim-row" style={{ gap: 6 }}>
+                {defaultSelectableSkills.map((name) => {
+                  const active = skills.includes(name);
+                  return (
+                    <button
+                      key={name}
+                      type="button"
+                      className="fim-tag"
+                      data-active={active}
+                      aria-pressed={active}
+                      disabled={!app || busy === 'bind'}
+                      onClick={() => toggleDefaultSkill(setSkills, name)}
+                    >
+                      {active && <Icon name="check" size={11.5} />}
+                      <span>{name}</span>
+                    </button>
+                  );
+                })}
+              </div>
+            </div>
+          ))}
 
           {bindDirty && (
             <button
@@ -196,10 +233,28 @@ export function SkillsView({ connection, snapshot, onRefresh, onNotify }) {
               const clean = skillName.trim();
               if (!clean) return;
               run('save', async () => {
-                await callRpc(connection, 'skill.manage', { action: 'save', name: clean, content });
-                setSelected({ name: clean, source: 'custom', isNew: false });
-                setLoadedSource('custom');
-                onNotify('ok', `${clean} 已保存并热重载`);
+                if (loadedSource === 'bundled') {
+                  await callRpc(connection, 'skill.manage', { action: 'save', name: clean, derive: true });
+                  await loadSkill(clean, 'custom', activeFile);
+                  onNotify('ok', `${clean} 已派生为自定义技能`);
+                } else {
+                  const targets = selected.isNew
+                    ? ['SKILL.md', ...dirtyFiles.filter((f) => f !== 'SKILL.md')]
+                    : (dirtyFiles.length > 0 ? dirtyFiles : (editableFile ? [activeFile] : []));
+                  for (const file of targets) {
+                    await callRpc(connection, 'skill.manage', { action: 'save', name: clean, file, content: files[file] });
+                  }
+                  if (selected.isNew) {
+                    await loadSkill(clean, 'custom', activeFile);
+                  } else {
+                    setSavedFiles((prev) => {
+                      const next = { ...prev };
+                      for (const file of targets) next[file] = files[file];
+                      return next;
+                    });
+                  }
+                  onNotify('ok', targets.length > 1 ? `已保存 ${targets.length} 个文件并热重载` : `${targets[0] ?? activeFile} 已保存并热重载`);
+                }
                 await onRefresh();
               });
             }}
@@ -226,7 +281,7 @@ export function SkillsView({ connection, snapshot, onRefresh, onNotify }) {
                   !confirmDelete ? (
                     <button type="button" className="fim-btn fim-btn-sm fim-btn-danger" onClick={() => setConfirmDelete(true)}>
                       <Icon name="trash" size={12.5} />
-                      <span>删除</span>
+                      <span>删除技能</span>
                     </button>
                   ) : (
                     <>
@@ -239,7 +294,8 @@ export function SkillsView({ connection, snapshot, onRefresh, onNotify }) {
                           setConfirmDelete(false);
                           setSelected(null);
                           setSkillName('');
-                          setContent('');
+                          setFiles({});
+                          setSavedFiles({});
                           onNotify('ok', `已删除 ${selected.name}`);
                           await onRefresh();
                         })}
@@ -250,20 +306,118 @@ export function SkillsView({ connection, snapshot, onRefresh, onNotify }) {
                     </>
                   )
                 )}
-                <button type="submit" className="fim-btn fim-btn-sm fim-btn-primary" disabled={busy === 'save'}>
+                <button type="submit" className="fim-btn fim-btn-sm fim-btn-primary" disabled={Boolean(busy) || (!editableFile && loadedSource !== 'bundled')}>
                   <Icon name="save" size={12.5} />
                   <span>{busy === 'save' ? '保存中…' : (loadedSource === 'bundled' ? '派生覆盖' : '保存')}</span>
                 </button>
               </div>
             </div>
 
-            <textarea
-              className="fim-editor"
-              value={content}
-              onChange={(e) => setContent(e.target.value)}
-              spellCheck={false}
-              required
-            />
+            <div className="fim-field">
+              <span className="fim-label">技能文件</span>
+              <div className="fim-row">
+                {Object.keys(files).map((file) => {
+                  const isDirty = loadedSource !== 'bundled' && files[file] !== null && files[file] !== savedFiles[file];
+                  return (
+                    <button
+                      key={file}
+                      type="button"
+                      className={`fim-btn fim-btn-sm ${file === activeFile ? 'fim-btn-soft' : 'fim-btn-ghost'}`}
+                      aria-pressed={file === activeFile}
+                      disabled={Boolean(busy)}
+                      onClick={() => { setFileToDelete(null); setActiveFile(file); }}
+                    >
+                      <span>{file}{isDirty ? ' •' : ''}</span>
+                    </button>
+                  );
+                })}
+              </div>
+            </div>
+            {loadedSource !== 'bundled' && (
+              <div className="fim-row">
+                <input
+                  className="fim-input"
+                  style={{ flex: '1 1 210px' }}
+                  aria-label="新文件相对路径"
+                  placeholder="例如 references/faq.md 或 examples/demo.txt"
+                  value={newFilePath}
+                  onChange={(e) => setNewFilePath(e.target.value)}
+                  onKeyDown={(e) => { if (e.key === 'Enter') e.preventDefault(); }}
+                  disabled={Boolean(busy)}
+                />
+                <button
+                  type="button"
+                  className="fim-btn fim-btn-sm"
+                  disabled={!newFilePath.trim() || Boolean(busy)}
+                  onClick={() => run('create-file', async () => {
+                    const file = newFilePath.trim();
+                    const name = skillName.trim();
+                    if (selected.isNew) {
+                      await callRpc(connection, 'skill.manage', {
+                        action: 'save', name, content: files['SKILL.md'],
+                      });
+                      await loadSkill(name, 'custom');
+                      await onRefresh();
+                    }
+                    await callRpc(connection, 'skill.manage', {
+                      action: 'save', name, file, content: '', create: true,
+                    });
+                    setFiles((prev) => ({ ...prev, [file]: '' }));
+                    setSavedFiles((prev) => ({ ...prev, [file]: '' }));
+                    setActiveFile(file);
+                    setFileToDelete(null);
+                    setNewFilePath('');
+                    onNotify('ok', `${file} 已创建`);
+                  })}
+                >
+                  <Icon name="plus" size={12.5} />
+                  <span>新建文件</span>
+                </button>
+              </div>
+            )}
+            {loadedSource === 'custom' && activeFile !== 'SKILL.md' && (
+              <div className="fim-row">
+                {fileToDelete === activeFile ? (
+                  <>
+                    <button
+                      type="button"
+                      className="fim-btn fim-btn-sm fim-btn-danger"
+                      disabled={Boolean(busy)}
+                      onClick={() => run('delete-file', async () => {
+                        await callRpc(connection, 'skill.manage', {
+                          action: 'delete_file', name: skillName, file: activeFile,
+                        });
+                        setFiles((prev) => Object.fromEntries(Object.entries(prev).filter(([file]) => file !== activeFile)));
+                        setSavedFiles((prev) => Object.fromEntries(Object.entries(prev).filter(([file]) => file !== activeFile)));
+                        setActiveFile('SKILL.md');
+                        setFileToDelete(null);
+                        onNotify('ok', `${activeFile} 已删除`);
+                      })}
+                    >
+                      确认删除 {activeFile}
+                    </button>
+                    <button type="button" className="fim-btn fim-btn-sm fim-btn-ghost" onClick={() => setFileToDelete(null)}>取消</button>
+                  </>
+                ) : (
+                  <button type="button" className="fim-btn fim-btn-sm fim-btn-danger" disabled={Boolean(busy)} onClick={() => setFileToDelete(activeFile)}>
+                    <Icon name="trash" size={12.5} />
+                    <span>删除当前文件</span>
+                  </button>
+                )}
+              </div>
+            )}
+            {editableFile ? (
+              <textarea
+                className="fim-editor"
+                value={content}
+                onChange={(e) => setFiles((prev) => ({ ...prev, [activeFile]: e.target.value }))}
+                readOnly={loadedSource === 'bundled' || busy === 'save'}
+                spellCheck={false}
+                required={activeFile === 'SKILL.md'}
+              />
+            ) : (
+              <span className="fim-muted">此文件为二进制、非 UTF-8 文本或超过 1 MB，可在本地编辑。</span>
+            )}
           </form>
         )}
       </section>

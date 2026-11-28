@@ -1,17 +1,22 @@
 /**
- * Lightweight persistence for User Message Polling & Avatar Auto-Reply.
+ * Lightweight atomic persistence for User Message Polling & Avatar Auto-Reply.
  *
- * Keeps two small atomic 0600 JSON stores:
+ * Keeps two small 0600 JSON stores:
  *   - `avatar-config.json`: switches, polling/debounce cadence, worker overrides, monitored groups
- *   - `avatar-state.json`:  per-chat cursors, recent dedup IDs (<=100), worker sessionId, active pending batch
+ *   - `avatar-state.json`:  durable per-chat cursors, recent dedup IDs (<=100), worker sessionId, pending batch
+ *
+ * Volatile runtime telemetry (`lastPollAt`, `lastError`) lives in memory inside the
+ * poller/dispatcher so quiet poll cycles cause ZERO disk writes.
  */
 import { JsonStore } from '../core/store.js';
+import { normalizeWorkerDefaults, normalizeWorkerOverride } from './worker-session.js';
 
 export const AVATAR_DEFAULT_POLL_MS = 30_000;
 export const AVATAR_MIN_POLL_MS = 5_000;
 export const AVATAR_MAX_POLL_MS = 120_000;
-export const AVATAR_DEFAULT_DEBOUNCE_MS = 20_000;
-export const AVATAR_DEFAULT_MAX_WAIT_MS = 90_000;
+export const AVATAR_DEFAULT_DEBOUNCE_MS = 5_000;
+export const AVATAR_DEFAULT_MAX_WAIT_MS = 60_000;
+export const AVATAR_DEFAULT_OWNER_COOLDOWN_MS = 180_000;
 export const AVATAR_MAX_BATCH_SIZE = 10;
 export const AVATAR_MAX_GROUPS = 20;
 export const AVATAR_MAX_RECENT_IDS = 100;
@@ -34,15 +39,6 @@ function cleanKeywords(list) {
   return [...new Set(list.map(cleanStr).filter(Boolean))].slice(0, 30);
 }
 
-function normalizeModel(v) {
-  if (!v || typeof v !== 'object') return null;
-  const provider = cleanStr(v.provider);
-  const model = cleanStr(v.model);
-  if (!provider || !model) return null;
-  const reasoningEffort = cleanStr(v.reasoningEffort);
-  return Object.freeze({ provider, model, ...(reasoningEffort ? { reasoningEffort } : {}) });
-}
-
 function normalizeGroup(chatId, raw) {
   const s = raw && typeof raw === 'object' ? raw : {};
   return Object.freeze({
@@ -53,26 +49,6 @@ function normalizeGroup(chatId, raw) {
     replyToBots: s.replyToBots === true,
     addedAt: Number.isFinite(Number(s.addedAt)) && Number(s.addedAt) > 0 ? Number(s.addedAt) : Date.now(),
   });
-}
-
-function normalizeWorker(raw) {
-  const w = raw && typeof raw === 'object' ? raw : {};
-  const model = normalizeModel(w.model);
-  const reasoningEffort = cleanStr(w.reasoningEffort) || model?.reasoningEffort || null;
-  return Object.freeze({
-    workspace: cleanStr(w.workspace) || null,
-    model,
-    reasoningEffort,
-    agentPreset: cleanStr(w.agentPreset) || null,
-    permissionPreset: cleanStr(w.permissionPreset) || null,
-  });
-}
-
-function normalizeWorkerOverride(raw) {
-  if (!raw || typeof raw !== 'object') return null;
-  const w = normalizeWorker(raw);
-  if (!w.workspace && !w.model && !w.reasoningEffort && !w.agentPreset && !w.permissionPreset) return null;
-  return w;
 }
 
 function normalizeConfig(raw) {
@@ -104,7 +80,8 @@ function normalizeConfig(raw) {
     pollIntervalMs: clampInt(s.pollIntervalMs, AVATAR_DEFAULT_POLL_MS, AVATAR_MIN_POLL_MS, AVATAR_MAX_POLL_MS),
     debounceMs: clampInt(s.debounceMs, AVATAR_DEFAULT_DEBOUNCE_MS, 0, 60_000),
     maxWaitMs: clampInt(s.maxWaitMs, AVATAR_DEFAULT_MAX_WAIT_MS, 10_000, 300_000),
-    worker: normalizeWorker(s.worker),
+    ownerCooldownMs: clampInt(s.ownerCooldownMs, AVATAR_DEFAULT_OWNER_COOLDOWN_MS, 0, 3_600_000),
+    worker: normalizeWorkerDefaults(s.worker),
     chatWorkers: Object.freeze(chatWorkers),
     groups: Object.freeze(groups),
   });
@@ -142,9 +119,7 @@ function normalizeChatState(chatId, raw) {
     cursorMs: Number.isFinite(Number(s.cursorMs)) && Number(s.cursorMs) > 0 ? Number(s.cursorMs) : 0,
     recentIds: Object.freeze(recentIds),
     sessionId: cleanStr(s.sessionId) || null,
-    lastPollAt: Number.isFinite(Number(s.lastPollAt)) && Number(s.lastPollAt) > 0 ? Number(s.lastPollAt) : null,
     lastDispatchAt: Number.isFinite(Number(s.lastDispatchAt)) && Number(s.lastDispatchAt) > 0 ? Number(s.lastDispatchAt) : null,
-    lastError: cleanStr(s.lastError) || null,
     pending: Object.freeze(pending),
     firstPendingAt: pending.length > 0 && Number.isFinite(Number(s.firstPendingAt)) && Number(s.firstPendingAt) > 0
       ? Number(s.firstPendingAt)
@@ -184,6 +159,15 @@ export class AvatarStore {
   async load() {
     await Promise.all([this.#configStore.load(), this.#stateStore.load()]);
     return this;
+  }
+
+  /** Whether `chatId` is currently eligible for avatar scheduling/dispatch. */
+  isChatMonitored(chatId) {
+    if (!chatId) return false;
+    const cfg = this.config;
+    if (cfg.groups[chatId]) return true;
+    const st = this.state.chats[chatId];
+    return Boolean(cfg.directEnabled && st?.chatType === 'p2p');
   }
 
   async updateConfig(mutator) {

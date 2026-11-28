@@ -1,7 +1,8 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtemp, readFile, rm } from 'node:fs/promises';
-import { join } from 'node:path';
+import { mkdtemp, readFile, realpath, rm } from 'node:fs/promises';
+import { dirname, join } from 'node:path';
+import { pathToFileURL } from 'node:url';
 import { tmpdir } from 'node:os';
 
 import {
@@ -9,8 +10,11 @@ import {
   normalizeMentions,
   normalizeSearchUserItem,
   parseFeishuResourceRef,
+  registerFeishuTools,
   sanitizeCardMarkdown,
 } from '../src/tools/index.js';
+import { FeishuError } from '../src/core/errors.js';
+import { extractMessageContent } from '../src/core/message-codec.js';
 
 function createMockCore(handlers = {}) {
   const calls = [];
@@ -72,6 +76,9 @@ function createMockCore(handlers = {}) {
 }
 
 function parseEnvelope(result) {
+  if (result && typeof result === 'object' && !Array.isArray(result) && !Array.isArray(result.content)) {
+    return result;
+  }
   const text = result?.content?.[0]?.text ?? result?.[0]?.text ?? '';
   const lines = text.trim().split('\n');
   return JSON.parse(lines[lines.length - 1]);
@@ -105,6 +112,14 @@ test('tools: DSH schema & tool definition contract compliance across all 4 tools
     assert.equal(card.card, 'generic');
     assert.ok(['read', 'search', 'edit', 'other'].includes(card.kind));
     assert.ok(typeof card.title === 'string' && card.title.length > 0);
+
+    // Output contract required by DSH 0.2.2+ (`output: { schema, render }`)
+    assert.ok(tool.output && typeof tool.output === 'object', `${tool.name} missing output contract`);
+    assert.equal(tool.output.schema?.type, 'object', `${tool.name} output.schema must be object`);
+    assert.equal(typeof tool.output.schema?.additionalProperties, 'boolean', `${tool.name} output.schema missing additionalProperties`);
+    assert.equal(typeof tool.output.render, 'function', `${tool.name} missing output.render`);
+    const rendered = tool.output.render({}, { ok: true, summary: '测试摘要', count: 1 });
+    assert.ok(Array.isArray(rendered) && rendered[0]?.type === 'text' && rendered[0].text.includes('测试摘要'));
 
     // Top-level JSON Schema strictness
     assert.equal(tool.parameters.type, 'object');
@@ -238,9 +253,19 @@ test('tools: feishu_im handles send/reply, search, P2P history, meta_data chats 
 
   try {
     const r1 = await im.execute({ action: 'send', chatId: 'oc_1', content: '你好 <at id="ou_9">张三</at>' }, ctx);
-    assert.equal(lastCreate.data.msg_type, 'post');
+    assert.equal(lastCreate.data.msg_type, 'interactive');
+    assert.equal(JSON.parse(lastCreate.data.content).schema, '2.0');
     assert.ok(lastCreate.data.content.includes('<at user_id=\\"ou_9\\">'));
     assert.equal(parseEnvelope(r1).messageId, 'om_1');
+
+    // Explicit format="markdown" must send natural post bubble, and format="text" must send plain text
+    await im.execute({ action: 'send', chatId: 'oc_1', format: 'markdown', content: '自然气泡 **加粗**' }, ctx);
+    assert.equal(lastCreate.data.msg_type, 'post');
+    assert.ok(lastCreate.data.content.includes('自然气泡 **加粗**'));
+
+    await im.execute({ action: 'send', chatId: 'oc_1', format: 'text', content: '/status' }, ctx);
+    assert.equal(lastCreate.data.msg_type, 'text');
+    assert.equal(JSON.parse(lastCreate.data.content).text, '/status');
 
     await im.execute({
       action: 'send',
@@ -253,6 +278,29 @@ test('tools: feishu_im handles send/reply, search, P2P history, meta_data chats 
     assert.equal(lastReply.data.msg_type, 'interactive');
     assert.equal(lastReply.data.reply_in_thread, true);
     assert.ok(!lastReply.data.content.includes('/etc/passwd'));
+
+    const attempts = [];
+    const fallbackIm = createFeishuTools({
+      core: createMockCore({
+        imReply: (request, opts) => {
+          attempts.push({ request, identity: opts.identity });
+          if (attempts.length === 1) {
+            throw new FeishuError({ type: 'api', subtype: 'business_error', code: 230002 });
+          }
+          return { code: 0, data: { message_id: 'om_fallback', thread_id: 'omt_9' } };
+        },
+      }),
+    }).find((tool) => tool.name === 'feishu_im');
+    const fallback = await fallbackIm.execute({
+      action: 'send', identity: 'user', replyToMessageId: 'om_parent', replyInThread: true, content: '照常回复',
+    }, ctx);
+    assert.deepEqual(attempts.map(({ request, identity }) => [
+      request.data.msg_type, request.path.message_id, request.data.reply_in_thread, identity,
+    ]), [
+      ['interactive', 'om_parent', true, 'user'],
+      ['post', 'om_parent', true, 'user'],
+    ]);
+    assert.equal(parseEnvelope(fallback).msgType, 'post');
 
     const searchRes = await im.execute({ action: 'search', query: '发布窗口', concise: true }, ctx);
     const sEnv = parseEnvelope(searchRes);
@@ -269,7 +317,11 @@ test('tools: feishu_im handles send/reply, search, P2P history, meta_data chats 
     assert.equal(parseEnvelope(hist).containerId, 'oc_p2p_1');
 
     const imgRes = await im.execute({ action: 'read_image', messageId: 'om_1', fileKey: 'img_1' }, ctx);
-    assert.equal(imgRes[1].type, 'image');
+    assert.equal(imgRes.image?.attachmentId, 'att_1');
+    const renderedImg = im.output.render({ action: 'read_image' }, imgRes);
+    assert.equal(renderedImg[0].type, 'text');
+    assert.equal(renderedImg[1].type, 'image');
+    assert.equal(renderedImg[1].attachment.attachmentId, 'att_1');
     const dlRes = await im.execute({ action: 'download_file', messageId: 'om_1', fileKey: 'file_1', savePath: 'out.bin' }, ctx);
     assert.equal(parseEnvelope(dlRes).bytes, 16);
     assert.equal(await readFile(join(ws, 'out.bin'), 'utf8'), 'hello-attachment');
@@ -331,10 +383,10 @@ test('tools: session read-only mode automatically blocks Feishu write actions ac
   const ctx = { agent: { session: { id: 'sess_ro' } } };
 
   // Reads stay allowed
-  assert.ok(Array.isArray(await contact.execute({ action: 'me' }, ctx)));
-  assert.ok(Array.isArray(await im.execute({ action: 'chats' }, ctx)));
-  assert.ok(Array.isArray(await docs.execute({ action: 'list' }, ctx)));
-  assert.ok(Array.isArray(await api.execute({ method: 'GET', path: 'calendar/v4/calendars', pageAll: true }, ctx)));
+  assert.equal((await contact.execute({ action: 'me' }, ctx)).ok, true);
+  assert.equal((await im.execute({ action: 'chats' }, ctx)).ok, true);
+  assert.equal((await docs.execute({ action: 'list' }, ctx)).ok, true);
+  assert.equal((await api.execute({ method: 'GET', path: 'calendar/v4/calendars', pageAll: true }, ctx)).ok, true);
 
   // Writes throw DSH-native Error with session_read_only
   await assertToolError(im.execute({ action: 'send', chatId: 'oc_1', content: 'hi' }, ctx), 'session_read_only');
@@ -354,4 +406,101 @@ test('tools: feishu_api enforces DELETE confirmation gate and validates unknown 
   assert.equal(parseEnvelope(paged).items.length, 2);
 
   await assertToolError(rawApi.execute({ path: 'im/v1/chats', nonexistent: 123 }), 'unknown_param');
+});
+
+test('codec: extractMessageContent unwraps CardKit 2.0 json_card and detects camelCase streamingMode', () => {
+  const innerCard = {
+    schema: '2.0',
+    header: { property: { title: { property: { content: '联调回执' } } } },
+    body: {
+      tag: 'body',
+      property: {
+        elements: [{
+          id: 'stream_md',
+          tag: 'markdown',
+          property: {
+            elements: [{ id: 'stream_md_0', tag: 'plain_text', property: { content: '联调测试收到' } }],
+            markdownElements: [],
+          },
+        }],
+      },
+    },
+    config: { streamingMode: true, summary: { content: '联调测试收到' } },
+  };
+  const msg = {
+    msg_type: 'interactive',
+    body: { content: JSON.stringify({ json_card: JSON.stringify(innerCard) }) },
+  };
+  const parsed = extractMessageContent(msg);
+  assert.equal(parsed.streamingCard, true);
+  assert.equal(parsed.text, '[卡片: 联调回执]\n联调测试收到');
+
+  // Non-streaming CardKit 2.0 without header
+  const doneCard = {
+    schema: '2.0',
+    body: innerCard.body,
+    config: { streamingMode: false, summary: { content: '联调测试收到' } },
+  };
+  const doneParsed = extractMessageContent({
+    msg_type: 'interactive',
+    body: { content: JSON.stringify({ json_card: JSON.stringify(doneCard) }) },
+  });
+  assert.equal(doneParsed.streamingCard, false);
+  assert.equal(doneParsed.text, '联调测试收到');
+});
+
+test('tools: registerFeishuTools isolates per-tool failures and logs loudly without dropping remaining tools', () => {
+  const core = createMockCore();
+  const errors = [];
+  const registered = [];
+  const fakeRegistry = {
+    register(tool) {
+      if (tool.name === 'feishu_contact') {
+        throw new TypeError('simulated DSH host schema rejection');
+      }
+      registered.push(tool.name);
+    },
+  };
+  const okTools = registerFeishuTools(fakeRegistry, {
+    core,
+    logger: { error: (msg) => errors.push(msg) },
+  });
+  assert.deepEqual(registered, ['feishu_im', 'feishu_docs', 'feishu_api']);
+  assert.equal(okTools.length, 3);
+  assert.equal(errors.length, 1);
+  assert.ok(errors[0].includes('feishu_contact'));
+  assert.ok(errors[0].includes('simulated DSH host schema rejection'));
+});
+
+test('tools: live DSH @deepseek-ai/dsh-tools host contract smoke check (when DSH is installed)', async (t) => {
+  const candidates = [
+    '/opt/homebrew/bin/dsh',
+    '/usr/local/bin/dsh',
+  ];
+  let dshToolsMod = null;
+  for (const bin of candidates) {
+    try {
+      const binReal = await realpath(bin);
+      const pkgDir = dirname(dirname(binReal));
+      const toolsEntry = join(pkgDir, 'node_modules', '@deepseek-ai', 'dsh-tools', 'lib', 'index.js');
+      dshToolsMod = await import(pathToFileURL(toolsEntry).href);
+      break;
+    } catch {}
+  }
+  if (!dshToolsMod?.assertSupportedJsonSchema || !dshToolsMod?.validateJsonSchemaValue) {
+    t.skip('local DSH installation not found');
+    return;
+  }
+
+  const tools = createFeishuTools({ core: createMockCore() });
+  for (const tool of tools) {
+    assert.equal(typeof tool.output?.render, 'function', `${tool.name} missing output.render`);
+    dshToolsMod.assertSupportedJsonSchema(tool.parameters);
+    dshToolsMod.assertSupportedJsonSchema(tool.output.schema);
+    const sampleValue = { ok: true, action: 'smoke', summary: 'ok', items: [] };
+    const violations = dshToolsMod.validateJsonSchemaValue(tool.output.schema, sampleValue, 'value');
+    assert.deepEqual(violations, [], `${tool.name} output.schema rejected sample: ${violations.join('; ')}`);
+    const rendered = tool.output.render({}, sampleValue);
+    assert.ok(Array.isArray(rendered) && rendered.length > 0 && rendered[0].type === 'text');
+  }
 });

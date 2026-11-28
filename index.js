@@ -72,7 +72,12 @@ export async function apply(ctx, config = {}) {
 
   // Layer 2 · 4 domain DSH tools
   ctx.inject(['tools'], (toolCtx) => {
-    registerFeishuTools(toolCtx.tools, { core, harness: connectors.harness });
+    registerFeishuTools(toolCtx.tools, {
+      core,
+      harness: connectors.harness,
+      avatarSendTracker: connectors.avatar.dispatcher,
+      logger,
+    });
   });
 
   // Optional DSH agentPresets service for console catalog
@@ -92,15 +97,13 @@ export async function apply(ctx, config = {}) {
   });
   ctx.effect(() => installConsoleRpc(ctx, rpcHandler), 'feishu-im: console rpc');
 
-  // Host event bindings for streaming replies (Bot + Avatar) & Card 2.0 interactive approvals/questions
+  // Host event bindings for Bot streaming replies & Card 2.0 interactive approvals/questions
   ctx.effect(() => ctx.on('agent/assistant-stream', ({ agent, frame }) => {
     connectors.bot.dispatchAssistantStream(agent, frame);
-    connectors.avatar.dispatcher.dispatchAssistantStream(agent, frame);
   }, { global: true }), 'feishu-im: assistant stream');
 
   ctx.effect(() => ctx.on('session/event', (session, event) => {
     connectors.bot.dispatchSessionEvent(session, event);
-    connectors.avatar.dispatcher.dispatchSessionEvent(session, event);
   }, { global: true }), 'feishu-im: session events');
 
   ctx.effect(() => ctx.on('approval/request', (request, next) => (

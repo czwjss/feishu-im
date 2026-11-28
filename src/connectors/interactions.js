@@ -42,8 +42,10 @@ function toastResp(content, type = 'info', card = null) {
   };
 }
 
-function summarizeApprovalArgs(request) {
-  const lines = [`**工具**：\`${request.toolName ?? 'unknown'}\``];
+function summarizeApprovalArgs(request, sourceLabel = '') {
+  const lines = [];
+  if (sourceLabel) lines.push(`**来源**：${sourceLabel}`);
+  lines.push(`**工具**：\`${request.toolName ?? 'unknown'}\``);
   if (request.reason) lines.push(`**说明**：${request.reason}`);
   if (request.input && typeof request.input === 'object') {
     const preview = JSON.stringify(request.input);
@@ -52,12 +54,12 @@ function summarizeApprovalArgs(request) {
   return lines.join('\n');
 }
 
-export function buildApprovalCard({ id, request, resolved = null }) {
+export function buildApprovalCard({ id, request, sourceLabel = '', resolved = null }) {
   const headerTemplate = resolved
     ? (resolved.approved ? 'green' : 'grey')
     : 'orange';
   const elements = [
-    { tag: 'markdown', content: summarizeApprovalArgs(request) },
+    { tag: 'markdown', content: summarizeApprovalArgs(request, sourceLabel) },
   ];
 
   if (resolved) {
@@ -105,7 +107,7 @@ export function buildApprovalCard({ id, request, resolved = null }) {
   };
 }
 
-export function buildQuestionCard({ id, questions, resolved = null }) {
+export function buildQuestionCard({ id, questions, sourceLabel = '', resolved = null }) {
   const isSingleSimple = questions.length === 1
     && questions[0].multiSelect !== true
     && Array.isArray(questions[0].options)
@@ -113,6 +115,9 @@ export function buildQuestionCard({ id, questions, resolved = null }) {
     && questions[0].options.length <= 6;
 
   const elements = [];
+  if (sourceLabel) {
+    elements.push({ tag: 'markdown', content: `**来源**：${sourceLabel}` });
+  }
 
   if (resolved) {
     for (const q of questions) {
@@ -208,25 +213,25 @@ export class InteractionController {
 
   get pendingCount() { return this.#pending.size; }
 
-  approve(request, next, { chatId, chatType }) {
+  approve(request, next, { chatId = null, openId = null, chatType = 'p2p', sourceLabel = '', allowTargetOpenId = false } = {}) {
     const hostKey = resolveApprovalHostKey(request);
     if (hostKey && [...this.#pending.values()].some((e) => e.hostKey === hostKey)) {
       return next();
     }
-    return this.#runInteraction({ kind: 'approval', chatId, chatType, hostKey, request }, next);
+    return this.#runInteraction({ kind: 'approval', chatId, openId, chatType, sourceLabel, allowTargetOpenId, hostKey, request }, next);
   }
 
-  ask(request, next, { chatId, chatType }) {
+  ask(request, next, { chatId = null, openId = null, chatType = 'p2p', sourceLabel = '' } = {}) {
     const questions = Array.isArray(request?.questions) ? request.questions : [];
     if (!questions.length) return next();
-    return this.#runInteraction({ kind: 'question', chatId, chatType, questions, request }, next);
+    return this.#runInteraction({ kind: 'question', chatId, openId, chatType, sourceLabel, questions, request }, next);
   }
 
   #buildCard(entry, resolved = null) {
     if (entry.kind === 'approval') {
-      return buildApprovalCard({ id: entry.id, request: entry.request, resolved });
+      return buildApprovalCard({ id: entry.id, request: entry.request, sourceLabel: entry.sourceLabel, resolved });
     }
-    return buildQuestionCard({ id: entry.id, questions: entry.questions, resolved });
+    return buildQuestionCard({ id: entry.id, questions: entry.questions, sourceLabel: entry.sourceLabel, resolved });
   }
 
   #runInteraction(spec, next) {
@@ -283,10 +288,14 @@ export class InteractionController {
         (answer) => entry.finish(answer, null, { source: 'web' }),
         () => undefined,
       );
-      // Send Feishu Card 2.0
-      void Promise.resolve(this.#sendCard(entry.chatId, this.#buildCard(entry)))
-        .then((messageId) => {
+      // Send Feishu Card 2.0 (supports direct chatId or owner openId target)
+      const target = entry.chatId ? entry.chatId : { openId: entry.openId };
+      void Promise.resolve(this.#sendCard(target, this.#buildCard(entry)))
+        .then((sent) => {
+          const messageId = typeof sent === 'string' ? sent : (sent?.messageId ?? '');
+          const resolvedChatId = typeof sent === 'object' && sent?.chatId ? sent.chatId : null;
           entry.messageId = messageId;
+          if (!entry.chatId && resolvedChatId) entry.chatId = resolvedChatId;
           if (entry.done && !entry.resolvedViaCard && entry.resolvedCard && messageId) {
             return this.#updateCard(messageId, entry.resolvedCard);
           }
@@ -330,9 +339,17 @@ export class InteractionController {
     if (chatId && entry.chatId && chatId !== entry.chatId) {
       return toastResp('请在原发起会话中操作', 'warning');
     }
+    if (entry.openId && operatorId !== entry.openId) {
+      return toastResp('仅指定接收人可处理该请求', 'warning');
+    }
 
     if (val.kind === 'approval' && entry.kind === 'approval') {
-      if (!this.#canApprove({ chatId: entry.chatId, chatType: entry.chatType, openId: operatorId })) {
+      if (!this.#canApprove({
+        chatId: entry.chatId,
+        chatType: entry.chatType,
+        openId: operatorId,
+        allowTargetOpenId: Boolean(entry.allowTargetOpenId && entry.openId && operatorId === entry.openId),
+      })) {
         return toastResp('当前账号无权审批该请求', 'warning');
       }
       const decision = val.decision === 'allowed-once' ? 'allowed-once' : 'rejected';

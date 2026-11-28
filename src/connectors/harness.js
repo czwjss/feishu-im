@@ -95,7 +95,7 @@ export class HarnessAdapter {
   }
 
   async selectModel(sessionId, selection) {
-    if (!selection?.provider && !selection?.model) return null;
+    if (!selection?.provider && !selection?.model && !selection?.reasoningEffort) return null;
     return this.invoke('session', 'selectModel', {
       request: {
         sessionId,

@@ -27,10 +27,19 @@ function shortClock(ms) {
 function toWorkerForm(avatar) {
   return {
     pollSec: Math.round((avatar?.pollIntervalMs ?? 30_000) / 1000),
-    debounceSec: Math.round((avatar?.debounceMs ?? 20_000) / 1000),
-    maxWaitSec: Math.round((avatar?.maxWaitMs ?? 90_000) / 1000),
+    debounceSec: Math.round((avatar?.debounceMs ?? 5_000) / 1000),
+    maxWaitSec: Math.round((avatar?.maxWaitMs ?? 60_000) / 1000),
+    ownerCooldownSec: Math.round((avatar?.ownerCooldownMs ?? 180_000) / 1000),
     ...workerToDraft(avatar?.worker),
   };
+}
+
+function formatRemaining(untilMs) {
+  if (!untilMs) return '';
+  const sec = Math.max(1, Math.ceil((untilMs - Date.now()) / 1000));
+  const m = Math.floor(sec / 60);
+  const s = sec % 60;
+  return m > 0 ? `${m}分${s ? `${s}秒` : ''}` : `${s}秒`;
 }
 
 const GROUP_MODE_OPTIONS = [
@@ -96,8 +105,9 @@ export function AvatarView({ connection, snapshot, openSession, onRefresh, onNot
       await callRpc(connection, 'avatar.manage', {
         action: 'config',
         pollIntervalMs: Math.max(5, Number(form.pollSec) || 30) * 1000,
-        debounceMs: Math.max(0, Number(form.debounceSec) || 20) * 1000,
-        maxWaitMs: Math.max(10, Number(form.maxWaitSec) || 90) * 1000,
+        debounceMs: Math.max(0, Number.isFinite(Number(form.debounceSec)) ? Number(form.debounceSec) : 5) * 1000,
+        maxWaitMs: Math.max(10, Number(form.maxWaitSec) || 60) * 1000,
+        ownerCooldownMs: Math.max(0, Number.isFinite(Number(form.ownerCooldownSec)) ? Number(form.ownerCooldownSec) : 180) * 1000,
         worker: w,
       });
       setDirty(false);
@@ -141,9 +151,10 @@ export function AvatarView({ connection, snapshot, openSession, onRefresh, onNot
     const kwVal = kwDrafts[c.chatId] ?? (c.keywords ?? []).join(', ');
     const kwDirty = isGroup && c.mode === 'keyword' && kwVal !== (c.keywords ?? []).join(', ');
     const overrideCount = countWorkerOverrides(c.worker);
-    const overridePills = summarizeWorkerOverrides(c.worker, catalogs);
+    const workerSummary = summarizeWorkerOverrides(c.worker, catalogs).join(' · ');
     const expanded = openWorkerId === c.chatId;
     const draft = workerDrafts[c.chatId] ?? workerToDraft(c.worker);
+    const ownerTakingOver = c.ownerTakeoverUntil > Date.now();
     const activeLabel = c.lastDispatchAt
       ? `上次处理 ${formatActiveTime(c.lastDispatchAt)}`
       : (c.lastActivityAt
@@ -152,29 +163,19 @@ export function AvatarView({ connection, snapshot, openSession, onRefresh, onNot
 
     return (
       <article key={c.chatId} className="fim-chat-card" data-expanded={expanded ? 'true' : undefined}>
-        <div className="fim-chat-head">
-          <div className="fim-chat-meta">
-            <div className="fim-chat-title-row">
-              <span className="fim-chat-title">{c.title || '未命名会话'}</span>
-              {c.pendingCount > 0 && (
-                <span className="fim-chip fim-chip-sm" data-tone="brand">待派发 {c.pendingCount}</span>
-              )}
-              <span className="fim-muted">{activeLabel}</span>
-            </div>
-            <div className="fim-chat-sub">
-              <code>{c.chatId}</code>
-              {c.lastError && <span style={{ color: 'var(--fim-err)' }}>{c.lastError}</span>}
-              {overridePills.length > 0 && (
-                <div className="fim-worker-pills">
-                  {overridePills.map((text) => (
-                    <span key={text} className="fim-worker-pill">{text}</span>
-                  ))}
-                </div>
-              )}
-            </div>
+        <div className="fim-chat-head fim-chat-head-compact">
+          <div className="fim-chat-title-row">
+            <span className="fim-chat-title" title={`${c.title || '未命名会话'}\n${c.chatId}`}>{c.title || '未命名会话'}</span>
           </div>
+          <span className="fim-muted fim-chat-activity">{activeLabel}</span>
+          {ownerTakingOver && (
+            <span className="fim-chip fim-chip-sm" data-tone="warn">本人接管中 · 剩 {formatRemaining(c.ownerTakeoverUntil)}</span>
+          )}
+          {c.pendingCount > 0 && (
+            <span className="fim-chip fim-chip-sm" data-tone="brand">待派发 {c.pendingCount}</span>
+          )}
 
-          <div className="fim-row">
+          <div className="fim-row fim-chat-actions">
             <SkillPicker
               selected={chatBoundSkills[c.chatId] ?? []}
               allSkills={allSkillNames}
@@ -193,11 +194,26 @@ export function AvatarView({ connection, snapshot, openSession, onRefresh, onNot
             <button
               type="button"
               className={`fim-btn fim-btn-sm ${expanded || overrideCount > 0 ? 'fim-btn-soft' : 'fim-btn-ghost'}`}
+              title={workerSummary || undefined}
               onClick={() => toggleChatWorker(c)}
             >
               <Icon name="sliders" size={12} />
-              <span>{overrideCount > 0 ? `Worker ${overrideCount}` : 'Worker'}</span>
+              <span>设置</span>
             </button>
+            {ownerTakingOver && (
+              <button
+                type="button"
+                className="fim-btn fim-btn-sm fim-btn-soft"
+                disabled={busy === `resume:${c.chatId}`}
+                onClick={() => run(`resume:${c.chatId}`, async () => {
+                  await callRpc(connection, 'avatar.manage', { action: 'resume_chat', chatId: c.chatId });
+                  onNotify('ok', '已提前结束本人接管静默，恢复分身值守');
+                  await onRefresh();
+                })}
+              >
+                恢复值守
+              </button>
+            )}
             {c.pendingCount > 0 && (
               <button
                 type="button"
@@ -234,6 +250,8 @@ export function AvatarView({ connection, snapshot, openSession, onRefresh, onNot
             )}
           </div>
         </div>
+
+        {c.lastError && <div className="fim-chat-error">{c.lastError}</div>}
 
         {isGroup && (
           <div className="fim-chat-controls">
@@ -372,7 +390,7 @@ export function AvatarView({ connection, snapshot, openSession, onRefresh, onNot
           <h2 className="fim-card-title">
             <span className="fim-icon-badge" data-tone="ok"><Icon name="radio" size={14.5} /></span>
             <span>分身轮询</span>
-            <Tip align="left" text="以个人身份轮询新消息并防抖合批派给专属 DSH 会话；回复以流式 AI 卡片发出，策略由 feishu-avatar 技能驱动" />
+            <Tip align="left" text="以个人身份轮询新消息并防抖合批派给专属 DSH 会话；由 Agent 按需调用 feishu_im 显式回复，策略由 feishu-avatar 技能驱动" />
           </h2>
           <div className="fim-row">
             <StatusChip
@@ -442,7 +460,7 @@ export function AvatarView({ connection, snapshot, openSession, onRefresh, onNot
           <div className="fim-switch-card" data-active={avatar?.directEnabled === true ? 'true' : undefined}>
             <span className="fim-row" style={{ gap: 5, fontWeight: 560 }}>
               <span>监听活跃私聊</span>
-              <Tip text="按最近活跃时间自动发现私聊，从开启时刻起算；本人回复后自动清积压不抢答" />
+              <Tip text="按最近活跃时间自动发现私聊，从开启时刻起算；本人回复后不打断当前回复，并在静默窗口（默认 3 分钟）内暂不响应新消息" />
             </span>
             <Switch
               checked={avatar?.directEnabled === true}
@@ -469,12 +487,16 @@ export function AvatarView({ connection, snapshot, openSession, onRefresh, onNot
                 <input className="fim-input" type="number" min="5" max="120" value={form.pollSec} onChange={(e) => set('pollSec', e.target.value)} />
               </div>
               <div className="fim-field">
-                <span className="fim-label">连发防抖（秒）<Tip text="对方连发多条消息时合并为一批派发，默认 20 秒" /></span>
+                <span className="fim-label">连发防抖（秒）<Tip text="对方连发多条消息时合并为一批派发，默认 5 秒" /></span>
                 <input className="fim-input" type="number" min="0" max="60" value={form.debounceSec} onChange={(e) => set('debounceSec', e.target.value)} />
               </div>
               <div className="fim-field">
                 <span className="fim-label">最长合批等待（秒）</span>
                 <input className="fim-input" type="number" min="10" max="300" value={form.maxWaitSec} onChange={(e) => set('maxWaitSec', e.target.value)} />
+              </div>
+              <div className="fim-field">
+                <span className="fim-label">本人接管静默（秒）<Tip text="本人手动发消息后不打断当前回复，并在该时长内不再响应此会话的新消息（默认 180 秒 / 3 分钟，继续发言自动顺延）" /></span>
+                <input className="fim-input" type="number" min="0" max="3600" value={form.ownerCooldownSec} onChange={(e) => set('ownerCooldownSec', e.target.value)} />
               </div>
             </div>
 

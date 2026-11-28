@@ -23,6 +23,15 @@ import { randomBytes } from 'node:crypto';
 import { assertReadableFile, assertWritableFile } from '../core/sandbox.js';
 import { FeishuError } from '../core/errors.js';
 import {
+  buildMarkdownCard,
+  buildPostMarkdownContent,
+  extractMessageContent,
+  normalizeMentions,
+  readStreamToBuffer,
+  sanitizeCardMarkdown,
+  sniffImageMediaType,
+} from '../core/message-codec.js';
+import {
   assertWriteAllowed,
   defineFeishuTool,
   MAX_SEND_TEXT_LENGTH,
@@ -30,6 +39,8 @@ import {
   resolveActionIdentity,
   resolveToolEnv,
 } from './contract.js';
+
+export { normalizeMentions, sanitizeCardMarkdown, sniffImageMediaType };
 
 const MAX_IMAGE_BYTES = 10 * 1024 * 1024;
 const MAX_FILE_BYTES = 30 * 1024 * 1024;
@@ -48,42 +59,6 @@ const FILE_TYPE_MAP = Object.freeze({
 
 const READ_ACTIONS = new Set(['chats', 'members', 'search', 'history', 'get', 'read_image']);
 
-export function normalizeMentions(text) {
-  if (typeof text !== 'string') return '';
-  return text.replace(
-    /<at\s+(?:id|open_id|user_id)=["']?([^"'\s/>]+)["']?\s*>/gi,
-    '<at user_id="$1">',
-  );
-}
-
-export function sanitizeCardMarkdown(md) {
-  if (typeof md !== 'string') return '';
-  return md.replace(/!\[([^\]]*)\]\(([^)]+)\)/g, (full, alt, target) => {
-    const cleanTarget = String(target).trim();
-    if (/^img_[A-Za-z0-9_-]+$/.test(cleanTarget)) return full;
-    return alt ? `[图片: ${alt}]` : '[图片]';
-  });
-}
-
-export function sniffImageMediaType(buf) {
-  if (!Buffer.isBuffer(buf) || buf.length < 12) return null;
-  if (buf[0] === 0x89 && buf[1] === 0x50 && buf[2] === 0x4e && buf[3] === 0x47) return 'image/png';
-  if (buf[0] === 0xff && buf[1] === 0xd8 && buf[2] === 0xff) return 'image/jpeg';
-  if (buf.subarray(0, 6).toString('ascii') === 'GIF87a' || buf.subarray(0, 6).toString('ascii') === 'GIF89a') return 'image/gif';
-  if (buf.subarray(0, 4).toString('ascii') === 'RIFF' && buf.subarray(8, 12).toString('ascii') === 'WEBP') return 'image/webp';
-  return null;
-}
-
-function buildPostMarkdownContent(markdown, title = '') {
-  const normalized = normalizeMentions(markdown);
-  return JSON.stringify({
-    zh_cn: {
-      ...(title ? { title } : {}),
-      content: [[{ tag: 'md', text: normalized }]],
-    },
-  });
-}
-
 function buildCardContent(content, { title = '', color = 'blue' } = {}) {
   if (content && typeof content === 'object') {
     const clone = structuredClone(content);
@@ -96,13 +71,7 @@ function buildCardContent(content, { title = '', color = 'blue' } = {}) {
     }
     return JSON.stringify(clone);
   }
-  const md = sanitizeCardMarkdown(String(content ?? ''));
-  return JSON.stringify({
-    schema: '2.0',
-    config: { update_multi: true, wide_screen_mode: true },
-    ...(title ? { header: { template: color, title: { tag: 'plain_text', content: title } } } : {}),
-    body: { elements: [{ tag: 'markdown', content: md }] },
-  });
+  return JSON.stringify(buildMarkdownCard(String(content ?? ''), { title, color }));
 }
 
 function resolveReceiveTarget(args) {
@@ -127,35 +96,7 @@ function toUnixSec(value) {
 }
 
 function summarizeMessageBody(msg) {
-  const type = msg?.msg_type ?? 'unknown';
-  const raw = msg?.body?.content ?? '';
-  let parsed = null;
-  try { parsed = raw ? JSON.parse(raw) : null; } catch {}
-
-  if (type === 'text') return parsed?.text ?? raw;
-  if (type === 'post') {
-    const loc = parsed?.zh_cn ?? parsed?.en_us ?? parsed;
-    const lines = [];
-    if (loc?.title) lines.push(`# ${loc.title}`);
-    for (const para of loc?.content ?? []) {
-      if (!Array.isArray(para)) continue;
-      lines.push(para.map((node) => {
-        if (node.tag === 'text' || node.tag === 'md') return node.text ?? '';
-        if (node.tag === 'a') return `[${node.text ?? node.href}](${node.href})`;
-        if (node.tag === 'at') return `@${node.user_name ?? node.user_id ?? ''}`;
-        if (node.tag === 'img') return `[图片:${node.image_key ?? ''}]`;
-        return '';
-      }).join(''));
-    }
-    return lines.join('\n').trim() || raw;
-  }
-  if (type === 'image') return `[图片 image_key=${parsed?.image_key ?? ''}]`;
-  if (type === 'file') return `[文件 ${parsed?.file_name ?? ''} file_key=${parsed?.file_key ?? ''}]`;
-  if (type === 'audio') return `[语音 file_key=${parsed?.file_key ?? ''}]`;
-  if (type === 'media') return `[视频 ${parsed?.file_name ?? ''} file_key=${parsed?.file_key ?? ''}]`;
-  if (type === 'merge_forward') return '[合并转发消息]';
-  if (type === 'interactive') return parsed?.title ? `[卡片: ${parsed.title}] ${raw.slice(0, 400)}` : raw.slice(0, 600);
-  return raw || `[${type}]`;
+  return extractMessageContent(msg, { includeKeys: true }).text;
 }
 
 function projectMessage(item, reactionsMap = null) {
@@ -251,7 +192,7 @@ async function writeStreamAtomic(readable, destPath) {
   }
 }
 
-export function createImTool({ core, harness = null }) {
+export function createImTool({ core, harness = null, avatarSendTracker = null }) {
   return defineFeishuTool({
     name: 'feishu_im',
     description: '统一飞书消息与群聊工具：支持发消息/回复/撤回/表情（send/recall/react/unreact）、服务端搜消息（search）、拉群/话题/单聊历史（history）、精查单条（get）、搜群与群成员（chats/members）、看消息原图与下载附件（read_image/download_file）。只读会话自动拦截写操作。',
@@ -292,7 +233,7 @@ export function createImTool({ core, harness = null }) {
         replyToMessageId: { type: 'string', description: '回复目标消息 message_id（send 时使用）。' },
         replyInThread: { type: 'boolean', description: 'send 时是否以话题形式回复。' },
         // Send options
-        format: { type: 'string', enum: ['markdown', 'text', 'card', 'image', 'file'], default: 'markdown', description: 'send 格式，默认 markdown（自然气泡 post md）。' },
+        format: { type: 'string', enum: ['card', 'markdown', 'text', 'image', 'file'], default: 'card', description: 'send 格式，默认 card（Card 2.0 卡片，飞书拒绝时自动降级为 post 富文本）；显式传 markdown 发自然气泡、text 发纯文本、image/file 发附件。' },
         content: { type: 'string', description: 'send 消息文本/Markdown 内容。' },
         title: { type: 'string', description: '可选消息标题（markdown/card）。' },
         card: { type: 'object', additionalProperties: true, description: '可选完整 Card 2.0 JSON 对象（format=card 时优先使用）。' },
@@ -326,7 +267,8 @@ export function createImTool({ core, harness = null }) {
       if (args.action === 'send') {
         assertWriteAllowed(env, 'feishu_im.send');
         const identity = resolveActionIdentity(core, args.identity, { defaultIdentity: 'bot' });
-        const format = args.format ?? 'markdown';
+        const format = args.format ?? 'card';
+        const text = String(args.content ?? '');
         let msgType;
         let payloadContent;
 
@@ -364,70 +306,84 @@ export function createImTool({ core, harness = null }) {
           if (!fileKey) throw new FeishuError({ type: 'api', subtype: 'upload_failed', message: '上传文件失败，未返回 file_key' });
           msgType = 'file';
           payloadContent = JSON.stringify({ file_key: fileKey });
-        } else if (format === 'card') {
-          if (!args.card && !args.content) {
-            throw new FeishuError({ type: 'validation', subtype: 'missing_param', message: '发送卡片必须提供 card 或 content' });
-          }
-          msgType = 'interactive';
-          payloadContent = buildCardContent(args.card ?? args.content, { title: args.title, color: args.cardColor });
         } else if (format === 'text') {
-          const text = String(args.content ?? '');
           if (!text.trim()) throw new FeishuError({ type: 'validation', subtype: 'missing_param', message: '消息内容不能为空' });
           if (text.length > MAX_SEND_TEXT_LENGTH) {
             throw new FeishuError({ type: 'validation', subtype: 'text_too_long', message: `文本超过 ${MAX_SEND_TEXT_LENGTH} 字符上限` });
           }
           msgType = 'text';
           payloadContent = JSON.stringify({ text: normalizeMentions(text) });
-        } else {
-          const text = String(args.content ?? '');
+        } else if (format === 'markdown') {
           if (!text.trim()) throw new FeishuError({ type: 'validation', subtype: 'missing_param', message: '消息内容不能为空' });
           if (text.length > MAX_SEND_TEXT_LENGTH) {
             throw new FeishuError({ type: 'validation', subtype: 'text_too_long', message: `消息超过 ${MAX_SEND_TEXT_LENGTH} 字符上限` });
           }
           msgType = 'post';
           payloadContent = buildPostMarkdownContent(text, args.title);
+        } else {
+          const card = args.card;
+          if (!card && !text.trim()) {
+            throw new FeishuError({ type: 'validation', subtype: 'missing_param', message: '发送消息必须提供 card 或 content' });
+          }
+          if (text.length > MAX_SEND_TEXT_LENGTH) {
+            throw new FeishuError({ type: 'validation', subtype: 'text_too_long', message: `消息超过 ${MAX_SEND_TEXT_LENGTH} 字符上限` });
+          }
+          msgType = 'interactive';
+          payloadContent = buildCardContent(card ?? normalizeMentions(text), {
+            title: args.title, color: args.cardColor,
+          });
         }
 
         const uuid = args.idempotencyKey ? String(args.idempotencyKey).slice(0, 50) : undefined;
+        const sessionId = context?.agent?.session?.id ?? null;
+        const isAvatarUserSend = identity === 'user' && Boolean(avatarSendTracker?.isAvatarSession?.(sessionId));
+        const guardChatId = isAvatarUserSend
+          ? (args.chatId || avatarSendTracker.chatIdForSession?.(sessionId) || '')
+          : '';
+        if (guardChatId) avatarSendTracker.beginSelfSend?.(guardChatId);
 
-        if (args.replyToMessageId) {
-          const res = await core.client.call(
-            (sdk, opt) => sdk.im.v1.message.reply({
-              path: { message_id: args.replyToMessageId },
-              data: {
-                msg_type: msgType,
-                content: payloadContent,
-                ...(args.replyInThread ? { reply_in_thread: true } : {}),
-                ...(uuid ? { uuid } : {}),
-              },
-            }, opt),
+        try {
+          const target = args.replyToMessageId ? null : resolveReceiveTarget(args);
+          const send = (type, content) => core.client.call(
+            (sdk, opt) => {
+              const message = { msg_type: type, content, ...(uuid ? { uuid } : {}) };
+              return args.replyToMessageId
+                ? sdk.im.v1.message.reply({
+                  path: { message_id: args.replyToMessageId },
+                  data: { ...message, ...(args.replyInThread ? { reply_in_thread: true } : {}) },
+                }, opt)
+                : sdk.im.v1.message.create({
+                  params: { receive_id_type: target.receive_id_type },
+                  data: { receive_id: target.receive_id, ...message },
+                }, opt);
+            },
             { identity, signal: env.signal },
           );
+          let res;
+          try {
+            res = await send(msgType, payloadContent);
+          } catch (err) {
+            // A timeout or transport failure may already have delivered the card.
+            if (msgType !== 'interactive' || !text.trim() || !(err instanceof FeishuError)
+              || err.type !== 'api' || err.subtype !== 'business_error'
+              || !(err.code > 0 || err.status === 400)) throw err;
+            msgType = 'post';
+            res = await send(msgType, buildPostMarkdownContent(text, args.title));
+          }
           const data = res?.data ?? {};
+          const sentChatId = data.chat_id ?? (target?.receive_id_type === 'chat_id' ? target.receive_id : guardChatId);
+          if (isAvatarUserSend && data.message_id && sentChatId) {
+            await avatarSendTracker.recordSelfMessage?.(sentChatId, data.message_id);
+          }
           return renderToolResult(
-            { ok: true, action: 'send', identity, msgType, messageId: data.message_id, threadId: data.thread_id, chatId: data.chat_id },
-            `已回复消息 ${args.replyToMessageId}（message_id=${data.message_id ?? 'unknown'}）`,
+            { ok: true, action: 'send', identity, msgType, messageId: data.message_id, chatId: data.chat_id ?? target?.receive_id, threadId: args.replyToMessageId ? data.thread_id : undefined },
+            args.replyToMessageId
+              ? `已回复消息 ${args.replyToMessageId}（message_id=${data.message_id ?? 'unknown'}）`
+              : `已发送 ${msgType} 消息（message_id=${data.message_id ?? 'unknown'}）`,
           );
+        } finally {
+          if (guardChatId) avatarSendTracker.releaseSelfSend?.(guardChatId);
         }
-
-        const target = resolveReceiveTarget(args);
-        const res = await core.client.call(
-          (sdk, opt) => sdk.im.v1.message.create({
-            params: { receive_id_type: target.receive_id_type },
-            data: {
-              receive_id: target.receive_id,
-              msg_type: msgType,
-              content: payloadContent,
-              ...(uuid ? { uuid } : {}),
-            },
-          }, opt),
-          { identity, signal: env.signal },
-        );
-        const data = res?.data ?? {};
-        return renderToolResult(
-          { ok: true, action: 'send', identity, msgType, messageId: data.message_id, chatId: data.chat_id ?? target.receive_id },
-          `已发送 ${msgType} 消息（message_id=${data.message_id ?? 'unknown'}）`,
-        );
       }
 
       if (args.action === 'recall') {
@@ -747,10 +703,19 @@ export function createImTool({ core, harness = null }) {
               { data: buf, mediaType, name: `feishu-${args.messageId}-${args.fileKey}` },
               context,
             );
-            return [
-              { type: 'text', text: `已读取飞书消息 ${args.messageId} 的原图（${mediaType}, ${buf.length} 字节）。` },
-              { type: 'image', attachment },
-            ];
+            return renderToolResult(
+              {
+                ok: true,
+                action: 'read_image',
+                identity,
+                messageId: args.messageId,
+                fileKey: args.fileKey,
+                mediaType,
+                bytes: buf.length,
+                image: attachment,
+              },
+              `已读取飞书消息 ${args.messageId} 的原图（${mediaType}, ${buf.length} 字节）。`,
+            );
           }
           return renderToolResult({
             ok: true,

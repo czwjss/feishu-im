@@ -53,6 +53,8 @@ const BUSY_OPTIONS = [
   { value: 'steer', label: '实时引导' },
 ];
 
+const CHAT_BUSY_OPTIONS = [{ value: '', label: '跟随全局策略' }, ...BUSY_OPTIONS];
+
 const ACCESS_OPTIONS = [
   { value: 'all', label: '全部成员' },
   { value: 'allowlist', label: '仅白名单' },
@@ -142,7 +144,10 @@ export function BotView({ connection, snapshot, openSession, onRefresh, onNotify
     }
     setWorkerDrafts((prev) => ({
       ...prev,
-      [binding.chatId]: workerToDraft(binding.worker ?? (binding.nextWorkspace ? { workspace: binding.nextWorkspace } : null)),
+      [binding.chatId]: {
+        ...workerToDraft(binding.worker ?? (binding.nextWorkspace ? { workspace: binding.nextWorkspace } : null)),
+        busyMode: binding.busyMode ?? '',
+      },
     }));
     setOpenWorkerId(binding.chatId);
   };
@@ -150,7 +155,7 @@ export function BotView({ connection, snapshot, openSession, onRefresh, onNotify
   const updateChatWorkerDraft = (chatId, key, val) => {
     setWorkerDrafts((prev) => ({
       ...prev,
-      [chatId]: { ...(prev[chatId] ?? workerToDraft(null)), [key]: val },
+      [chatId]: { ...workerToDraft(null), busyMode: '', ...(prev[chatId] ?? {}), [key]: val },
     }));
   };
 
@@ -348,34 +353,43 @@ export function BotView({ connection, snapshot, openSession, onRefresh, onNotify
                 ...(b.sessionId && !sess ? [{ value: b.sessionId, label: b.sessionId }] : []),
                 ...sessionBaseOptions,
               ];
-              const overrideCount = countWorkerOverrides(b.worker);
-              const overridePills = summarizeWorkerOverrides(b.worker, catalogs);
+              const overrideCount = countWorkerOverrides(b.worker) + Number(Boolean(b.busyMode));
+              const workerSummary = [
+                ...summarizeWorkerOverrides(b.worker, catalogs),
+                BUSY_OPTIONS.find((option) => option.value === b.busyMode)?.label,
+              ].filter(Boolean).join(' · ');
               const expanded = openWorkerId === b.chatId;
               const activeTime = formatActiveTime(b.lastActiveAt || b.updatedAt);
-              const draft = workerDrafts[b.chatId] ?? workerToDraft(b.worker);
+              const draft = workerDrafts[b.chatId] ?? { ...workerToDraft(b.worker), busyMode: b.busyMode ?? '' };
 
               return (
                 <article key={b.chatId} className="fim-chat-card" data-expanded={expanded ? 'true' : undefined}>
-                  <div className="fim-chat-head">
-                    <div className="fim-chat-meta">
-                      <div className="fim-chat-title-row">
-                        <span className="fim-chat-title">{b.title || '未命名会话'}</span>
-                        <span className="fim-chip fim-chip-sm">{b.chatType === 'p2p' ? '私聊' : '群聊'}</span>
-                        {activeTime && <span className="fim-muted">活跃 {activeTime}</span>}
-                      </div>
-                      <div className="fim-chat-sub">
-                        <code>{b.chatId}</code>
-                        {overridePills.length > 0 && (
-                          <div className="fim-worker-pills">
-                            {overridePills.map((text) => (
-                              <span key={text} className="fim-worker-pill">{text}</span>
-                            ))}
-                          </div>
-                        )}
-                      </div>
+                  <div className="fim-chat-head fim-chat-head-compact">
+                    <div className="fim-chat-title-row">
+                      <span className="fim-chat-title" title={`${b.title || '未命名会话'}\n${b.chatId}`}>{b.title || '未命名会话'}</span>
+                      <span className="fim-chip fim-chip-sm">{b.chatType === 'p2p' ? '私聊' : '群聊'}</span>
                     </div>
 
-                    <div className="fim-row">
+                    <span className="fim-muted fim-chat-activity">{activeTime ? `活跃 ${activeTime}` : ''}</span>
+
+                    <div className="fim-bot-chat-target">
+                      <Select
+                        size="sm"
+                        value={b.sessionId ?? ''}
+                        options={rowSessionOptions}
+                        searchable
+                        ariaLabel="目标会话"
+                        onChange={(val) => run(`bind:${b.chatId}`, async () => {
+                          await callRpc(connection, 'binding.set', val
+                            ? { action: 'bind', chatId: b.chatId, sessionId: val, chatType: b.chatType }
+                            : { action: 'unbind', chatId: b.chatId });
+                          onNotify('ok', val ? '已切换绑定' : '已解绑');
+                          await onRefresh();
+                        })}
+                      />
+                    </div>
+
+                    <div className="fim-row fim-chat-actions">
                       <SkillPicker
                         selected={chatBoundSkills[b.chatId] ?? []}
                         allSkills={allSkillNames}
@@ -394,10 +408,11 @@ export function BotView({ connection, snapshot, openSession, onRefresh, onNotify
                       <button
                         type="button"
                         className={`fim-btn fim-btn-sm ${expanded || overrideCount > 0 ? 'fim-btn-soft' : 'fim-btn-ghost'}`}
+                        title={workerSummary || undefined}
                         onClick={() => toggleChatWorker(b)}
                       >
                         <Icon name="sliders" size={12} />
-                        <span>{overrideCount > 0 ? `Worker ${overrideCount}` : 'Worker'}</span>
+                        <span>设置</span>
                       </button>
                       {b.sessionId && typeof openSession === 'function' && (
                         <button type="button" className="fim-btn fim-btn-sm" onClick={() => openSession(b.sessionId)}>
@@ -405,40 +420,6 @@ export function BotView({ connection, snapshot, openSession, onRefresh, onNotify
                           <span>打开</span>
                         </button>
                       )}
-                      {b.sessionId && (
-                        <button
-                          type="button"
-                          className="fim-btn fim-btn-sm fim-btn-danger"
-                          onClick={() => run(`unbind:${b.chatId}`, async () => {
-                            await callRpc(connection, 'binding.set', { action: 'unbind', chatId: b.chatId });
-                            onNotify('ok', '已解绑');
-                            await onRefresh();
-                          })}
-                        >
-                          解绑
-                        </button>
-                      )}
-                    </div>
-                  </div>
-
-                  <div className="fim-chat-controls">
-                    <div className="fim-row" style={{ flex: 1, minWidth: 220 }}>
-                      <span className="fim-muted" style={{ flex: 'none' }}>目标会话</span>
-                      <Select
-                        size="sm"
-                        style={{ flex: 1, maxWidth: 360 }}
-                        value={b.sessionId ?? ''}
-                        options={rowSessionOptions}
-                        searchable
-                        ariaLabel="绑定 Session"
-                        onChange={(val) => run(`bind:${b.chatId}`, async () => {
-                          await callRpc(connection, 'binding.set', val
-                            ? { action: 'bind', chatId: b.chatId, sessionId: val, chatType: b.chatType }
-                            : { action: 'unbind', chatId: b.chatId });
-                          onNotify('ok', val ? '已切换绑定' : '已解绑');
-                          await onRefresh();
-                        })}
-                      />
                     </div>
                   </div>
 
@@ -456,7 +437,7 @@ export function BotView({ connection, snapshot, openSession, onRefresh, onNotify
                             className="fim-btn fim-btn-sm fim-btn-ghost"
                             disabled={busy === `worker:${b.chatId}`}
                             onClick={() => run(`worker:${b.chatId}`, async () => {
-                              await callRpc(connection, 'binding.set', { action: 'worker', chatId: b.chatId, worker: null });
+                              await callRpc(connection, 'binding.set', { action: 'worker', chatId: b.chatId, worker: null, busyMode: null });
                               setOpenWorkerId(null);
                               onNotify('ok', '已恢复跟随默认策略');
                               await onRefresh();
@@ -477,6 +458,16 @@ export function BotView({ connection, snapshot, openSession, onRefresh, onNotify
                         defaultLabel="跟随全局策略"
                       />
 
+                      <div className="fim-field">
+                        <span className="fim-label">繁忙处理</span>
+                        <Segmented
+                          value={draft.busyMode ?? ''}
+                          options={CHAT_BUSY_OPTIONS}
+                          onChange={(value) => updateChatWorkerDraft(b.chatId, 'busyMode', value)}
+                          ariaLabel="单会话繁忙处理"
+                        />
+                      </div>
+
                       <div className="fim-row" style={{ justifyContent: 'flex-end' }}>
                         <button type="button" className="fim-btn fim-btn-sm fim-btn-ghost" onClick={() => setOpenWorkerId(null)}>
                           取消
@@ -491,6 +482,7 @@ export function BotView({ connection, snapshot, openSession, onRefresh, onNotify
                               action: 'worker',
                               chatId: b.chatId,
                               worker: payload,
+                              busyMode: draft.busyMode || null,
                             });
                             setOpenWorkerId(null);
                             onNotify('ok', '单会话 Worker 配置已生效');
@@ -552,7 +544,7 @@ export function BotView({ connection, snapshot, openSession, onRefresh, onNotify
               </div>
             )}
             <div className="fim-field" style={form.groupAccess !== 'allowlist' ? { gridColumn: '1 / -1' } : undefined}>
-              <span className="fim-label">管理员 Open ID <Tip text="审批卡片与群管理指令权限；留空则私聊本人可操作" /></span>
+              <span className="fim-label">管理员 Open ID <Tip text="Bot 审批私发给名单第一位；留空时发回原会话，仅私聊可审批" /></span>
               <input className="fim-input" placeholder="ou_...（多个用逗号分隔）" value={form.managers.replace(/\n/g, ', ')} onChange={(e) => set('managers', e.target.value)} disabled={!app} />
             </div>
           </div>

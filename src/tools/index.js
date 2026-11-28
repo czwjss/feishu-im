@@ -16,21 +16,29 @@ export { createImTool, normalizeMentions, sanitizeCardMarkdown, sniffImageMediaT
 export { createDocsTool } from './docs.js';
 export { createRawApiTool } from './raw-api.js';
 
-export function createFeishuTools({ core, harness = null }) {
+export function createFeishuTools({ core, harness = null, avatarSendTracker = null }) {
   return [
     createContactTool({ core, harness }),
-    createImTool({ core, harness }),
+    createImTool({ core, harness, avatarSendTracker }),
     createDocsTool({ core, harness }),
     createRawApiTool({ core, harness }),
   ];
 }
 
-export function registerFeishuTools(toolsRegistry, { core, harness = null }) {
+export function registerFeishuTools(toolsRegistry, { core, harness = null, avatarSendTracker = null, logger = console }) {
   if (!toolsRegistry || typeof toolsRegistry.register !== 'function') return [];
   const isConfigured = () => Boolean(core.configStore.app);
-  const tools = createFeishuTools({ core, harness });
+  const tools = createFeishuTools({ core, harness, avatarSendTracker });
+  const registered = [];
   for (const tool of tools) {
-    toolsRegistry.register(tool, { when: isConfigured });
+    try {
+      toolsRegistry.register(tool, { when: isConfigured });
+      registered.push(tool);
+    } catch (err) {
+      logger?.error?.(
+        `[feishu-im] failed to register tool "${tool?.name ?? 'unknown'}" (DSH tool contract mismatch?): ${err?.message ?? String(err)}`,
+      );
+    }
   }
-  return tools;
+  return registered;
 }

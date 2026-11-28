@@ -847,13 +847,6 @@ export const CONSOLE_CSS = `
   gap: 10px;
   flex-wrap: wrap;
 }
-.fim-chat-meta {
-  display: flex;
-  flex-direction: column;
-  gap: 4px;
-  min-width: 0;
-  flex: 1;
-}
 .fim-chat-title-row {
   display: flex;
   align-items: center;
@@ -869,13 +862,10 @@ export const CONSOLE_CSS = `
   white-space: nowrap;
   max-width: 300px;
 }
-.fim-chat-sub {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  flex-wrap: wrap;
+.fim-chat-error {
   font-size: 11.5px;
-  color: var(--fim-muted);
+  color: var(--fim-err);
+  overflow-wrap: anywhere;
 }
 .fim-chat-controls {
   display: flex;
@@ -884,23 +874,33 @@ export const CONSOLE_CSS = `
   gap: 10px;
   flex-wrap: wrap;
 }
-.fim-worker-pills {
-  display: flex;
+.fim-chat-head-compact {
   align-items: center;
-  gap: 5px;
-  flex-wrap: wrap;
+  justify-content: flex-start;
+  gap: 8px 14px;
 }
-.fim-worker-pill {
-  display: inline-flex;
-  align-items: center;
-  gap: 4px;
-  padding: 1px 7px;
-  height: 20px;
-  border-radius: 6px;
-  font-size: 11px;
-  font-weight: 520;
-  background: var(--fim-brand-soft);
-  color: var(--fim-brand);
+.fim-chat-head-compact .fim-chat-title-row {
+  flex: 0 1 180px;
+  flex-wrap: nowrap;
+}
+.fim-chat-head-compact .fim-chat-title {
+  flex: 1;
+  min-width: 0;
+  max-width: none;
+}
+.fim-chat-head-compact .fim-chat-title-row > .fim-chip {
+  flex: none;
+}
+.fim-chat-activity {
+  flex: 0 0 112px;
+  white-space: nowrap;
+}
+.fim-bot-chat-target {
+  flex: 0 1 360px;
+  min-width: 0;
+}
+.fim-chat-actions {
+  margin-inline-start: auto;
 }
 .fim-chat-worker-box {
   padding: 12px 13px;

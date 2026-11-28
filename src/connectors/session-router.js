@@ -1,9 +1,15 @@
 /**
  * Chat <-> DSH Session routing, binding persistence, and minimal per-session source context.
  */
-import { readFile } from 'node:fs/promises';
-import { join } from 'node:path';
-import { JsonStore } from '../core/store.js';
+import { BUSY_MODES, JsonStore } from '../core/store.js';
+import {
+  applyLiveWorkerConfig,
+  normalizeWorkerOverride,
+  provisionWorkerSession,
+  resolveEffectiveWorker,
+} from './worker-session.js';
+
+export { normalizeWorkerOverride };
 
 export function isPlaceholderTitle(title) {
   const s = typeof title === 'string' ? title.trim() : '';
@@ -18,32 +24,6 @@ function cleanDisplayTitle(title) {
 
 function cleanStr(v) {
   return typeof v === 'string' && v.trim() ? v.trim() : null;
-}
-
-function normalizeModelOverride(v) {
-  if (!v || typeof v !== 'object') return null;
-  const provider = cleanStr(v.provider);
-  const model = cleanStr(v.model);
-  if (!provider || !model) return null;
-  const reasoningEffort = cleanStr(v.reasoningEffort);
-  return Object.freeze({ provider, model, ...(reasoningEffort ? { reasoningEffort } : {}) });
-}
-
-export function normalizeWorkerOverride(raw) {
-  if (!raw || typeof raw !== 'object') return null;
-  const workspace = cleanStr(raw.workspace);
-  const model = normalizeModelOverride(raw.model);
-  const reasoningEffort = cleanStr(raw.reasoningEffort) ?? model?.reasoningEffort ?? null;
-  const permissionPreset = cleanStr(raw.permissionPreset);
-  const agentPreset = cleanStr(raw.agentPreset);
-  if (!workspace && !model && !reasoningEffort && !permissionPreset && !agentPreset) return null;
-  return Object.freeze({
-    workspace,
-    model,
-    reasoningEffort,
-    permissionPreset,
-    agentPreset,
-  });
 }
 
 function normalizeBindingsDoc(raw) {
@@ -64,6 +44,7 @@ function normalizeBindingsDoc(raw) {
         chatType: entry.chatType === 'group' ? 'group' : 'p2p',
         title: typeof entry.title === 'string' ? entry.title : '',
         nextWorkspace,
+        busyMode: entry.busyMode === BUSY_MODES.QUEUE || entry.busyMode === BUSY_MODES.STEER ? entry.busyMode : null,
         worker: worker ?? (nextWorkspace ? normalizeWorkerOverride({ workspace: nextWorkspace }) : null),
         updatedAt,
         lastActiveAt,
@@ -85,17 +66,6 @@ export class SessionRouter {
     this.#configStore = configStore;
     this.#harness = harness;
     this.#dshHome = dshHome;
-  }
-
-  async #readDefaultWorkspaceId() {
-    if (!this.#dshHome) return null;
-    try {
-      const raw = JSON.parse(await readFile(join(this.#dshHome, 'storages', 'workspace.json'), 'utf8'));
-      const id = raw?.global?.defaultWorkspaceId;
-      return typeof id === 'string' && id ? id : null;
-    } catch {
-      return null;
-    }
   }
 
   async load() {
@@ -140,6 +110,7 @@ export class SessionRouter {
         chatType: chatType || existing?.chatType || 'p2p',
         title: title || existing?.title || '',
         nextWorkspace: existing?.nextWorkspace ?? null,
+        busyMode: existing?.busyMode ?? null,
         worker: existing?.worker ?? null,
         updatedAt: nowIso,
         lastActiveAt: Date.now(),
@@ -157,7 +128,7 @@ export class SessionRouter {
       version: 1,
       chats: {
         ...prev.chats,
-        [chatId]: { ...existing, sessionId: null, updatedAt: new Date().toISOString() },
+        [chatId]: { ...prev.chats[chatId], sessionId: null, updatedAt: new Date().toISOString() },
       },
     }));
     return this.getBinding(chatId);
@@ -172,7 +143,7 @@ export class SessionRouter {
       chats: {
         ...prev.chats,
         [chatId]: {
-          ...existing,
+          ...(prev.chats[chatId] ?? existing),
           nextWorkspace: cleanWs,
           worker: mergedWorker,
           updatedAt: new Date().toISOString(),
@@ -182,7 +153,7 @@ export class SessionRouter {
     return this.getBinding(chatId);
   }
 
-  async setChatWorker(chatId, workerPatch) {
+  async setChatWorker(chatId, workerPatch, { busyMode } = {}) {
     const existing = this.getBinding(chatId) ?? { chatId, sessionId: null, chatType: 'p2p', title: '' };
     const nextWorker = workerPatch === null ? null : normalizeWorkerOverride(workerPatch);
     await this.#store.update((prev) => ({
@@ -190,8 +161,9 @@ export class SessionRouter {
       chats: {
         ...prev.chats,
         [chatId]: {
-          ...existing,
+          ...(prev.chats[chatId] ?? existing),
           worker: nextWorker,
+          ...(busyMode === undefined ? {} : { busyMode }),
           nextWorkspace: nextWorker?.workspace ?? null,
           updatedAt: new Date().toISOString(),
         },
@@ -199,20 +171,12 @@ export class SessionRouter {
     }));
     const updated = this.getBinding(chatId);
     // Apply live model/reasoning/permission immediately if a live Session is bound
-    if (updated?.sessionId && !this.#harness.isSessionArchived(updated.sessionId)) {
-      const app = this.#configStore.app;
-      const effectiveModel = nextWorker?.model ?? app?.model ?? null;
-      const effectiveEffort = nextWorker?.reasoningEffort ?? nextWorker?.model?.reasoningEffort ?? app?.reasoningEffort ?? app?.model?.reasoningEffort ?? null;
-      if (effectiveModel || effectiveEffort) {
-        const sel = effectiveModel
-          ? { ...effectiveModel, ...(effectiveEffort ? { reasoningEffort: effectiveEffort } : {}) }
-          : { reasoningEffort: effectiveEffort };
-        await this.#harness.selectModel?.(updated.sessionId, sel).catch(() => undefined);
-      }
-      const effectivePerm = nextWorker?.permissionPreset ?? app?.permissionPreset ?? null;
-      if (effectivePerm) {
-        await this.#harness.setPermission?.(updated.sessionId, effectivePerm).catch(() => undefined);
-      }
+    if (updated?.sessionId) {
+      await applyLiveWorkerConfig({
+        harness: this.#harness,
+        sessionId: updated.sessionId,
+        worker: resolveEffectiveWorker(nextWorker, this.#configStore.app),
+      });
     }
     return updated;
   }
@@ -225,7 +189,7 @@ export class SessionRouter {
       chats: {
         ...prev.chats,
         [chatId]: {
-          ...existing,
+          ...(prev.chats[chatId] ?? existing),
           lastActiveAt: Date.now(),
         },
       },
@@ -242,7 +206,7 @@ export class SessionRouter {
       chats: {
         ...prev.chats,
         [chatId]: {
-          ...existing,
+          ...(prev.chats[chatId] ?? existing),
           title: clean,
           updatedAt: new Date().toISOString(),
         },
@@ -262,44 +226,28 @@ export class SessionRouter {
     if (existing?.sessionId && !this.#harness.isSessionArchived(existing.sessionId)) {
       if (resolvedName && isPlaceholderTitle(existing.title)) {
         await this.updateTitle(chatId, resolvedName);
-        await this.#harness.renameSession(existing.sessionId, `飞书 · ${resolvedName}`).catch(() => undefined);
+        await this.#harness.renameSession(existing.sessionId, resolvedName).catch(() => undefined);
       }
       await this.touchActivity(chatId);
       return existing.sessionId;
     }
 
-    const app = this.#configStore.app;
-    const cw = existing?.worker ?? null;
-    const workspacePath = cw?.workspace ?? existing?.nextWorkspace ?? app?.workspace ?? null;
-    const workspaceId = workspacePath
-      ? await this.#harness.ensureWorkspace(workspacePath).catch(() => null)
-      : await this.#readDefaultWorkspaceId();
-
-    const agentPreset = cw?.agentPreset ?? app?.agentPreset ?? null;
-    const sessionId = await this.#harness.createSession({
-      ...(workspaceId ? { workspaceId } : {}),
-      ...(workspacePath && !workspaceId ? { cwd: workspacePath } : {}),
-      ...(agentPreset ? { agentPreset } : {}),
-    });
-
+    const worker = resolveEffectiveWorker(
+      existing?.worker,
+      existing?.nextWorkspace ? { workspace: existing.nextWorkspace } : null,
+      this.#configStore.app,
+    );
     const existingClean = cleanDisplayTitle(existing?.title);
     const displayName = resolvedName || existingClean;
-    const bindingTitle = displayName || `飞书会话 · ${chatId.slice(-6)}`;
-    const sessionTitle = displayName ? `飞书 · ${displayName}` : bindingTitle;
+    const bindingTitle = displayName || chatId;
+    const sessionTitle = displayName || chatId.slice(-6);
 
-    await this.#harness.renameSession(sessionId, sessionTitle).catch(() => undefined);
-    const effectiveModel = cw?.model ?? app?.model ?? null;
-    const effectiveEffort = cw?.reasoningEffort ?? cw?.model?.reasoningEffort ?? app?.reasoningEffort ?? app?.model?.reasoningEffort ?? null;
-    if (effectiveModel || effectiveEffort) {
-      const sel = effectiveModel
-        ? { ...effectiveModel, ...(effectiveEffort ? { reasoningEffort: effectiveEffort } : {}) }
-        : { reasoningEffort: effectiveEffort };
-      await this.#harness.selectModel(sessionId, sel).catch(() => undefined);
-    }
-    const effectivePerm = cw?.permissionPreset ?? app?.permissionPreset ?? null;
-    if (effectivePerm) {
-      await this.#harness.setPermission(sessionId, effectivePerm).catch(() => undefined);
-    }
+    const sessionId = await provisionWorkerSession({
+      harness: this.#harness,
+      dshHome: this.#dshHome,
+      worker,
+      title: sessionTitle,
+    });
 
     await this.bind(chatId, sessionId, { chatType, title: bindingTitle });
     return sessionId;
@@ -310,15 +258,21 @@ export class SessionRouter {
     this.#lastSourceBySession.set(sessionId, meta);
   }
 
+  getInboundSource(sessionId) {
+    return sessionId ? (this.#lastSourceBySession.get(sessionId) ?? null) : null;
+  }
+
   /**
    * Build clean Markdown session context strictly scoped to the active Feishu Bot Session.
    * Returns empty string for non-Feishu sessions (zero pollution).
    */
   contextForSession(sessionId) {
-    const meta = this.#lastSourceBySession.get(sessionId);
-    if (!meta) return '';
+    const mem = this.#lastSourceBySession.get(sessionId);
+    const persisted = mem ? this.getBinding(mem.chatId) : this.findChatBySession(sessionId);
+    if (!mem && !persisted) return '';
+    const meta = mem ?? { chatId: persisted.chatId, chatType: persisted.chatType };
     const app = this.#configStore.app;
-    const bindingTitle = cleanDisplayTitle(this.getBinding(meta.chatId)?.title);
+    const bindingTitle = cleanDisplayTitle(persisted?.title ?? this.getBinding(meta.chatId)?.title);
     const channelKind = meta.chatType === 'group' ? 'Group' : 'P2P';
     const channelLabel = bindingTitle
       ? `${channelKind} · ${bindingTitle} (\`${meta.chatId}\`)`
@@ -346,7 +300,7 @@ export class SessionRouter {
       `- Channel: ${channelLabel}`,
       ...(senderLabel ? [`- Sender: ${senderLabel}`] : []),
       ...(meta.messageId ? [`- Message: \`${meta.messageId}\`${msgExtras.length ? ` (${msgExtras.join(', ')})` : ''}`] : []),
-      '- Delivery: Your direct reply streams to this chat automatically; call `feishu_im` only for other chats or interactive cards.',
+      '- Delivery: Reply directly in Markdown to stream as a native CardKit card; call `feishu_im` for other chats or custom Card 2.0 layouts.',
       ...(uniqueSkills.length ? [`- Priority skills: ${uniqueSkills.map((s) => `\`${s}\``).join(', ')}`] : []),
     ];
     return lines.join('\n');

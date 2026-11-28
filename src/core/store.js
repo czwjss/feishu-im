@@ -188,8 +188,9 @@ function cleanSkillList(value, limit = 20) {
 }
 
 function normalizeBoundSkills(value) {
-  if (!value || typeof value !== 'object') return Object.freeze({ default: Object.freeze([]), chats: Object.freeze({}) });
+  if (!value || typeof value !== 'object') value = {};
   const def = Object.freeze(cleanSkillList(value.default, 20));
+  const avatarDefault = Object.freeze(cleanSkillList(value.avatarDefault ?? value.default, 20));
   const chats = {};
   if (value.chats && typeof value.chats === 'object') {
     for (const [chatId, skills] of Object.entries(value.chats)) {
@@ -199,7 +200,7 @@ function normalizeBoundSkills(value) {
       if (list.length) chats[id] = Object.freeze(list);
     }
   }
-  return Object.freeze({ default: def, chats: Object.freeze(chats) });
+  return Object.freeze({ default: def, avatarDefault, chats: Object.freeze(chats) });
 }
 
 export function normalizeAppConfig(value) {
@@ -275,6 +276,14 @@ export class AppConfigStore {
       },
     }));
     return doc.app;
+  }
+
+  async updateBoundSkills(update) {
+    const doc = await this.#store.update((prev) => {
+      if (!prev.app) throw new Error('请先完成飞书应用接入，再绑定会话默认技能');
+      return { ...prev, app: { ...prev.app, boundSkills: update(prev.app.boundSkills) } };
+    });
+    return doc.app.boundSkills;
   }
 
   async resolveSecret() {

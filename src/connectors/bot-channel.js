@@ -9,12 +9,20 @@ import * as lark from '@larksuiteoapi/node-sdk';
 import { mkdir, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { ACCESS_MODES, BRANDS } from '../core/store.js';
-import { sanitizeCardMarkdown, sniffImageMediaType } from '../tools/im.js';
+import {
+  fetchQuotedMessageSummary,
+  formatQuotedMessage,
+  sanitizeCardMarkdown,
+  sniffImageMediaType,
+} from '../core/message-codec.js';
 import { withTurnReaction } from './reaction.js';
 import { isPlaceholderTitle } from './session-router.js';
+import { TurnStreamManager } from './turn-stream.js';
 
 const MAX_INBOUND_IMAGE_BYTES = 10 * 1024 * 1024;
 const STREAM_CHUNK_FALLBACK_LIMIT = 3_500;
+const POSITIVE_TITLE_CACHE_MS = 10 * 60_000;
+const NEGATIVE_TITLE_CACHE_MS = 2 * 60_000;
 
 /**
  * Simple async queue turning push-based DSH stream chunks into a pullable producer
@@ -68,19 +76,23 @@ export class BotConnector {
   #harness;
   #router;
   #interactions;
+  #avatarStore;
   #channelFactory;
   #logger;
   #channel = null;
   #state = 'stopped';
   #lastError = null;
-  #activeTurns = new Map(); // sessionId -> { chatId, messageId, pump, streamPromise, started }
-  #titleCache = new Map(); // chatId -> { title, expiresAt }
+  #streams = new TurnStreamManager();
+  #submitChains = new Map(); // chatId -> Promise (serializes prompt submission only, not turn completion)
+  #resetTimes = new Map(); // chatId -> creation time of its latest /new
+  #titleCache = new Map();   // chatId -> { title, expiresAt }
 
   constructor({
     core,
     harness,
     router,
     interactions,
+    avatarStore = null,
     channelFactory = (opts) => lark.createLarkChannel(opts),
     logger = console,
   }) {
@@ -88,6 +100,7 @@ export class BotConnector {
     this.#harness = harness;
     this.#router = router;
     this.#interactions = interactions;
+    this.#avatarStore = avatarStore;
     this.#channelFactory = channelFactory;
     this.#logger = logger;
   }
@@ -105,32 +118,32 @@ export class BotConnector {
       botName: this.#channel?.botIdentity?.name ?? app?.botName ?? null,
       botOpenId: this.#channel?.botIdentity?.openId ?? app?.botOpenId ?? null,
       ws,
-      activeTurns: this.#activeTurns.size,
+      activeTurns: this.#streams.activeCount,
       pendingInteractions: this.#interactions?.pendingCount ?? 0,
       lastError: this.#lastError,
     };
   }
 
-  canManage({ chatType, openId }) {
+  canManage({ chatType, openId, allowTargetOpenId = false }) {
+    if (allowTargetOpenId && openId) return true;
     const managers = this.#core.configStore.app?.access?.managers ?? [];
     if (managers.length > 0) return managers.includes(openId);
     return chatType === 'p2p';
   }
 
-  #buildPolicy(app) {
-    const access = app?.access ?? {};
+  #buildPolicy() {
+    // Group allowlist filtering (by sender Open ID or chat ID) and bot-message filtering
+    // are enforced in `#onMessage` because SDK's `groupAllowlist` only compares `chatId`.
     return {
       dmMode: 'open',
       requireMention: true,
       respondToMentionAll: false,
-      ...(access.group === ACCESS_MODES.ALLOWLIST ? { groupAllowlist: [...(access.allowOpenIds ?? [])] } : {}),
     };
   }
 
   syncPolicy() {
-    const app = this.#core.configStore.app;
-    if (this.#channel && app && typeof this.#channel.updatePolicy === 'function') {
-      this.#channel.updatePolicy(this.#buildPolicy(app));
+    if (this.#channel && typeof this.#channel.updatePolicy === 'function') {
+      this.#channel.updatePolicy(this.#buildPolicy());
     }
   }
 
@@ -152,12 +165,14 @@ export class BotConnector {
       domain: app.brand === BRANDS.LARK ? lark.Domain.Lark : lark.Domain.Feishu,
       source: 'dsh-feishu-im',
       loggerLevel: lark.LoggerLevel.warn,
+      includeRawEvent: true,
       safety: {
         dedup: { ttl: 5 * 60_000, maxEntries: 5_000 },
-        chatQueue: { enabled: true },
+        // Disable SDK chatQueue so `/stop` and `busyMode: 'steer'` enter immediately while a turn is streaming.
+        chatQueue: { enabled: false },
         batch: { text: { delayMs: 400, maxMessages: 6 } },
       },
-      policy: this.#buildPolicy(app),
+      policy: this.#buildPolicy(),
       outbound: {
         streamMaxElementChars: 30_000,
         streamThrottleMs: 180,
@@ -174,13 +189,10 @@ export class BotConnector {
 
     await channel.connect();
 
-    // Wire synchronous `card.action.trigger` handler on the underlying dispatcher so
-    // Card 2.0 approval & form question clicks return `{ toast, card }` within 3s.
-    if (channel.dispatcher && typeof channel.dispatcher.register === 'function') {
-      channel.dispatcher.register({
-        'card.action.trigger': async (raw) => this.#interactions.handleCardTrigger(raw),
-      });
-    } else if (typeof channel.on === 'function') {
+    // Wire Card 2.0 approval & form question button clicks through LarkChannel's native
+    // `cardAction` event (LarkChannel already registers `card.action.trigger` on `dispatcher`,
+    // so registering it again throws "this card.action.trigger handle is registered").
+    if (typeof channel.on === 'function') {
       channel.on('cardAction', async (evt) => {
         const resp = this.#interactions.handleCardTrigger(evt?.raw ?? evt);
         if (resp?.card?.data && evt?.messageId) {
@@ -203,10 +215,9 @@ export class BotConnector {
   }
 
   async stop() {
-    for (const turn of this.#activeTurns.values()) {
-      turn.pump.finish();
-    }
-    this.#activeTurns.clear();
+    this.#streams.dispose();
+    this.#submitChains.clear();
+    this.#resetTimes.clear();
     if (this.#channel) {
       await this.#channel.disconnect().catch(() => undefined);
       this.#channel = null;
@@ -218,9 +229,26 @@ export class BotConnector {
     return this.start();
   }
 
-  async sendCard(chatId, card) {
+  async sendCard(target, card) {
     if (!this.#channel) throw new Error('Bot channel is not connected');
-    const res = await this.#channel.send(chatId, { card });
+    if (target && typeof target === 'object' && target.openId) {
+      const res = await this.#core.client.request({
+        method: 'POST',
+        path: '/open-apis/im/v1/messages',
+        params: { receive_id_type: 'open_id' },
+        data: {
+          receive_id: target.openId,
+          msg_type: 'interactive',
+          content: JSON.stringify(card),
+        },
+        identity: 'bot',
+      });
+      return {
+        messageId: res?.data?.message_id ?? '',
+        chatId: res?.data?.chat_id ?? '',
+      };
+    }
+    const res = await this.#channel.send(target, { card });
     return res?.messageId ?? '';
   }
 
@@ -286,7 +314,7 @@ export class BotConnector {
           title = clean(res?.data?.name);
         } catch {}
       }
-      if (!title && this.#core.userAuth?.isAuthorized?.()) {
+      if (!title && this.#core.userAuth?.status?.()?.authorized) {
         try {
           const res = await this.#core.client.request({
             method: 'GET',
@@ -298,14 +326,16 @@ export class BotConnector {
       }
     }
 
-    if (title) {
-      this.#titleCache.set(chatId, { title, expiresAt: Date.now() + 10 * 60_000 });
-    }
+    this.#titleCache.set(chatId, {
+      title,
+      expiresAt: Date.now() + (title ? POSITIVE_TITLE_CACHE_MS : NEGATIVE_TITLE_CACHE_MS),
+    });
     return title;
   }
 
   /**
-   * Discover selectable Feishu groups (Bot joined) and P2P contacts for manual binding.
+   * Discover selectable Feishu chats reachable by the Bot (existing Bot bindings + Bot-joined groups).
+   * Intentionally excludes human-to-human P2P chats that the Bot cannot send/receive in.
    */
   async discoverBindTargets({ query = '' } = {}) {
     if (!this.#core?.configStore?.app) return [];
@@ -349,29 +379,6 @@ export class BotConnector {
       }
     } catch {}
 
-    // 3. When user identity is authorized, include user's active P2P/group chats (deduped)
-    if (this.#core.userAuth?.isAuthorized?.()) {
-      try {
-        const res = await this.#core.client.request({
-          method: 'GET',
-          path: '/open-apis/im/v1/chats',
-          params: { sort_type: 'ByActiveTimeDesc', page_size: 50 },
-          identity: 'user',
-        });
-        for (const item of res?.data?.items ?? []) {
-          const chatId = item?.chat_id;
-          if (!chatId) continue;
-          const chatType = item?.chat_mode === 'group' ? 'group' : 'p2p';
-          put({
-            chatId,
-            title: item?.name || chatId,
-            chatType,
-            source: chatType === 'p2p' ? 'user_p2p' : 'user_group',
-          });
-        }
-      } catch {}
-    }
-
     const list = [...map.values()];
     if (!q) return list.slice(0, 50);
     return list.filter((it) => (
@@ -385,8 +392,12 @@ export class BotConnector {
     if (!['/new', '/stop', '/status'].includes(cmd)) return false;
 
     if (cmd === '/new') {
+      this.#resetTimes.set(msg.chatId, msg.createTime || Date.now());
       const prev = this.#router.getBinding(msg.chatId);
-      if (prev?.sessionId) await this.#harness.cancel(prev.sessionId).catch(() => undefined);
+      if (prev?.sessionId) {
+        await this.#harness.cancel(prev.sessionId).catch(() => undefined);
+        this.#streams.cancelSession(prev.sessionId);
+      }
       await this.#router.unbind(msg.chatId);
       await this.#channel.send(msg.chatId, { text: '已开启全新会话，请直接发送你的问题。' }, { replyTo: msg.messageId });
       return true;
@@ -396,7 +407,7 @@ export class BotConnector {
       const binding = this.#router.getBinding(msg.chatId);
       if (binding?.sessionId) {
         await this.#harness.cancel(binding.sessionId).catch(() => undefined);
-        this.#finalizeTurn(binding.sessionId);
+        this.#streams.cancelSession(binding.sessionId);
         await this.#channel.send(msg.chatId, { text: '已停止当前任务。' }, { replyTo: msg.messageId });
       } else {
         await this.#channel.send(msg.chatId, { text: '当前没有正在运行的任务。' }, { replyTo: msg.messageId });
@@ -417,6 +428,16 @@ export class BotConnector {
   async #prepareInboundParts(msg) {
     const parts = [];
     const textLines = [];
+
+    // Resolve quoted/replied message content (including CardKit 2.0 raw_card_content)
+    // so the model always sees what the user is referring to, even if it was sent via a tool.
+    const replyToId = msg.replyToMessageId || msg.raw?.message?.parent_id || '';
+    if (replyToId) {
+      const quote = await fetchQuotedMessageSummary(this.#core?.client, replyToId, { identity: 'bot' });
+      const formattedQuote = formatQuotedMessage(quote);
+      if (formattedQuote) textLines.push(`${formattedQuote}\n`);
+    }
+
     if (msg.content?.trim()) textLines.push(msg.content.trim());
 
     for (const res of msg.resources ?? []) {
@@ -454,9 +475,40 @@ export class BotConnector {
     return parts.length ? parts : [{ type: 'text', text: '(空消息)' }];
   }
 
+  #enqueueSubmit(chatId, fn) {
+    const prev = this.#submitChains.get(chatId) ?? Promise.resolve();
+    const run = prev.catch(() => undefined).then(fn);
+    const cleanup = run.finally(() => {
+      if (this.#submitChains.get(chatId) === cleanup) this.#submitChains.delete(chatId);
+    });
+    this.#submitChains.set(chatId, cleanup);
+    return run;
+  }
+
   async #onMessage(msg) {
     try {
       const app = this.#core.configStore.app;
+      const botOpenId = this.#channel?.botIdentity?.openId ?? app?.botOpenId ?? '';
+      if (botOpenId && msg.senderId === botOpenId) return;
+
+      // Enforce `respondToBotMessages` policy (default false to prevent bot-to-bot loops)
+      const senderType = msg.senderType ?? msg.raw?.sender?.sender_type ?? 'user';
+      if ((senderType === 'app' || senderType === 'bot') && app?.respondToBotMessages !== true) {
+        return;
+      }
+
+      // Enforce group allowlist by sender Open ID (or chat ID if configured)
+      if (msg.chatType === 'group' && app?.access?.group === ACCESS_MODES.ALLOWLIST) {
+        const allow = app.access.allowOpenIds ?? [];
+        if (!allow.includes(msg.senderId) && !allow.includes(msg.chatId)) {
+          return;
+        }
+      }
+
+      // Feishu may deliver older messages after the chat has been reset.
+      const resetAt = this.#resetTimes.get(msg.chatId);
+      if (msg.createTime > 0 && msg.createTime < resetAt) return;
+
       const text = (msg.content ?? '').trim();
       if (text.startsWith('/') && await this.#handleCommand(msg, text)) return;
 
@@ -478,29 +530,58 @@ export class BotConnector {
         senderName: msg.senderName || (msg.chatType === 'p2p' ? resolvedTitle : ''),
       });
 
+      const replyToId = msg.replyToMessageId || msg.raw?.message?.parent_id || '';
       this.#router.recordInboundSource(sessionId, {
         chatId: msg.chatId,
         chatType: msg.chatType,
         senderId: msg.senderId,
         senderName: msg.senderName || (msg.chatType === 'p2p' ? resolvedTitle : ''),
         messageId: msg.messageId,
-        replyToMessageId: msg.replyToMessageId,
+        replyToMessageId: replyToId,
         threadId: msg.threadId,
       });
 
       const parts = await this.#prepareInboundParts(msg);
-      const mode = app?.busyMode === 'steer' ? 'steer' : 'queue';
+      const isStaleAfterReset = () => {
+        const latestReset = this.#resetTimes.get(msg.chatId);
+        if (latestReset && msg.createTime > 0 && msg.createTime < latestReset) return true;
+        return this.#router.getBinding(msg.chatId)?.sessionId !== sessionId;
+      };
+      if (isStaleAfterReset()) return;
+
+      const busyMode = this.#router.getBinding(msg.chatId)?.busyMode ?? this.#core.configStore.app?.busyMode;
+      const mode = busyMode === 'steer' ? 'steer' : 'queue';
+
+      // When steering an already-active turn, inject immediately without replacing the active stream.
+      if (mode === 'steer' && this.#streams.hasActiveTurn(sessionId)) {
+        await this.#harness.prompt(sessionId, parts, { mode: 'steer' });
+        return;
+      }
 
       await withTurnReaction(
         this.#channel,
         msg.messageId,
         async () => {
-          const turn = this.#beginTurn(sessionId, {
-            chatId: msg.chatId,
-            replyTo: msg.chatType === 'group' ? msg.messageId : undefined,
+          const turn = await this.#enqueueSubmit(msg.chatId, async () => {
+            if (isStaleAfterReset()) return null;
+            if (mode === 'steer' && this.#streams.hasActiveTurn(sessionId)) {
+              await this.#harness.prompt(sessionId, parts, { mode: 'steer' });
+              return null;
+            }
+            const sink = this.#createCardKitSink({
+              chatId: msg.chatId,
+              replyTo: msg.chatType === 'group' ? msg.messageId : undefined,
+            });
+            const t = this.#streams.enqueue(sessionId, { sink, meta: { chatId: msg.chatId } });
+            try {
+              await this.#harness.prompt(sessionId, parts, { mode });
+            } catch (err) {
+              this.#streams.remove(sessionId, t);
+              throw err;
+            }
+            return t;
           });
-          await this.#harness.prompt(sessionId, parts, { mode });
-          await turn.donePromise;
+          if (turn) await turn.donePromise;
         },
         {
           enabled: app?.reactionEnabled !== false,
@@ -512,134 +593,115 @@ export class BotConnector {
     }
   }
 
-  #beginTurn(sessionId, { chatId, replyTo }) {
-    // If an older turn was somehow still open, finalize it cleanly.
-    if (this.#activeTurns.has(sessionId)) {
-      this.#finalizeTurn(sessionId);
-    }
+  #createCardKitSink({ chatId, replyTo }) {
     const pump = new StreamPump();
-    let resolveDone;
-    const donePromise = new Promise((r) => { resolveDone = r; });
+    let started = false;
+    let streamPromise = null;
 
-    const turn = {
-      sessionId,
-      chatId,
-      replyTo,
-      pump,
-      started: false,
-      streamPromise: null,
-      donePromise,
-      resolveDone,
-    };
-    this.#activeTurns.set(sessionId, turn);
-    return turn;
-  }
-
-  #ensureStreamStarted(turn) {
-    if (turn.started || !this.#channel) return;
-    turn.started = true;
-    turn.streamPromise = this.#channel.stream(
-      turn.chatId,
-      {
-        markdown: async (ctrl) => {
-          for await (const chunk of turn.pump) {
-            await ctrl.append(sanitizeCardMarkdown(chunk));
-          }
+    const ensureStarted = () => {
+      if (started || !this.#channel) return;
+      started = true;
+      streamPromise = this.#channel.stream(
+        chatId,
+        {
+          markdown: async (ctrl) => {
+            for await (const chunk of pump) {
+              await ctrl.append(sanitizeCardMarkdown(chunk));
+            }
+          },
         },
+        replyTo ? { replyTo } : undefined,
+      ).catch(async (err) => {
+        // Single-tier fallback: plain text delivery if CardKit fails
+        this.#logger.warn?.('[feishu-im] CardKit stream failed, falling back to text:', err?.message);
+        const fallback = pump.fullText.trim();
+        if (!fallback || !this.#channel) return;
+        for (let i = 0; i < fallback.length; i += STREAM_CHUNK_FALLBACK_LIMIT) {
+          await this.#channel.send(
+            chatId,
+            { text: fallback.slice(i, i + STREAM_CHUNK_FALLBACK_LIMIT) },
+            i === 0 && replyTo ? { replyTo } : undefined,
+          ).catch(() => undefined);
+        }
+      });
+    };
+
+    return {
+      onDelta: (delta) => {
+        ensureStarted();
+        pump.push(delta);
       },
-      turn.replyTo ? { replyTo: turn.replyTo } : undefined,
-    ).catch(async (err) => {
-      // Single-tier fallback: plain text delivery if CardKit fails
-      this.#logger.warn?.('[feishu-im] CardKit stream failed, falling back to text:', err?.message);
-      const fallback = turn.pump.fullText.trim();
-      if (!fallback || !this.#channel) return;
-      for (let i = 0; i < fallback.length; i += STREAM_CHUNK_FALLBACK_LIMIT) {
-        await this.#channel.send(
-          turn.chatId,
-          { text: fallback.slice(i, i + STREAM_CHUNK_FALLBACK_LIMIT) },
-          i === 0 && turn.replyTo ? { replyTo: turn.replyTo } : undefined,
-        ).catch(() => undefined);
-      }
-    });
+      onEnd: (finalText) => {
+        if (!started && finalText) {
+          ensureStarted();
+          pump.push(finalText);
+        }
+        pump.finish();
+        return streamPromise;
+      },
+      onCancel: () => {
+        pump.finish();
+        return streamPromise;
+      },
+    };
   }
 
   /** Called by plugin entry on DSH `agent/assistant-stream`. */
   dispatchAssistantStream(agent, frame) {
-    const sessionId = agent?.session?.id;
-    const turn = sessionId ? this.#activeTurns.get(sessionId) : null;
-    if (!turn || !frame) return;
-
-    // DSH emits `{ type: 'start', attemptId }` followed by `{ type: 'chunk', attemptId, chunk: { type: 'text-delta', text } }`.
-    if (frame.type === 'start') {
-      turn.attemptId = frame.attemptId ?? null;
-      return;
-    }
-
-    let delta = '';
-    if (frame.type === 'chunk' && frame.chunk?.type === 'text-delta' && typeof frame.chunk.text === 'string') {
-      delta = frame.chunk.text;
-    } else if (typeof frame.delta === 'string') {
-      delta = frame.delta;
-    } else if (frame.type === 'text-delta' && typeof frame.text === 'string') {
-      delta = frame.text;
-    }
-    if (!delta) return;
-    this.#ensureStreamStarted(turn);
-    turn.pump.push(delta);
+    this.#streams.dispatchAssistantStream(agent, frame);
   }
 
   /** Called by plugin entry on DSH `session/event`. */
   dispatchSessionEvent(session, event) {
-    const sessionId = session?.id;
-    if (!sessionId || !this.#activeTurns.has(sessionId) || !event) return;
-    const turn = this.#activeTurns.get(sessionId);
-    const type = event.type;
-
-    // Capture authoritative final assistant text when model skips streaming frames.
-    if (type === 'assistant/message') {
-      const content = event.data?.message?.content;
-      if (Array.isArray(content)) {
-        const text = content
-          .map((block) => (block?.type === 'text' && typeof block.text === 'string' ? block.text : ''))
-          .filter(Boolean)
-          .join('')
-          .trim();
-        if (text) turn.lastAssistantText = text;
-      }
-      return;
-    }
-
-    if (type === 'turn/end' || type === 'turn/error' || type === 'turn/cancelled') {
-      const finalText = turn.lastAssistantText || (typeof event.data?.text === 'string' ? event.data.text.trim() : '');
-      if (!turn.started && finalText) {
-        this.#ensureStreamStarted(turn);
-        turn.pump.push(finalText);
-      }
-      this.#finalizeTurn(sessionId);
-    }
+    this.#streams.dispatchSessionEvent(session, event);
   }
 
-  #finalizeTurn(sessionId) {
-    const turn = this.#activeTurns.get(sessionId);
-    if (!turn) return;
-    this.#activeTurns.delete(sessionId);
-    turn.pump.finish();
-    Promise.resolve(turn.streamPromise).finally(() => turn.resolveDone());
+  #resolveInteractionTarget(sessionId, { approval = false } = {}) {
+    if (!sessionId || !this.#channel) return null;
+    const binding = this.#router.findChatBySession(sessionId);
+    if (binding) {
+      const managers = this.#core.configStore.app?.access?.managers ?? [];
+      if (approval && managers.length > 0) {
+        const lastSenderId = this.#router.getInboundSource(sessionId)?.senderId ?? '';
+        // If this P2P chat is already with an authorized manager, send the card right in place
+        // instead of hijacking Manager B's DM and forwarding it to managers[0].
+        if (binding.chatType === 'p2p' && lastSenderId && managers.includes(lastSenderId)) {
+          return { chatId: binding.chatId, chatType: 'p2p' };
+        }
+        const kind = binding.chatType === 'group' ? '群聊' : '私聊';
+        const title = binding.title || binding.chatId;
+        return { openId: managers[0], chatType: 'p2p', sourceLabel: `飞书 Bot ${kind} · ${title}` };
+      }
+      return { chatId: binding.chatId, chatType: binding.chatType };
+    }
+    const avatarEntry = this.#avatarStore?.findChatBySession?.(sessionId);
+    if (avatarEntry) {
+      const ownerOpenId = this.#avatarStore.state?.ownerOpenId
+        || this.#core.userAuth?.status?.()?.user?.openId
+        || '';
+      if (ownerOpenId) {
+        const label = avatarEntry.title
+          ? `飞书分身 · ${avatarEntry.title}`
+          : `飞书分身 · ${avatarEntry.chatId.slice(-6)}`;
+        return { openId: ownerOpenId, chatType: 'p2p', sourceLabel: label, allowTargetOpenId: true };
+      }
+    }
+    return null;
   }
 
-  /** Handle DSH `approval/request` for bound Feishu sessions. */
+  /** Handle DSH `approval/request` for bound Bot & Avatar Feishu sessions. */
   handleApproval(request, next) {
     const sessionId = request?.agent?.session?.id;
-    const binding = sessionId ? this.#router.findChatBySession(sessionId) : null;
-    if (!binding || !this.#channel) return next();
-    return this.#interactions.approve(request, next, { chatId: binding.chatId, chatType: binding.chatType });
+    const target = this.#resolveInteractionTarget(sessionId, { approval: true });
+    if (!target) return next();
+    return this.#interactions.approve(request, next, target);
   }
 
-  /** Handle DSH `user-questions/request` for bound Feishu sessions. */
+  /** Handle DSH `user-questions/request` for bound Bot & Avatar Feishu sessions. */
   handleQuestion(request, next) {
     const sessionId = request?.agent?.session?.id;
-    const binding = sessionId ? this.#router.findChatBySession(sessionId) : null;
-    if (!binding || !this.#channel) return next();
-    return this.#interactions.ask(request, next, { chatId: binding.chatId, chatType: binding.chatType });
+    const target = this.#resolveInteractionTarget(sessionId);
+    if (!target) return next();
+    return this.#interactions.ask(request, next, target);
   }
 }

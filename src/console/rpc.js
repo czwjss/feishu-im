@@ -211,10 +211,10 @@ export function createConsoleRpcHandler({
         if (!title) return;
         await connectors.router.updateTitle(b.chatId, title);
         const curSessTitle = b.sessionId ? sessionTitleMap.get(b.sessionId) : '';
-        if (b.sessionId && (!curSessTitle || isPlaceholderTitle(curSessTitle))) {
-          await connectors.harness?.renameSession?.(b.sessionId, `飞书 · ${title}`).catch(() => undefined);
+        if (b.sessionId && (isPlaceholderTitle(curSessTitle) || curSessTitle === b.chatId.slice(-6))) {
+          await connectors.harness?.renameSession?.(b.sessionId, title).catch(() => undefined);
           const sessObj = sessions.find((s) => s.sessionId === b.sessionId);
-          if (sessObj) sessObj.title = `飞书 · ${title}`;
+          if (sessObj) sessObj.title = title;
         }
       } catch {}
     }));
@@ -460,7 +460,7 @@ export function createConsoleRpcHandler({
           return ok({ binding, bindings: connectors.router.listBindings() });
         }
         if (action === 'worker') {
-          const binding = await connectors.router.setChatWorker(chatId, input.worker ?? null);
+          const binding = await connectors.router.setChatWorker(chatId, input.worker ?? null, { busyMode: input.busyMode });
           return ok({ binding, bindings: connectors.router.listBindings() });
         }
         return fail('bad-request', `未知 binding.set action: ${action}`);
@@ -473,7 +473,7 @@ export function createConsoleRpcHandler({
           return ok({
             ...list,
             customDir: skills.customDir,
-            boundSkills: core.configStore.app?.boundSkills ?? { default: [], chats: {} },
+            boundSkills: core.configStore.app?.boundSkills ?? { default: [], avatarDefault: [], chats: {} },
           });
         }
         if (action === 'read') {
@@ -486,9 +486,14 @@ export function createConsoleRpcHandler({
         if (action === 'save') {
           const name = cleanStr(input.name);
           if (!name) return fail('bad-request', '缺少技能名称');
-          const saved = await skills.saveCustom(name, input.content);
+          const saved = await skills.saveCustom(name, input.content, { file: input.file, derive: input.derive === true, create: input.create === true });
           const list = await skills.listAll();
           return ok({ saved, ...list, customDir: skills.customDir });
+        }
+        if (action === 'delete_file') {
+          const name = cleanStr(input.name);
+          if (!name) return fail('bad-request', '缺少技能名称');
+          return ok(await skills.deleteCustomFile(name, input.file));
         }
         if (action === 'delete') {
           const name = cleanStr(input.name);
@@ -502,21 +507,23 @@ export function createConsoleRpcHandler({
           if (!app) {
             return fail('bad-request', '请先完成飞书应用接入，再绑定会话默认技能');
           }
-          const prev = app.boundSkills ?? { default: [], chats: {} };
-          const nextBound = {
-            default: Array.isArray(input.defaultSkills) ? input.defaultSkills : [...(prev.default ?? [])],
-            chats: { ...(prev.chats ?? {}) },
-          };
           const chatId = cleanStr(input.chatId);
-          if (chatId) {
-            if (Array.isArray(input.chatSkills) && input.chatSkills.length > 0) {
-              nextBound.chats[chatId] = input.chatSkills;
-            } else {
-              delete nextBound.chats[chatId];
+          const boundSkills = await core.configStore.updateBoundSkills((prev) => {
+            const next = {
+              default: Array.isArray(input.defaultSkills) ? input.defaultSkills : prev.default,
+              avatarDefault: Array.isArray(input.avatarDefaultSkills) ? input.avatarDefaultSkills : prev.avatarDefault,
+              chats: { ...prev.chats },
+            };
+            if (chatId) {
+              if (Array.isArray(input.chatSkills) && input.chatSkills.length > 0) {
+                next.chats[chatId] = input.chatSkills;
+              } else {
+                delete next.chats[chatId];
+              }
             }
-          }
-          const savedApp = await core.configStore.saveApp({ boundSkills: nextBound });
-          return ok({ boundSkills: savedApp.boundSkills });
+            return next;
+          });
+          return ok({ boundSkills });
         }
         return fail('bad-request', `未知 skill.manage action: ${action}`);
       }
@@ -533,7 +540,7 @@ export function createConsoleRpcHandler({
           return ok({ avatar: updated });
         }
         if (action === 'poll') {
-          const result = await avatar.pollOnce();
+          const result = await avatar.pollOnce({ forceAll: true });
           return ok({ result, avatar: avatar.status() });
         }
         if (action === 'flush') {
@@ -567,6 +574,10 @@ export function createConsoleRpcHandler({
         }
         if (action === 'remove_group') {
           const updated = await avatar.removeGroup(input.chatId);
+          return ok({ avatar: updated });
+        }
+        if (action === 'resume_chat') {
+          const updated = avatar.resumeChat(input.chatId);
           return ok({ avatar: updated });
         }
         return fail('bad-request', `未知 avatar.manage action: ${action}`);

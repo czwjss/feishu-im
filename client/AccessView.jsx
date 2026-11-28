@@ -102,6 +102,18 @@ export function AccessView({ connection, snapshot, onRefresh, onNotify }) {
     meta: `${userSendAsUser ? p.userScopes : p.userScopesWithoutSendAsUser} 项`,
   })), [presets, userSendAsUser]);
 
+  const manualCredentialsButton = (
+    <button
+      type="button"
+      className="fim-btn fim-btn-ghost fim-btn-sm"
+      aria-expanded={showManual}
+      onClick={() => setShowManual((v) => !v)}
+    >
+      <Icon name="key" size={13} />
+      <span>手动凭证</span>
+    </button>
+  );
+
   return (
     <div className="fim-grid-2">
       {/* Card 1: App & Bot Identity */}
@@ -189,20 +201,19 @@ export function AccessView({ connection, snapshot, onRefresh, onNotify }) {
           <button
             type="button"
             className="fim-btn fim-btn-ghost fim-btn-sm"
-            onClick={() => setShowAppAdvanced((v) => !v)}
+            onClick={() => setShowAppAdvanced((v) => {
+              if (v) {
+                setShowManual(false);
+                setConfirmClear(false);
+              }
+              return !v;
+            })}
           >
             <Icon name="sliders" size={13} />
             <span>{showAppAdvanced ? '收起选项' : '权限与环境'}</span>
           </button>
 
-          <button
-            type="button"
-            className="fim-btn fim-btn-ghost fim-btn-sm"
-            onClick={() => setShowManual((v) => !v)}
-          >
-            <Icon name="key" size={13} />
-            <span>手动凭证</span>
-          </button>
+          {!app && manualCredentialsButton}
         </div>
 
         {reg?.state === 'pending' && (
@@ -304,6 +315,7 @@ export function AccessView({ connection, snapshot, onRefresh, onNotify }) {
                       <span>一键开通核心</span>
                     </a>
                   )}
+                  {manualCredentialsButton}
                   {!confirmClear ? (
                     <button type="button" className="fim-btn fim-btn-sm fim-btn-danger" onClick={() => setConfirmClear(true)}>
                       <Icon name="trash" size={12.5} />
@@ -336,7 +348,7 @@ export function AccessView({ connection, snapshot, onRefresh, onNotify }) {
           </div>
         )}
 
-        {showManual && (
+        {showManual && (!app || showAppAdvanced) && (
           <form
             className="fim-drawer"
             onSubmit={(e) => {

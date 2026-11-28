@@ -6,7 +6,9 @@ import { tmpdir } from 'node:os';
 
 import { AppConfigStore } from '../src/core/store.js';
 import {
+  AvatarStore,
   BotConnector,
+  HarnessAdapter,
   InteractionController,
   SessionRouter,
   withTurnReaction,
@@ -75,6 +77,7 @@ test('session-router: binds chats, rebuilds archived sessions, injects source he
     const s1 = await router.ensureSession({ chatId: 'oc_g1', chatType: 'group', title: '研发群' });
     assert.equal(s1, 'sess_1');
     assert.equal(await router.ensureSession({ chatId: 'oc_g1', chatType: 'group' }), 'sess_1');
+    await router.setChatWorker('oc_g1', null, { busyMode: 'steer' });
 
     // Archived session triggers automatic rebuild
     archived.add('sess_1');
@@ -92,6 +95,14 @@ test('session-router: binds chats, rebuilds archived sessions, injects source he
     assert.ok(ctx.includes('- Sender: Bob (`ou_1`)'));
     assert.ok(ctx.includes('`feishu-im-reply`, `feishu-oncall`'));
     assert.equal(ctx.includes('feishu-avatar'), false);
+
+    // Restart simulation: persisted binding still injects Feishu context without in-memory inbound meta
+    const restarted = await new SessionRouter({ path: join(dir, 'bindings.json'), configStore, harness }).load();
+    assert.equal(restarted.getBinding('oc_g1').busyMode, 'steer');
+    const persistedCtx = restarted.contextForSession('sess_2');
+    assert.ok(persistedCtx.includes('## Feishu Session Context (Bot)'));
+    assert.ok(persistedCtx.includes('- Channel: Group · 研发群 (`oc_g1`)'));
+    assert.ok(persistedCtx.includes('`feishu-im-reply`, `feishu-oncall`'));
   } finally {
     await rm(dir, { recursive: true, force: true });
   }
@@ -322,8 +333,397 @@ test('bot-channel: end-to-end inbound -> CardKit stream -> fallback text -> comm
     await handlers.message({ messageId: 'om_cmd_1', chatId: 'oc_chat_1', chatType: 'p2p', senderId: 'ou_u1', content: '/status', resources: [] });
     assert.ok(sent.at(-1).input.text.includes('sess_bot_1'));
 
-    await handlers.message({ messageId: 'om_cmd_2', chatId: 'oc_chat_1', chatType: 'p2p', senderId: 'ou_u1', content: '/new', resources: [] });
+    const resetAt = Date.now() - 1000;
+    const chat = { chatId: 'oc_chat_1', chatType: 'p2p', senderId: 'ou_u1', resources: [] };
+    await handlers.message({ ...chat, messageId: 'om_cmd_2', content: '/new', createTime: resetAt });
     assert.equal(router.getBinding('oc_chat_1').sessionId, null);
+
+    const reactionCount = reactions.length;
+    await handlers.message({ ...chat, messageId: 'om_delayed', content: '/menu', createTime: resetAt - 1 });
+    assert.equal(router.getBinding('oc_chat_1').sessionId, null);
+    assert.equal(reactions.length, reactionCount);
+
+    await handlers.message({ ...chat, messageId: 'om_fresh', content: 'new question', createTime: resetAt + 1 });
+    assert.equal(router.getBinding('oc_chat_1').sessionId, 'sess_bot_1');
+  } finally {
+    await bot.stop();
+    interactions.dispose();
+    await rm(dir, { recursive: true, force: true });
+  }
+});
+
+test('bot-channel: supports /stop & steer during active turn, enforces Open ID allowlist & respondToBotMessages, routes avatar approvals to owner, and negative-caches title misses', async () => {
+  const dir = await mkdtemp(join(tmpdir(), 'feishu-im-bot2-'));
+  const creds = createMemoryCredentials();
+  const configStore = await new AppConfigStore({ path: join(dir, 'config.json'), credentials: creds }).load();
+  await configStore.saveApp({
+    appId: 'cli_b2',
+    brand: 'feishu',
+    busyMode: 'queue',
+    respondToBotMessages: false,
+    access: { group: 'allowlist', allowOpenIds: ['ou_vip'], managers: ['ou_admin', 'ou_owner'] },
+  }, { appSecret: 'sec_b2' });
+
+  let channelOpts = null;
+  const handlers = {};
+  const sent = [];
+  const streamed = [];
+  const clientCalls = [];
+
+  const fakeChannel = {
+    botIdentity: { openId: 'ou_bot', name: 'DSH助手' },
+    dispatcher: { register: () => {} },
+    on(event, fn) { handlers[event] = fn; return () => {}; },
+    async connect() {},
+    async disconnect() {},
+    getConnectionStatus() { return { state: 'connected' }; },
+    async send(to, input, opts) { sent.push({ to, input, opts }); return { messageId: `om_out_${sent.length}` }; },
+    async stream(to, input, opts) {
+      let buf = '';
+      await input.markdown({ async append(chunk) { buf += chunk; } });
+      streamed.push({ to, text: buf, opts });
+      return { messageId: `om_s_${streamed.length}` };
+    },
+    async addReaction() { return 'rid_1'; },
+    async removeReaction() {},
+    async updateCard() {},
+  };
+
+  const promptCalls = [];
+  let cancelCount = 0;
+  const harness = {
+    isSessionArchived: () => false,
+    ensureWorkspace: async () => null,
+    createSession: async () => 'sess_steer_1',
+    renameSession: async () => null,
+    selectModel: async () => null,
+    setPermission: async () => null,
+    cancel: async () => { cancelCount += 1; },
+    async prompt(sessionId, parts, opts) {
+      promptCalls.push({ sessionId, parts, opts });
+    },
+  };
+
+  const router = await new SessionRouter({ path: join(dir, 'bindings.json'), configStore, harness }).load();
+  const avatarStore = await new AvatarStore({
+    configPath: join(dir, 'avatar-config.json'),
+    statePath: join(dir, 'avatar-state.json'),
+  }).load();
+  await avatarStore.updateState(() => ({
+    version: 1,
+    ownerOpenId: 'ou_owner',
+    chats: {
+      oc_colleague: { chatId: 'oc_colleague', chatType: 'p2p', title: '李四', sessionId: 'sess_avatar_1' },
+    },
+  }));
+
+  let bot = null;
+  const interactions = new InteractionController({
+    sendCard: (target, card) => bot.sendCard(target, card),
+    updateCard: (mid, card) => bot.updateCard(mid, card),
+    canApprove: (info) => bot.canManage(info),
+  });
+  bot = new BotConnector({
+    core: {
+      configStore,
+      paths: { inboxDir: join(dir, 'inbox') },
+      userAuth: { status: () => ({ authorized: true, user: { openId: 'ou_owner' } }) },
+      client: {
+        request: async (req) => {
+          clientCalls.push(req);
+          if (req.method === 'POST' && req.path === '/open-apis/im/v1/messages') {
+            return { data: { message_id: 'om_owner_card', chat_id: 'oc_owner_dm' } };
+          }
+          if (req.path === '/open-apis/im/v1/chats' && req.identity === 'bot') {
+            return { data: { items: [{ chat_id: 'oc_bot_grp', name: '机器人所在群', chat_mode: 'group' }] } };
+          }
+          return { data: {} };
+        },
+      },
+    },
+    harness,
+    router,
+    interactions,
+    avatarStore,
+    channelFactory: (opts) => { channelOpts = opts; return fakeChannel; },
+  });
+
+  try {
+    await bot.start();
+    // SDK chatQueue disabled & groupAllowlist NOT polluted with Open IDs
+    assert.equal(channelOpts.safety.chatQueue.enabled, false);
+    assert.equal(channelOpts.includeRawEvent, true);
+    assert.equal(channelOpts.policy.groupAllowlist, undefined);
+
+    // 1. Group allowlist filters by sender Open ID (`ou_vip` allowed, `ou_stranger` blocked)
+    await handlers.message({
+      messageId: 'om_block_1', chatId: 'oc_g1', chatType: 'group',
+      senderId: 'ou_stranger', content: 'blocked', resources: [],
+    });
+    assert.equal(promptCalls.length, 0);
+
+    // 2. Bot messages ignored when respondToBotMessages=false
+    await handlers.message({
+      messageId: 'om_bot_msg', chatId: 'oc_g1', chatType: 'group',
+      senderId: 'ou_vip', raw: { sender: { sender_type: 'app' } }, content: 'from bot', resources: [],
+    });
+    assert.equal(promptCalls.length, 0);
+
+    // 3. Active turn can be steered AND stopped immediately without deadlocking
+    const turn1Done = handlers.message({
+      messageId: 'om_m1', chatId: 'oc_g1', chatType: 'group',
+      senderId: 'ou_vip', content: 'start long task', resources: [],
+    });
+    await new Promise((r) => setTimeout(r, 15));
+    assert.equal(promptCalls.length, 1);
+    assert.equal(promptCalls[0].opts.mode, 'queue');
+
+    bot.dispatchAssistantStream({ session: { id: 'sess_steer_1' } }, { type: 'start', attemptId: 'a1' });
+    bot.dispatchAssistantStream({ session: { id: 'sess_steer_1' } }, { type: 'chunk', chunk: { type: 'text-delta', text: '第一步' } });
+
+    // Steer arrives while Turn 1 is still streaming -> prompt(mode='steer') called without killing stream
+    await router.setChatWorker('oc_g1', null, { busyMode: 'steer' });
+    await handlers.message({
+      messageId: 'om_m2', chatId: 'oc_g1', chatType: 'group',
+      senderId: 'ou_vip', content: '改下方向', resources: [],
+    });
+    assert.equal(promptCalls.length, 2);
+    assert.equal(promptCalls[1].opts.mode, 'steer');
+
+    bot.dispatchAssistantStream({ session: { id: 'sess_steer_1' } }, { type: 'start', attemptId: 'a2' });
+    bot.dispatchAssistantStream({ session: { id: 'sess_steer_1' } }, { type: 'chunk', chunk: { type: 'text-delta', text: '第二步' } });
+
+    // /stop arrives immediately while Turn 1 is still running
+    await handlers.message({
+      messageId: 'om_stop', chatId: 'oc_g1', chatType: 'group',
+      senderId: 'ou_vip', content: '/stop', resources: [],
+    });
+    await turn1Done;
+    assert.equal(cancelCount, 1);
+    assert.equal(streamed.at(-1).text, '第一步\n\n第二步');
+
+    // 4. Avatar Worker approval routes to Owner via Bot DM (open_id) with source label
+    const approvalPromise = bot.handleApproval(
+      { agent: { session: { id: 'sess_avatar_1' } }, toolName: 'shell', reason: 'run script' },
+      () => new Promise(() => {}),
+    );
+    await new Promise((r) => setTimeout(r, 15));
+    const cardPost = clientCalls.find((c) => c.method === 'POST' && c.params?.receive_id_type === 'open_id');
+    assert.ok(cardPost);
+    assert.equal(cardPost.data.receive_id, 'ou_owner');
+    const parsedCard = JSON.parse(cardPost.data.content);
+    assert.ok(parsedCard.body.elements[0].content.includes('飞书分身 · 李四'));
+    const approveBtnVal = parsedCard.body.elements[1].columns[0].elements[0].value;
+    const triggerRes = interactions.handleCardTrigger({
+      context: { open_chat_id: 'oc_owner_dm' },
+      operator: { open_id: 'ou_owner', name: 'Owner' },
+      action: { value: approveBtnVal },
+    });
+    assert.equal(triggerRes.toast.type, 'success');
+    assert.equal(await approvalPromise, 'allowed-once');
+
+    const botApproval = bot.handleApproval(
+      { agent: { session: { id: 'sess_steer_1' } }, toolName: 'shell', reason: 'run script' },
+      () => new Promise(() => {}),
+    );
+    await new Promise((r) => setTimeout(r, 15));
+    const adminPost = clientCalls.filter((c) => c.method === 'POST' && c.params?.receive_id_type === 'open_id').at(-1);
+    assert.equal(adminPost.data.receive_id, 'ou_admin');
+    const adminCard = JSON.parse(adminPost.data.content);
+    assert.ok(adminCard.body.elements[0].content.includes('飞书 Bot 群聊'));
+    const adminAction = { value: adminCard.body.elements[1].columns[0].elements[0].value };
+    assert.equal(interactions.handleCardTrigger({ operator: { open_id: 'ou_owner' }, action: adminAction }).toast.type, 'warning');
+    assert.equal(interactions.handleCardTrigger({ operator: { open_id: 'ou_admin' }, action: adminAction }).toast.type, 'success');
+    assert.equal(await botApproval, 'allowed-once');
+
+    // 4b. Avatar owner can still approve their own Avatar even if access.managers excludes ou_owner;
+    //     and a second manager's own P2P DM approval stays in-place instead of hijacking to managers[0].
+    await configStore.saveApp({ access: { group: 'allowlist', allowOpenIds: ['ou_vip'], managers: ['ou_admin', 'ou_admin_2'] } });
+    const ownerOnlyApproval = bot.handleApproval(
+      { agent: { session: { id: 'sess_avatar_1' } }, toolName: 'shell', reason: 'avatar task' },
+      () => new Promise(() => {}),
+    );
+    await new Promise((r) => setTimeout(r, 15));
+    const ownerPost = clientCalls.filter((c) => c.method === 'POST' && c.params?.receive_id_type === 'open_id').at(-1);
+    assert.equal(ownerPost.data.receive_id, 'ou_owner');
+    const ownerCardVal = JSON.parse(ownerPost.data.content).body.elements[1].columns[0].elements[0].value;
+    assert.equal(
+      interactions.handleCardTrigger({
+        context: { open_chat_id: 'oc_owner_dm' },
+        operator: { open_id: 'ou_owner', name: 'Owner' },
+        action: { value: ownerCardVal },
+      }).toast.type,
+      'success',
+    );
+    assert.equal(await ownerOnlyApproval, 'allowed-once');
+
+    const sentCards = [];
+    const origSend = fakeChannel.send;
+    fakeChannel.send = async (chatId, input, opts) => {
+      if (input?.card) sentCards.push({ chatId, card: input.card });
+      return origSend(chatId, input, opts);
+    };
+    await router.bind('oc_dm_admin2', 'sess_admin2_dm', { chatType: 'p2p', title: '管理员2' });
+    router.recordInboundSource('sess_admin2_dm', { chatId: 'oc_dm_admin2', chatType: 'p2p', senderId: 'ou_admin_2' });
+    const admin2Approval = bot.handleApproval(
+      { agent: { session: { id: 'sess_admin2_dm' } }, toolName: 'shell', reason: 'dm task' },
+      () => new Promise(() => {}),
+    );
+    await new Promise((r) => setTimeout(r, 15));
+    assert.equal(sentCards.length, 1);
+    assert.equal(sentCards[0].chatId, 'oc_dm_admin2');
+    const admin2Action = { value: sentCards[0].card.body.elements[1].columns[0].elements[0].value };
+    assert.equal(
+      interactions.handleCardTrigger({
+        context: { open_chat_id: 'oc_dm_admin2' },
+        operator: { open_id: 'ou_admin_2', name: 'Admin2' },
+        action: admin2Action,
+      }).toast.type,
+      'success',
+    );
+    assert.equal(await admin2Approval, 'allowed-once');
+    fakeChannel.send = origSend;
+
+    // 5. discoverBindTargets only returns Bot-reachable chats (never human-to-human user_p2p)
+    const targets = await bot.discoverBindTargets();
+    assert.ok(targets.some((t) => t.chatId === 'oc_bot_grp'));
+    assert.equal(clientCalls.some((c) => c.path === '/open-apis/im/v1/chats' && c.identity === 'user'), false);
+
+    // 6. Negative cache prevents repeated OpenAPI storms for unresolvable chat titles
+    clientCalls.length = 0;
+    assert.equal(await bot.resolveChatTitle({ chatId: 'oc_unknown', chatType: 'group' }), '');
+    const firstTryCalls = clientCalls.length;
+    assert.ok(firstTryCalls >= 1);
+    assert.equal(await bot.resolveChatTitle({ chatId: 'oc_unknown', chatType: 'group' }), '');
+    assert.equal(clientCalls.length, firstTryCalls);
+
+    // 7. HarnessAdapter.selectModel accepts reasoningEffort-only selection
+    const invoked = [];
+    const realHarness = new HarnessAdapter({
+      typertGateway: { invoke: async (req) => { invoked.push(req); return { ok: true }; } },
+    });
+    await realHarness.selectModel('sess_1', { reasoningEffort: 'high' });
+    assert.deepEqual(invoked[0].args.request, { sessionId: 'sess_1', reasoningEffort: 'high' });
+  } finally {
+    await bot.stop();
+    interactions.dispose();
+    await rm(dir, { recursive: true, force: true });
+  }
+});
+
+test('bot-channel: quoted reply auto-fetches original CardKit 2.0 raw_card_content and includes it in prompt', async () => {
+  const dir = await mkdtemp(join(tmpdir(), 'feishu-im-quote-'));
+  const creds = {
+    async set() {},
+    async resolve() { return { value: 'sec_q' }; },
+    async unset() {},
+  };
+  const configStore = await new AppConfigStore({ path: join(dir, 'config.json'), credentials: creds }).load();
+  await configStore.saveApp({ appId: 'cli_q', botOpenId: 'ou_bot_q' }, { appSecret: 'sec_q' });
+
+  const innerCard = {
+    schema: '2.0',
+    header: { property: { title: { property: { content: '流式卡片演示 · 04 / 任务拆解与交付清单' } } } },
+    body: {
+      tag: 'body',
+      property: {
+        elements: [{
+          id: 'stream_md',
+          tag: 'markdown',
+          property: {
+            elements: [{ id: 'stream_md_0', tag: 'plain_text', property: { content: '1. 架构评审\n2. 灰测上线' } }],
+          },
+        }],
+      },
+    },
+    config: { streamingMode: false },
+  };
+  const fetchedQuotes = [];
+  const core = {
+    paths: { inboxDir: join(dir, 'inbox'), bindings: join(dir, 'bindings.json') },
+    configStore,
+    client: {
+      request: async (req) => {
+        fetchedQuotes.push(req);
+        if (req.method === 'GET' && req.path === '/open-apis/im/v1/messages/om_card_04') {
+          return {
+            data: {
+              items: [{
+                message_id: 'om_card_04',
+                msg_type: 'interactive',
+                sender: { id: 'ou_bot_q', sender_name: '小金刚' },
+                body: { content: JSON.stringify({ json_card: JSON.stringify(innerCard) }) },
+              }],
+            },
+          };
+        }
+        return { data: {} };
+      },
+    },
+  };
+
+  const prompts = [];
+  let bot;
+  const harness = {
+    isSessionArchived: () => false,
+    ensureWorkspace: async () => null,
+    createSession: async () => 'sess_quote_1',
+    renameSession: async () => null,
+    selectModel: async () => null,
+    setPermission: async () => null,
+    cancel: async () => null,
+    async prompt(sessionId, parts) {
+      prompts.push({ sessionId, parts });
+      queueMicrotask(() => {
+        bot.dispatchAssistantStream({ session: { id: sessionId } }, { type: 'chunk', chunk: { type: 'text-delta', text: '这是第 04 号任务拆解演示卡片。' } });
+        bot.dispatchSessionEvent({ id: sessionId }, { type: 'turn/end' });
+      });
+    },
+  };
+
+  const router = await new SessionRouter({ path: core.paths.bindings, configStore, harness }).load();
+  const interactions = new InteractionController({
+    sendCard: async () => ({ messageId: 'om_i' }),
+    updateCard: async () => {},
+    canApprove: () => true,
+  });
+
+  let onMsg = null;
+  const fakeChannel = {
+    botIdentity: { openId: 'ou_bot_q', name: '小金刚' },
+    connect: async () => {},
+    disconnect: async () => {},
+    getStatus: () => ({ state: 'connected' }),
+    on(event, fn) { if (event === 'message') onMsg = fn; },
+    addReaction: async () => 'r_1',
+    removeReaction: async () => {},
+    send: async () => ({ messageId: 'om_s' }),
+    stream: async (_chatId, { markdown }) => {
+      await markdown({ append: async () => {} });
+    },
+  };
+
+  bot = new BotConnector({ core, harness, router, interactions, channelFactory: () => fakeChannel });
+  try {
+    await bot.start();
+    await onMsg({
+      chatId: 'oc_dm_q',
+      chatType: 'p2p',
+      senderId: 'ou_user_1',
+      senderName: '陈志文',
+      messageId: 'om_ask_what',
+      replyToMessageId: 'om_card_04',
+      content: '这是什么',
+      resources: [],
+    });
+
+    assert.equal(prompts.length, 1);
+    const inputText = prompts[0].parts[0].text;
+    assert.ok(fetchedQuotes.some((r) => r.path === '/open-apis/im/v1/messages/om_card_04' && r.params?.card_msg_content_type === 'raw_card_content'));
+    assert.ok(inputText.includes('[引用消息 · 小金刚 · om_card_04]'));
+    assert.ok(inputText.includes('流式卡片演示 · 04 / 任务拆解与交付清单'));
+    assert.ok(inputText.includes('1. 架构评审'));
+    assert.ok(inputText.includes('这是什么'));
   } finally {
     await bot.stop();
     interactions.dispose();

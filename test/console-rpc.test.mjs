@@ -298,6 +298,7 @@ test('console RPC handles binding.list/set and skill.manage CRUD + bindings', as
     const bWorker = await env.handler(RPC_METHODS.BINDING_SET, {
       action: 'worker',
       chatId: 'oc_chat_1',
+      busyMode: 'steer',
       worker: {
         workspace: '/tmp/ws-a',
         model: { provider: 'deepseek', model: 'deepseek-chat', reasoningEffort: 'high' },
@@ -310,10 +311,12 @@ test('console RPC handles binding.list/set and skill.manage CRUD + bindings', as
     assert.equal(bWorker.value.binding.worker.reasoningEffort, 'high');
     assert.equal(bWorker.value.binding.worker.agentPreset, 'coder');
     assert.equal(bWorker.value.binding.worker.permissionPreset, 'auto');
+    assert.equal(bWorker.value.binding.busyMode, 'steer');
 
     const bList = await env.handler(RPC_METHODS.BINDING_LIST, {});
     assert.equal(bList.ok, true);
     assert.equal(bList.value.bindings.length, 1);
+    assert.equal(bList.value.bindings[0].busyMode, 'steer');
     assert.equal(bList.value.sessions.length, 1);
     assert.equal(bList.value.sessions[0].title, '主研发会话');
 
@@ -347,6 +350,7 @@ test('console RPC handles binding.list/set and skill.manage CRUD + bindings', as
     });
     assert.equal(readBundled.ok, true);
     assert.equal(readBundled.value.skill.source, 'bundled');
+    assert.ok(readBundled.value.skill.references.some((entry) => entry.file === 'references/templates.md'));
 
     const savedSkill = await env.handler(RPC_METHODS.SKILL_MANAGE, {
       action: 'save',
@@ -359,11 +363,13 @@ test('console RPC handles binding.list/set and skill.manage CRUD + bindings', as
     const bound = await env.handler(RPC_METHODS.SKILL_MANAGE, {
       action: 'bind',
       defaultSkills: ['feishu-im-reply', 'feishu-weekly'],
+      avatarDefaultSkills: ['feishu-workspace-ops'],
       chatId: 'oc_chat_1',
       chatSkills: ['feishu-docs'],
     });
     assert.equal(bound.ok, true);
     assert.deepEqual(bound.value.boundSkills.default, ['feishu-im-reply', 'feishu-weekly']);
+    assert.deepEqual(bound.value.boundSkills.avatarDefault, ['feishu-workspace-ops']);
     assert.deepEqual(bound.value.boundSkills.chats.oc_chat_1, ['feishu-docs']);
 
     const del = await env.handler(RPC_METHODS.SKILL_MANAGE, {

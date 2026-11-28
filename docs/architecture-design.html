@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>feishu-im v2.0 定稿 · 极简逻辑架构设计文档</title>
+<title>feishu-im v2.1 现状 · 技术架构设计文档</title>
 <style>
   :root {
     --bg: #f6f8fb;
@@ -368,7 +368,7 @@
 
 <div class="mobile-bar">
   <button class="btn" id="menu-toggle">☰ 目录导航</button>
-  <strong style="font-size:13.5px;">feishu-im v2.0 定稿</strong>
+  <strong style="font-size:13.5px;">feishu-im 架构现状</strong>
   <button class="btn theme-toggle">🌓 主题</button>
 </div>
 
@@ -377,33 +377,33 @@
     <div class="brand">
       <div class="brand-mark">v2</div>
       <div>
-        <div class="brand-title">feishu-im v2.0</div>
-        <div class="brand-sub">极简定稿 · 架构设计文档</div>
+        <div class="brand-title">feishu-im</div>
+        <div class="brand-sub">架构现状 · 技术设计文档</div>
       </div>
     </div>
 
-    <div class="toc-group-label">宏观蓝图与减法决策</div>
+    <div class="toc-group-label">宏观蓝图与设计原则</div>
     <nav class="toc-nav">
-      <a class="toc-link active" href="#ch1"><span class="toc-num">01</span>减法决策与核心原则</a>
+      <a class="toc-link active" href="#ch1"><span class="toc-num">01</span>减法决策与核心边界</a>
       <a class="toc-link" href="#ch2"><span class="toc-num">02</span>四位一体总体架构</a>
     </nav>
 
     <div class="toc-group-label">分层深入（由外到内）</div>
     <nav class="toc-nav">
-      <a class="toc-link" href="#ch3"><span class="toc-num">03</span>技能层：通用 + 自定义</a>
-      <a class="toc-link" href="#ch4"><span class="toc-num">04</span>工具层：6 原语 + 错误自愈</a>
-      <a class="toc-link" href="#ch5"><span class="toc-num">05</span>对接程序、审批与表情最优设计</a>
+      <a class="toc-link" href="#ch3"><span class="toc-num">03</span>技能层：4 内置 + 自定义</a>
+      <a class="toc-link" href="#ch4"><span class="toc-num">04</span>工具层：4 域工具与契约</a>
+      <a class="toc-link" href="#ch5"><span class="toc-num">05</span>双通道对接、审批与分身</a>
       <a class="toc-link" href="#ch6"><span class="toc-num">06</span>权限基线（对齐 lark-cli）</a>
-      <a class="toc-link" href="#ch7"><span class="toc-num">07</span>管理中控台与 9 个 RPC</a>
+      <a class="toc-link" href="#ch7"><span class="toc-num">07</span>管理中控台与 10 组 RPC</a>
     </nav>
 
-    <div class="toc-group-label">取舍台账与落地</div>
+    <div class="toc-group-label">演进台账与目录拓扑</div>
     <nav class="toc-nav">
-      <a class="toc-link" href="#ch8"><span class="toc-num">08</span>减法台账、目录拓扑与路线</a>
+      <a class="toc-link" href="#ch8"><span class="toc-num">08</span>功能台账、目录拓扑与现状</a>
     </nav>
 
     <div class="sidebar-footer">
-      <span style="font-size:11.5px;color:var(--fg-muted);">v2.0 最终定稿 · SDK 1.73</span>
+      <span style="font-size:11.5px;color:var(--fg-muted);">DSH 0.2.2+ · SDK 1.73</span>
       <button class="btn theme-toggle" title="切换浅色/深色主题">🌓 主题</button>
     </div>
   </aside>
@@ -411,31 +411,31 @@
   <main class="main">
     <!-- HERO -->
     <header class="hero">
-      <div class="eyebrow">FINALIZED ARCHITECTURE · V2.0 MINIMALIST REDESIGN</div>
-      <h1>feishu-im v2.0：极致精简的 Agent 原生飞书插件</h1>
+      <div class="eyebrow">ARCHITECTURE AS BUILT · DSH 0.2.2+ · LARK SDK 1.73.0</div>
+      <h1>feishu-im：Agent 原生双身份飞书插件（技术架构现状）</h1>
       <p class="hero-lead">
-        坚决摒弃“为了兼容而保留无意义状态机”的思维：以官方 <code>lark-cli</code> 哲学 + <code>@larksuiteoapi/node-sdk@1.73.0</code>（<code>LarkChannel</code> / <code>registerApp</code> / <code>CardKit</code> / <code>docs_ai</code>）为基准，<strong>砍掉 10 项冗余功能</strong>，v2.0 聚焦<strong>单应用（双身份）+ 4 通用/可扩展技能 + 6 正交工具 + 更优卡片审批与无状态表情反馈 + 极简中控台</strong>，同时预留「多应用」与「分身被动值守」独立扩展位。
+        以飞书官方 <code>lark-cli</code> 哲学 + <code>@larksuiteoapi/node-sdk@1.73.0</code>（<code>LarkChannel</code> / <code>registerApp</code> / <code>CardKit</code> / <code>docs_ai</code>）为基准，砍掉 10 项旧版冗余状态机，现已完整落地<strong>单应用双身份统一内核 + 4 高内聚技能 + 4 全局域工具（兼容 DSH 0.2.2+ <code>output</code> 契约）+ Bot 原生 CardKit 2.0 流式与 Card 2.0 同步审批 + 轻量个人分身值守（共享 3 大核心原语）+ 10 组 RPC / 4 视图 JSX 中控台</strong>。
       </p>
       <div class="kpi-grid">
         <div class="kpi-card">
-          <div class="kpi-label">运行时代码规模</div>
-          <div class="kpi-val">17.9k <span class="arrow">→</span> ~3.2k</div>
-          <div class="kpi-sub">砍掉 10 项冗余 + 复用 SDK 原生</div>
+          <div class="kpi-label">当前代码规模</div>
+          <div class="kpi-val">8.8k <span class="arrow">+</span> 4.0k</div>
+          <div class="kpi-sub">后端核心 8.8k 行 + JSX 中控台 4.0k 行（34/34 单测通过）</div>
         </div>
         <div class="kpi-card">
-          <div class="kpi-label">DSH 模型工具</div>
-          <div class="kpi-val">14 <span class="arrow">→</span> 6</div>
-          <div class="kpi-sub">统一 bot/user 身份 + Raw 逃生舱</div>
+          <div class="kpi-label">DSH 全局工具</div>
+          <div class="kpi-val">14 <span class="arrow">→</span> 4</div>
+          <div class="kpi-sub">统一 bot/user 身份 + DSH 0.2.2+ output 契约 + 21 域逃生舱</div>
         </div>
         <div class="kpi-card">
-          <div class="kpi-label">中控台 RPC 接口</div>
-          <div class="kpi-val">46 <span class="arrow">→</span> 9</div>
-          <div class="kpi-sub">单应用 + JSX + 显式保存无轮询对抗</div>
+          <div class="kpi-label">中控台 RPC / 视图</div>
+          <div class="kpi-val">46 <span class="arrow">→</span> 10</div>
+          <div class="kpi-sub">4 大视图 JSX（接入 / 机器人 / 分身 / 技能）显式保存</div>
         </div>
         <div class="kpi-card">
           <div class="kpi-label">开放平台能力域</div>
           <div class="kpi-val">4 <span class="arrow">→</span> 21 域</div>
-          <div class="kpi-sub">一步对齐 lark-cli scopes.json v1.0.99</div>
+          <div class="kpi-sub">实时同步 lark-cli scopes.json v1.0.99（离线快照兜底）</div>
         </div>
       </div>
     </header>
@@ -443,78 +443,78 @@
     <!-- CHAPTER 1 -->
     <section class="chapter" id="ch1">
       <div class="chapter-head">
-        <h2><span class="chapter-num">01</span>减法决策与核心架构边界（已拍板）</h2>
-        <span class="badge b-rose">Scope &amp; Cuts</span>
+        <h2><span class="chapter-num">01</span>减法决策与核心架构边界（当前现状）</h2>
+        <span class="badge b-rose">Scope &amp; Boundaries</span>
       </div>
       <p>
-        在 Agent 时代，<strong>“按需调用工具拿权威数据”远优于“在内存里维护沉重状态机提前喂上下文”</strong>。v2.0 明确做出以下核心范围拍板：
+        在 Agent 时代，<strong>“按需调用工具拿权威数据”远优于“在内存里维护沉重状态机提前喂上下文”</strong>。当前已落地并经过真机联调的核心架构边界如下：
       </p>
 
       <div class="grid-4" style="margin:14px 0 18px;">
         <div class="card">
-          <span class="badge b-blue">边界 1 · 单应用优先</span>
+          <span class="badge b-blue">边界 1 · 单应用双身份</span>
           <h4 style="margin-top:8px;">单机器人 + 同应用分身</h4>
-          <p>v2.0 按单个飞书应用设计，彻底消灭多 Bot 归属冲突胶水；底层封装为独立 <code>AppRuntime</code>，未来可平滑升为数组扩展。</p>
+          <p>按单个飞书应用驱动 TAT + UAT，彻底消灭多 Bot 归属冲突胶水；底层封装为独立 <code>AppRuntime</code>，预留多应用数组扩展位。</p>
         </div>
         <div class="card">
-          <span class="badge b-amber">边界 2 · 被动值守延后</span>
-          <h4 style="margin-top:8px;">预留扩展位，v2.0 先不做</h4>
-          <p>分身 v2.0 专注「OAuth v3 授权 + 全域主动工具」，零 30s 轮询负担；被动值守待后续专项设计独立挂载。</p>
+          <span class="badge b-teal">边界 2 · 极简分身值守（已重构）</span>
+          <h4 style="margin-top:8px;">工具驱动回复 + 3 分钟本人退让</h4>
+          <p>热/温分级轮询（零静默写盘、3 分钟免打扰缓存）；出站由 Agent 显式调 <code>feishu_im</code>（不调即静默，零 <code>[NO_REPLY]</code> 与伪流式）；本人介入不打断当前回复，仅进入 3 分钟静默窗口。</p>
         </div>
         <div class="card">
-          <span class="badge b-green">边界 3 · 更优交互审批</span>
-          <h4 style="margin-top:8px;">Card 2.0 同步回写 + 表单</h4>
-          <p>去掉易误触发的纯文本正则审批；<code>card.action.trigger</code> 3s 内同步返回 Toast + 锁定终态，支持多选/自定义输入。</p>
+          <span class="badge b-green">边界 3 · Card 2.0 同步审批</span>
+          <h4 style="margin-top:8px;">3s 同步回写 + 分身转交 Owner</h4>
+          <p>通过 <code>channel.on('cardAction')</code> 挂载回调，3s 内同步返回 Toast + 终态锁定并支持表单；分身 Worker 的审批/提问经 Bot 私信转交 Owner。</p>
         </div>
         <div class="card">
-          <span class="badge b-teal">边界 4 · 更优表情反馈</span>
-          <h4 style="margin-top:8px;">20 行无状态回合绑定</h4>
-          <p>用 SDK 原生 <code>addReaction / removeReaction</code> + 局部 <code>try/finally</code>，彻底删掉 3 容器 Reaction 状态机。</p>
+          <span class="badge b-amber">边界 4 · 无状态表情反馈</span>
+          <h4 style="margin-top:8px;">29 行无状态回合绑定</h4>
+          <p>用 SDK 原生 <code>addReaction / removeReaction</code> + 局部 <code>try/finally</code>（<code>Typing</code> / 失败 <code>DIZZY</code>），彻底告别 3 容器全局状态机。</p>
         </div>
       </div>
 
-      <h3>已拍板直接砍掉的 10 项冗余能力（全部有更自然替代）</h3>
+      <h3>永久移除的 10 项旧版冗余（全部已有更优替代）</h3>
       <div class="cut-grid">
         <div class="cut-item">
           <div>
             <strong>✂️ 1. 群聊旁听（Eavesdrop 滚动内存缓冲）</strong>
-            <span>重启即丢且白耗 Token；Agent 需要群背景时直接按需调 <code>feishu_im_read(history)</code> 拿权威历史。</span>
+            <span>重启即丢且白耗 Token；Agent 需要群背景时直接按需调 <code>feishu_im(action="history")</code> 拿权威历史。</span>
           </div>
         </div>
         <div class="cut-item">
           <div>
             <strong>✂️ 2. 复杂上下文增强配置器（5 开关 + 8000 字）</strong>
-            <span>固定注入 1 行极简来源头（<code>chatId/sender/msgId/replyTo</code>），行为规范全归 Skills。</span>
+            <span>固定注入 1 行极简来源头（<code>feishu-im:source</code>），行为规范全归 Skills。</span>
           </div>
         </div>
         <div class="cut-item">
           <div>
             <strong>✂️ 3. 飞书聊天内 <code>/menu</code> 双草稿卡片表单（643 行）</strong>
-            <span>飞书内只留极简 <code>/new</code>、<code>/stop</code>（可选 <code>/status</code>），配置归口 Web 中控台。</span>
+            <span>飞书内只留极简 <code>/new</code>、<code>/stop</code>、<code>/status</code>，配置归口 Web 中控台。</span>
           </div>
         </div>
         <div class="cut-item">
           <div>
             <strong>✂️ 4. 插件自造 <code>#batchQueue</code> 运行中攒批队列</strong>
-            <span>直接透传 DSH 原生 <code>session.prompt({ mode: queue|steer })</code> + SDK 原生连发防抖。</span>
+            <span>Bot 禁用 SDK <code>chatQueue</code> 直接透传 DSH 原生 <code>session.prompt({ mode: queue|steer })</code>，确保 <code>/stop</code> 与 <code>steer</code> 运行中实时生效。</span>
           </div>
         </div>
         <div class="cut-item">
           <div>
             <strong>✂️ 5. 硬编码“转人工关键词”（<code>handoff.js</code>）</strong>
-            <span>纯子串匹配极易误杀正常讨论；后续被动值守改由 Skill 语义判断。</span>
+            <span>纯子串匹配极易误杀正常讨论；分身红线与转交主人已交由 <code>feishu-avatar</code> 技能语义判断。</span>
           </div>
         </div>
         <div class="cut-item">
           <div>
             <strong>✂️ 6. 流式卡片等待收尾 10min 定时轮询</strong>
-            <span>直接入站；若对方卡片仍在流式输出，Agent 按需 <code>feishu_im_read(get)</code> 复查。</span>
+            <span>直接入站；若对方卡片仍在流式输出，Agent 按需 <code>feishu_im(action="get")</code> 复查。</span>
           </div>
         </div>
         <div class="cut-item">
           <div>
             <strong>✂️ 7. 三套并行流式降级 + 每秒双刷工具/Token 面板</strong>
-            <span>只留 CardKit 2.0 主流式（SDK 原生 30K 自动翻卡）+ 失败单级纯文本兜底。</span>
+            <span>Bot 只留原生 CardKit 2.0（30KB 自动翻卡）+ 纯文本兜底；分身改走工具驱动显式发信，不做 UAT 伪流式卡片状态机。</span>
           </div>
         </div>
         <div class="cut-item">
@@ -532,7 +532,7 @@
         <div class="cut-item">
           <div>
             <strong>✂️ 10. 每 5s 写盘 <code>status.json</code> + 自造日志轮转 + 文本审批正则</strong>
-            <span>状态留内存按需读取，日志走宿主 <code>ctx.logger</code>，审批只走强类型卡片回调。</span>
+            <span>运行状态与分身遥测留内存（静默轮询 0 次写盘），日志走宿主 <code>ctx.logger</code>，审批只走强类型卡片回调。</span>
           </div>
         </div>
       </div>
@@ -541,19 +541,19 @@
     <!-- CHAPTER 2 -->
     <section class="chapter" id="ch2">
       <div class="chapter-head">
-        <h2><span class="chapter-num">02</span>四位一体总体逻辑架构（极简定稿）</h2>
+        <h2><span class="chapter-num">02</span>四位一体总体逻辑架构（含共享核心原语）</h2>
         <span class="badge b-teal">Interactive Diagram</span>
       </div>
       <p>
-        剥离 10 项冗余与多应用/被动轮询包袱后，v2.0 的四层边界极其干净。<strong>点击下图中任意一层或核心模块</strong>查看职责与负边界详情。
+        四层职责清晰分离，且 Bot 与个人分身在内核/对接层共享 <code>message-codec.js</code>、<code>worker-session.js</code>、<code>turn-stream.js</code> 三大原语。<strong>点击下图中任意一层或核心模块</strong>查看职责与负边界详情。
       </p>
 
       <div class="diagram-box">
         <div class="diagram-toolbar">
-          <span>图 2-1 · feishu-im v2.0 单应用极简四层架构全景（点击节点查看详情）</span>
+          <span>图 2-1 · feishu-im 单应用双身份四层架构全景（点击节点查看详情）</span>
           <button class="btn zoom-btn" data-target="svg-arch">🔍 放大全图</button>
         </div>
-        <svg id="svg-arch" viewBox="0 0 980 540" xmlns="http://www.w3.org/2000/svg" role="img" aria-label="feishu-im v2.0 四层架构全景">
+        <svg id="svg-arch" viewBox="0 0 980 540" xmlns="http://www.w3.org/2000/svg" role="img" aria-label="feishu-im 四层架构全景">
           <defs>
             <marker id="arr" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
               <path d="M 0 1 L 10 5 L 0 9 z" fill="#64748b"/>
@@ -569,39 +569,41 @@
           <!-- Layer 4: Management Console -->
           <g class="svg-node selected" data-node="layer-console">
             <rect class="node-frame" x="20" y="16" width="940" height="84" rx="12" fill="#e8f0fe" stroke="#1a56db" stroke-width="1.6"/>
-            <text x="38" y="40" font-size="12" font-weight="700" fill="#1a56db">LAYER 4 · 管理中控台（DSH Web UI · JSX + 9 个聚合 RPC · 显式保存）</text>
-            <rect x="38" y="50" width="286" height="36" rx="7" fill="#ffffff" stroke="#93b4f5"/>
-            <text x="181" y="72" text-anchor="middle" font-size="12.5" font-weight="600" fill="#132234">① 接入与权限中心（扫码/双身份/深链）</text>
-            <rect x="342" y="50" width="286" height="36" rx="7" fill="#ffffff" stroke="#93b4f5"/>
-            <text x="485" y="72" text-anchor="middle" font-size="12.5" font-weight="600" fill="#132234">② 机器人策略与 Session 路由表</text>
-            <rect x="646" y="50" width="296" height="36" rx="7" fill="#ffffff" stroke="#93b4f5"/>
-            <text x="794" y="72" text-anchor="middle" font-size="12.5" font-weight="600" fill="#132234">③ 技能中心（通用查看 / 自定义覆盖与挂载）</text>
+            <text x="38" y="40" font-size="12" font-weight="700" fill="#1a56db">LAYER 4 · 管理中控台（DSH Web UI · 4 视图 JSX + 10 组聚合 RPC · 显式保存）</text>
+            <rect x="38" y="50" width="214" height="36" rx="7" fill="#ffffff" stroke="#93b4f5"/>
+            <text x="145" y="72" text-anchor="middle" font-size="12" font-weight="600" fill="#132234">① 接入与权限（扫码/双身份）</text>
+            <rect x="266" y="50" width="214" height="36" rx="7" fill="#ffffff" stroke="#93b4f5"/>
+            <text x="373" y="72" text-anchor="middle" font-size="12" font-weight="600" fill="#132234">② 机器人策略与路由表</text>
+            <rect x="494" y="50" width="214" height="36" rx="7" fill="#ffffff" stroke="#93b4f5"/>
+            <text x="601" y="72" text-anchor="middle" font-size="12" font-weight="600" fill="#132234">③ 个人分身值守与群策略</text>
+            <rect x="722" y="50" width="220" height="36" rx="7" fill="#ffffff" stroke="#93b4f5"/>
+            <text x="832" y="72" text-anchor="middle" font-size="12" font-weight="600" fill="#132234">④ 技能工坊（内置/覆盖/挂载）</text>
           </g>
 
           <line x1="250" y1="100" x2="250" y2="128" stroke="#1a56db" stroke-width="1.6" marker-end="url(#arr-blue)"/>
           <line x1="730" y1="100" x2="730" y2="128" stroke="#1a56db" stroke-width="1.6" marker-end="url(#arr-blue)"/>
-          <text x="260" y="119" font-size="11" fill="#52657a">配置/绑定/授权 RPC</text>
-          <text x="740" y="119" font-size="11" fill="#52657a">技能编辑/挂载 RPC</text>
+          <text x="260" y="119" font-size="11" fill="#52657a">接入 / 策略 / 绑定 / 分身 RPC</text>
+          <text x="740" y="119" font-size="11" fill="#52657a">技能编辑 / 挂载 RPC</text>
 
           <!-- Layer 1: Skills -->
           <g class="svg-node" data-node="layer-skills">
             <rect class="node-frame" x="20" y="132" width="940" height="92" rx="12" fill="#f2ecfe" stroke="#6d3fd4" stroke-width="1.6"/>
             <text x="38" y="156" font-size="12" font-weight="700" fill="#6d3fd4">LAYER 1 · 技能层（DSH 原生 ctx.skills · 按需加载 · 零全局提示词污染）</text>
             <rect x="38" y="166" width="540" height="44" rx="8" fill="#ffffff" stroke="#c4b0f5"/>
-            <text x="52" y="184" font-size="12" font-weight="700" fill="#132234">4 个内置通用技能（bundled, rank=600）</text>
-            <text x="52" y="201" font-size="11.5" fill="#52657a">feishu-shared · feishu-im · feishu-docs-wiki · feishu-openapi-explorer</text>
+            <text x="52" y="184" font-size="12" font-weight="700" fill="#132234">4 个内置高内聚技能（bundled, rank=600）</text>
+            <text x="52" y="201" font-size="11.5" fill="#52657a">feishu-im-reply · feishu-docs · feishu-workspace-ops · feishu-avatar</text>
             <rect x="594" y="166" width="348" height="44" rx="8" fill="#ffffff" stroke="#a78bfa" stroke-dasharray="5 3"/>
             <text x="608" y="184" font-size="12" font-weight="700" fill="#6d3fd4">可扩展自定义技能（rank 100 / 350 / 400）</text>
-            <text x="608" y="201" font-size="11.5" fill="#52657a">同名覆盖内置 · 零代码扩展业务场景（日报/值班/审批）</text>
+            <text x="608" y="201" font-size="11.5" fill="#52657a">同名覆盖内置 · 延迟建目录自动补挂 fs.watch</text>
           </g>
 
           <line x1="490" y1="224" x2="490" y2="252" stroke="#64748b" stroke-width="1.6" marker-end="url(#arr)"/>
-          <text x="500" y="243" font-size="11" fill="#52657a">DSH Agent 按需读取 SKILL.md &amp; references/ → 自主调用工具</text>
+          <text x="500" y="243" font-size="11" fill="#52657a">DSH Agent 按需读取 SKILL.md &amp; references/ → 自主调用全局工具</text>
 
           <!-- Layer 2: Tools -->
           <g class="svg-node" data-node="layer-tools">
             <rect class="node-frame" x="20" y="256" width="940" height="92" rx="12" fill="#e4f6f7" stroke="#0b7a82" stroke-width="1.6"/>
-            <text x="38" y="280" font-size="12" font-weight="700" fill="#0b7a82">LAYER 2 · DSH 工具层（4 个业务域工具 · 统一 identity: auto|bot|user · 会话只读自动拦截写操作）</text>
+            <text x="38" y="280" font-size="12" font-weight="700" fill="#0b7a82">LAYER 2 · DSH 全局工具层（4 域工具 · when:isConfigured · DSH 0.2.2+ output 契约 · 只读写拦截）</text>
             <rect x="38" y="290" width="214" height="44" rx="7" fill="#ffffff" stroke="#7fd3d9"/>
             <text x="145" y="309" text-anchor="middle" font-size="12" font-weight="700" fill="#132234">feishu_contact</text>
             <text x="145" y="325" text-anchor="middle" font-size="10.5" fill="#52657a">查人 / 查自己 / 查部门</text>
@@ -623,31 +625,32 @@
 
           <!-- Layer 3 -->
           <g class="svg-node" data-node="layer-core">
-            <rect class="node-frame" x="20" y="380" width="320" height="94" rx="12" fill="#e6f7f0" stroke="#0f8a5f" stroke-width="1.6"/>
+            <rect class="node-frame" x="20" y="380" width="298" height="94" rx="12" fill="#e6f7f0" stroke="#0f8a5f" stroke-width="1.6"/>
             <text x="34" y="402" font-size="12" font-weight="700" fill="#0f8a5f">LAYER 3A · 统一飞书内核 (core/)</text>
-            <text x="34" y="422" font-size="11.5" fill="#132234">• 单应用 AppRuntime 驱动 TAT + UAT</text>
-            <text x="34" y="440" font-size="11.5" fill="#132234">• SDK registerApp() + scopes.json 同步</text>
-            <text x="34" y="458" font-size="11.5" fill="#132234">• 不可取消防丢 Token 锁 + 429 退避</text>
+            <text x="34" y="422" font-size="11.2" fill="#132234">• 单应用 AppRuntime (TAT + UAT)</text>
+            <text x="34" y="440" font-size="11.2" fill="#132234">• registerApp + scopes.json + 防丢锁</text>
+            <text x="34" y="458" font-size="11.2" fill="#132234">• 共享 message-codec.js + 沙箱</text>
           </g>
 
           <g class="svg-node" data-node="layer-bot">
-            <rect class="node-frame" x="356" y="380" width="368" height="94" rx="12" fill="#e6f7f0" stroke="#0f8a5f" stroke-width="1.6"/>
-            <text x="370" y="402" font-size="12" font-weight="700" fill="#0f8a5f">LAYER 3B · Bot 通道桥接 (LarkChannel)</text>
-            <text x="370" y="422" font-size="11.5" fill="#132234">• SDK 原生 WS/去重/队列/防抖/归一化/CardKit</text>
-            <text x="370" y="440" font-size="11.5" fill="#132234">• 更优 Card 2.0 同步审批与表单提问交互</text>
-            <text x="370" y="458" font-size="11.5" fill="#132234">• 20 行无状态表情反馈 + 极简 /new,/stop</text>
+            <rect class="node-frame" x="332" y="380" width="314" height="94" rx="12" fill="#e6f7f0" stroke="#0f8a5f" stroke-width="1.6"/>
+            <text x="346" y="402" font-size="12" font-weight="700" fill="#0f8a5f">LAYER 3B · Bot 通道 (LarkChannel)</text>
+            <text x="346" y="422" font-size="11.2" fill="#132234">• CardKit 2.0 原生流式 + /new,/stop,/status</text>
+            <text x="346" y="440" font-size="11.2" fill="#132234">• Card 2.0 3s 同步审批 (含分身转交)</text>
+            <text x="346" y="458" font-size="11.2" fill="#132234">• 共享 turn-stream + worker-session</text>
           </g>
 
-          <g class="svg-node" data-node="layer-ext">
-            <rect class="node-frame" x="740" y="380" width="220" height="94" rx="12" fill="#f8fafc" stroke="#94a3b8" stroke-width="1.5" stroke-dasharray="6 3"/>
-            <text x="754" y="402" font-size="12" font-weight="700" fill="#475569">EXT · 预留扩展槽 (v2.1+)</text>
-            <text x="754" y="422" font-size="11.2" fill="#64748b">• 分身被动值守模块（后续设计）</text>
-            <text x="754" y="440" font-size="11.2" fill="#64748b">• 多应用实例扩展（AppRuntime[]）</text>
-            <text x="754" y="458" font-size="11.2" fill="#64748b">• 零侵入接入同一 Core &amp; Skills</text>
+          <g class="svg-node" data-node="layer-avatar">
+            <rect class="node-frame" x="660" y="380" width="300" height="94" rx="12" fill="#fef3dc" stroke="#b4690e" stroke-width="1.6"/>
+            <text x="674" y="402" font-size="12" font-weight="700" fill="#b4690e">LAYER 3C · 个人分身值守 (avatar-*)</text>
+            <text x="674" y="422" font-size="11.2" fill="#132234">• 热/温分级轮询 (零静默写盘 + 3m 静音缓存)</text>
+            <text x="674" y="440" font-size="11.2" fill="#132234">• 显式调 feishu_im 发信 (不调即静默 + 自激追踪)</text>
+            <text x="674" y="458" font-size="11.2" fill="#132234">• 本人介入不打断当前回复 + 3 分钟退让期</text>
           </g>
 
-          <line x1="180" y1="474" x2="180" y2="496" stroke="#64748b" stroke-width="1.5" marker-end="url(#arr)"/>
-          <line x1="540" y1="474" x2="540" y2="496" stroke="#64748b" stroke-width="1.5" marker-end="url(#arr)"/>
+          <line x1="169" y1="474" x2="169" y2="496" stroke="#64748b" stroke-width="1.5" marker-end="url(#arr)"/>
+          <line x1="489" y1="474" x2="489" y2="496" stroke="#64748b" stroke-width="1.5" marker-end="url(#arr)"/>
+          <line x1="810" y1="474" x2="810" y2="496" stroke="#64748b" stroke-width="1.5" marker-end="url(#arr)"/>
 
           <rect x="20" y="498" width="940" height="32" rx="8" fill="#132234"/>
           <text x="490" y="518" text-anchor="middle" font-size="12" font-weight="600" fill="#e2e8f0">
@@ -739,12 +742,15 @@
     <!-- CHAPTER 4 -->
     <section class="chapter" id="ch4">
       <div class="chapter-head">
-        <h2><span class="chapter-num">04</span>DSH 工具层设计：6 个正交原语 + 错误自愈契约</h2>
-        <span class="badge b-teal">Layer 2 · Tools</span>
+        <h2><span class="chapter-num">04</span>DSH 工具层设计：4 个全局域工具、输出契约与错误自愈</h2>
+        <span class="badge b-teal">Layer 2 · Global Tools</span>
       </div>
       <p>
-        单应用模式下，工具契约更加干净：<strong>不需要传 <code>bot</code> 选择器</strong>，仅用统一的 <code>identity?: "auto" | "bot" | "user"</code> 在应用机器人与个人用户身份间无缝切换；共 <strong>5 个高频编排工具（L1）+ 1 个 OpenAPI 逃生舱（L3）</strong>。
+        单应用模式下，4 个工具按业务域高内聚划分（<strong>3 个高频业务域 + 1 个 21 域 OpenAPI 通用入口</strong>），以 <code>ctx.tools.register(tool, { when: () => Boolean(core.configStore.app) })</code> 全局挂载，对所有未用 <code>tools.restrict</code> 屏蔽的 preset（包括 <code>standard</code>、<code>xxl-server</code> 等）自动可见，并统一通过 <code>identity?: "auto" | "bot" | "user"</code> 切换机器人与个人身份。
       </p>
+      <div class="callout teal" style="margin-bottom:14px;">
+        <strong>DSH 0.2.2+ 工具契约（<code>src/tools/contract.js</code>）：</strong> 所有飞书工具均通过 <code>defineFeishuTool()</code> 声明 <code>output: { schema, render }</code>；<code>execute()</code> 经 <code>renderToolResult()</code> 剥离 <code>undefined</code> / <code>BigInt</code> 返回无损 JSON 对象，再由 <code>output.render</code> 投影为文本或原生多模态图片块（<code>{ type: 'image', attachment }</code>），并在 <code>read-only</code> 会话模式下统一拦截写操作。
+      </div>
 
       <div class="tool-grid" id="tool-grid"></div>
       <div class="inspector" id="tool-inspector"></div>
@@ -810,17 +816,18 @@
     <!-- CHAPTER 5 -->
     <section class="chapter" id="ch5">
       <div class="chapter-head">
-        <h2><span class="chapter-num">05</span>对接程序、更优审批交互与无状态表情反馈</h2>
+        <h2><span class="chapter-num">05</span>双通道对接、审批交互、分身值守与表情反馈</h2>
         <span class="badge b-green">Layer 3 · Sequences</span>
       </div>
       <p>
-        通过标签页切换查看 3 条核心链路时序图：<strong>① Bot 实时对话与无状态表情反馈</strong>、<strong>② 更优 Card 2.0 同步审批与表单提问</strong>、<strong>③ 扫码一键建应用与 UAT 防丢刷新</strong>。
+        通过标签页切换查看 4 条核心链路时序图：<strong>① Bot 实时对话（原生 CardKit 2.0）与无状态表情反馈</strong>、<strong>② Card 2.0 同步审批与表单提问（含分身转交 Owner）</strong>、<strong>③ 个人分身轮询值守与 UAT 流式卡片</strong>、<strong>④ 扫码建应用与 UAT 防丢刷新</strong>。
       </p>
 
       <div class="tabs" id="seq-tabs">
-        <button class="tab-btn active" data-seq="seq-bot">时序 A · Bot 入站、CardKit 流式与表情反馈</button>
-        <button class="tab-btn" data-seq="seq-approval">时序 B · 更优 Card 2.0 审批与表单提问</button>
-        <button class="tab-btn" data-seq="seq-auth">时序 C · 扫码建应用与 UAT 防丢刷新</button>
+        <button class="tab-btn active" data-seq="seq-bot">时序 A · Bot 入站、CardKit 2.0 与表情反馈</button>
+        <button class="tab-btn" data-seq="seq-approval">时序 B · Card 2.0 审批与表单提问</button>
+        <button class="tab-btn" data-seq="seq-avatar">时序 C · 个人分身轮询、工具显式回复与 3 分钟退让</button>
+        <button class="tab-btn" data-seq="seq-auth">时序 D · 扫码建应用与 UAT 防丢刷新</button>
       </div>
 
       <!-- Sequence A -->
@@ -855,8 +862,8 @@
             <text x="180" y="70" text-anchor="middle" font-size="11" fill="#132234">1. WS 推送 im.message.receive_v1</text>
 
             <rect x="210" y="88" width="144" height="44" rx="6" fill="#ffffff" stroke="#93b4f5"/>
-            <text x="282" y="106" text-anchor="middle" font-size="10.8" font-weight="600" fill="#1a56db">SDK 原生预处理</text>
-            <text x="282" y="122" text-anchor="middle" font-size="10.2" fill="#52657a">去重·串行·防抖·归一化</text>
+            <text x="282" y="106" text-anchor="middle" font-size="10.8" font-weight="600" fill="#1a56db">SDK 预处理（无串行锁）</text>
+            <text x="282" y="122" text-anchor="middle" font-size="10.2" fill="#52657a">去重·防抖·归一化·chatQueue:false</text>
 
             <line x1="282" y1="150" x2="484" y2="150" stroke="#1a56db" stroke-width="1.6" marker-end="url(#sa)"/>
             <text x="383" y="144" text-anchor="middle" font-size="11" fill="#132234">2. emit('message', NormalizedMessage)</text>
@@ -866,8 +873,8 @@
             <text x="391" y="172" text-anchor="middle" font-size="10.8" font-weight="600" fill="#b4690e">3. 异步打处理中表情 addReaction(msgId, 'Typing')</text>
 
             <rect x="424" y="192" width="136" height="40" rx="6" fill="#ffffff" stroke="#6ee7b7"/>
-            <text x="492" y="209" text-anchor="middle" font-size="10.5" fill="#132234">拦截 /new, /stop</text>
-            <text x="492" y="224" text-anchor="middle" font-size="10.2" fill="#52657a">定位或自动建 Session</text>
+            <text x="492" y="209" text-anchor="middle" font-size="10.5" fill="#132234">门禁 + /new,/stop,/status</text>
+            <text x="492" y="224" text-anchor="middle" font-size="10.2" fill="#52657a">worker-session 路由/建会话</text>
 
             <line x1="492" y1="252" x2="684" y2="252" stroke="#0f8a5f" stroke-width="1.6" marker-end="url(#sat)"/>
             <text x="588" y="246" text-anchor="middle" font-size="11" fill="#132234">4. session.prompt({ mode: queue|steer })</text>
@@ -968,19 +975,84 @@
         </div>
 
         <div class="callout green">
-          <strong>相比旧版审批的 4 项实质升级：</strong>
-          ① <strong>3 秒同步返回 <code>{ toast, card }</code></strong>，点按钮零闪动秒锁终态；
-          ② <strong>支持 Card 2.0 表单组件</strong>，彻底突破旧版“提问仅支持单选 ≤8 按钮”的限制（多选、自由文本回答均可原生呈现）；
+          <strong>审批与提问的核心设计：</strong>
+          ① <strong>3 秒同步返回 <code>{ toast, card }</code></strong>，通过 <code>channel.on('cardAction')</code> 挂载，零重复注册报错且秒锁终态；
+          ② <strong>支持 Card 2.0 表单组件</strong>，多选下拉与自由文本回答均可原生呈现；
           ③ <strong>去掉易误触发的纯文本正则“批准/拒绝”拦截</strong>，杜绝正常聊天误批准；
-          ④ <strong>直接基于宿主请求事件句柄关联</strong>，告别旧版逆序翻找 <code>session.snapshotEvents()</code> 的脆弱 hack。
+          ④ <strong>兼容分身 Worker</strong>：当分身后台会话触发敏感工具审批或提问时，自动通过 Bot 私信将卡片推给 Owner（带来源标签），由主人审批放行。
         </div>
       </div>
 
-      <!-- Sequence C: Auth & Register -->
+      <!-- Sequence C: Avatar Polling & Tool-Driven Reply -->
+      <div class="tab-panel" id="seq-avatar">
+        <div class="diagram-box">
+          <div class="diagram-toolbar">
+            <span>图 5-3 · 个人分身热/温分级轮询 → 5s 防抖合批 → 工具驱动显式回复（feishu_im）与 3 分钟本人退让</span>
+            <button class="btn zoom-btn" data-target="svg-seq-avatar">🔍 放大全图</button>
+          </div>
+          <svg id="svg-seq-avatar" viewBox="0 0 960 395" xmlns="http://www.w3.org/2000/svg">
+            <defs>
+              <marker id="sav1" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto"><path d="M0 1L10 5L0 9z" fill="#b4690e"/></marker>
+              <marker id="sav2" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto"><path d="M0 1L10 5L0 9z" fill="#0f8a5f"/></marker>
+              <marker id="sav3" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto"><path d="M0 1L10 5L0 9z" fill="#6d3fd4"/></marker>
+            </defs>
+            <g font-size="12" font-weight="700" text-anchor="middle">
+              <rect x="20" y="14" width="150" height="34" rx="7" fill="#fef3dc" stroke="#b4690e"/><text x="95" y="35" fill="#b4690e">AvatarPoller</text>
+              <rect x="215" y="14" width="175" height="34" rx="7" fill="#e6f7f0" stroke="#0f8a5f"/><text x="302" y="35" fill="#0f8a5f">AvatarDispatcher</text>
+              <rect x="435" y="14" width="165" height="34" rx="7" fill="#f2ecfe" stroke="#6d3fd4"/><text x="517" y="35" fill="#6d3fd4">Worker Session</text>
+              <rect x="645" y="14" width="145" height="34" rx="7" fill="#e4f6f7" stroke="#0b7a82"/><text x="717" y="35" fill="#0b7a82">feishu_im 工具</text>
+              <rect x="825" y="14" width="115" height="34" rx="7" fill="#132234"/><text x="882" y="35" fill="#fff">飞书 UAT IM</text>
+            </g>
+            <g stroke="#cbd5e1" stroke-dasharray="4 4">
+              <line x1="95" y1="48" x2="95" y2="380"/>
+              <line x1="302" y1="48" x2="302" y2="380"/>
+              <line x1="517" y1="48" x2="517" y2="380"/>
+              <line x1="717" y1="48" x2="717" y2="380"/>
+              <line x1="882" y1="48" x2="882" y2="380"/>
+            </g>
+
+            <line x1="95" y1="78" x2="874" y2="78" stroke="#b4690e" stroke-width="1.5" marker-end="url(#sav1)"/>
+            <text x="485" y="72" text-anchor="middle" font-size="11" fill="#132234">1. 热/温分级轮询：人类 P2P (p2p_target_type=user) + 3m 静音缓存 + CardKit json_card 解包</text>
+
+            <rect x="24" y="92" width="154" height="54" rx="6" fill="#ffffff" stroke="#f3b34c"/>
+            <text x="101" y="109" text-anchor="middle" font-size="10.5" font-weight="600" fill="#b4690e">本人介入（非自激消息）</text>
+            <text x="101" y="124" text-anchor="middle" font-size="9.8" fill="#52657a">不打断当前回复，清 pending</text>
+            <text x="101" y="138" text-anchor="middle" font-size="9.8" fill="#52657a">开启 3 分钟退让期（顺延）</text>
+
+            <line x1="95" y1="166" x2="294" y2="166" stroke="#0f8a5f" stroke-width="1.6" marker-end="url(#sav2)"/>
+            <text x="195" y="160" text-anchor="middle" font-size="11" fill="#132234">2. 非退让期入队 + 5s 防抖 / 60s 上限</text>
+
+            <line x1="302" y1="198" x2="509" y2="198" stroke="#6d3fd4" stroke-width="1.6" marker-end="url(#sav3)"/>
+            <text x="405" y="192" text-anchor="middle" font-size="11" fill="#132234">3. worker-session 装配 5 旋钮 + prompt</text>
+
+            <rect x="435" y="212" width="166" height="44" rx="6" fill="#ffffff" stroke="#c4b0f5"/>
+            <text x="518" y="230" text-anchor="middle" font-size="10.5" font-weight="600" fill="#6d3fd4">Agent 自主决策</text>
+            <text x="518" y="245" text-anchor="middle" font-size="9.8" fill="#52657a">无需回复则不调工具，天然静默</text>
+
+            <line x1="517" y1="278" x2="709" y2="278" stroke="#0f8a5f" stroke-width="1.7" marker-end="url(#sav2)"/>
+            <text x="613" y="272" text-anchor="middle" font-size="10.8" font-weight="600" fill="#0f8a5f">4. 需要回复 → feishu_im(send, user)</text>
+
+            <line x1="717" y1="308" x2="874" y2="308" stroke="#0f8a5f" stroke-width="1.6" marker-end="url(#sav2)"/>
+            <text x="795" y="302" text-anchor="middle" font-size="10.8" fill="#132234">5. 单次发出自然气泡（或按需卡片）</text>
+
+            <line x1="717" y1="342" x2="310" y2="342" stroke="#b4690e" stroke-width="1.5" marker-end="url(#sav1)"/>
+            <text x="513" y="336" text-anchor="middle" font-size="10.6" fill="#b4690e">6. beginSelfSend / recordSelfMessage(chatId, msgId) 防止轮询误判为本人接管</text>
+          </svg>
+        </div>
+
+        <div class="callout amber">
+          <strong>为什么采用「工具驱动显式发信 + 3 分钟本人退让」？</strong>
+          ① <strong>彻底消灭 <code>[NO_REPLY]</code> 魔术词与前缀缓冲</strong>：纯文本输出只在 DSH 会话内留作审计记录，不调发信工具即天然静默，杜绝向同事漏字；
+          ② <strong>彻底移除脆弱的 UAT 伪流式状态机</strong>：个人分身是后台代班而非实时打字机，单次发出完整气泡更自然可靠；
+          ③ <strong>本人介入不留半截残局</strong>：检测到主人手动发言后，不打断已在进行中的回复，仅清空未派发队列并对该会话开启 <strong>3 分钟静默退让窗口</strong>（主人继续聊自动顺延，窗口内照常推进游标不积压旧消息）。
+        </div>
+      </div>
+
+      <!-- Sequence D: Auth & Register -->
       <div class="tab-panel" id="seq-auth">
         <div class="diagram-box">
           <div class="diagram-toolbar">
-            <span>图 5-3 · 扫码一键建应用（对齐 lark-cli 权限）&amp; UAT 不可取消防丢刷新时序</span>
+            <span>图 5-4 · 扫码一键建应用（对齐 lark-cli 权限）&amp; UAT 不可取消防丢刷新时序</span>
             <button class="btn zoom-btn" data-target="svg-seq-auth">🔍 放大全图</button>
           </div>
           <svg id="svg-seq-auth" viewBox="0 0 960 395" xmlns="http://www.w3.org/2000/svg">
@@ -1083,41 +1155,43 @@
     <!-- CHAPTER 7 -->
     <section class="chapter" id="ch7">
       <div class="chapter-head">
-        <h2><span class="chapter-num">07</span>管理中控台与 9 个极简 RPC</h2>
+        <h2><span class="chapter-num">07</span>管理中控台与 10 组聚合 RPC</h2>
         <span class="badge b-blue">Layer 4 · Console</span>
       </div>
       <p>
-        单应用模型 + 砍掉旁听与被动轮询后，中控台结构无比清爽：<strong>JSX 重写（零新增依赖）+ 9 个资源化 RPC + 3 大核心视图 + 显式保存</strong>，彻底告别 46 个碎片接口与 3 路高频轮询对抗草稿的沉重框架。
+        采用 <strong>JSX（esbuild 打包至 <code>client.js</code>）+ 10 组资源化 RPC + 4 大视图 + 显式保存</strong>，取代旧版 46 个碎片接口与多路高频轮询对抗草稿的沉重框架。
       </p>
 
       <div class="console-frame">
         <div class="console-topbar">
           <div style="display:flex;align-items:center;gap:8px;">
             <span class="badge b-green">● 长连接已就绪</span>
-            <strong style="font-size:13px;">飞书管理中控台 · v2.0（单应用）</strong>
+            <strong style="font-size:13px;">飞书管理中控台（单应用双身份）</strong>
           </div>
           <div style="display:flex;gap:6px;flex-wrap:wrap;" id="console-tabs">
-            <button class="tab-btn active" data-ctab="c-access">① 接入与权限中心</button>
-            <button class="tab-btn" data-ctab="c-bot">② 机器人与会话路由</button>
-            <button class="tab-btn" data-ctab="c-skills">③ 技能中心</button>
+            <button class="tab-btn active" data-ctab="c-access">① 接入与权限</button>
+            <button class="tab-btn" data-ctab="c-bot">② 机器人与路由</button>
+            <button class="tab-btn" data-ctab="c-avatar">③ 个人分身</button>
+            <button class="tab-btn" data-ctab="c-skills">④ 技能工坊</button>
           </div>
         </div>
         <div class="console-body" id="console-body"></div>
       </div>
 
-      <h3>RPC 收敛对照（46 → 9）</h3>
+      <h3>RPC 收敛对照（46 → 10）</h3>
       <div class="table-wrap">
         <table>
           <thead>
-            <tr><th>资源域</th><th>v2.0 RPC 方法（共 9 组）</th><th>职责说明</th></tr>
+            <tr><th>资源域</th><th>当前 RPC 方法（共 10 组）</th><th>职责说明</th></tr>
           </thead>
           <tbody>
-            <tr><td><strong>总览快照</strong></td><td><code>console.snapshot</code></td><td>一次返回应用状态、长连接状态、用户授权态、策略配置与技能摘要</td></tr>
+            <tr><td><strong>总览快照</strong></td><td><code>console.snapshot</code></td><td>一次返回应用状态、长连接状态、用户授权态、策略配置、分身状态、目录项与技能摘要</td></tr>
             <tr><td><strong>扫码建应用 / 补权</strong></td><td><code>app.register</code> (<code>action: begin|poll|cancel</code>)</td><td>底层直调 SDK 原生 <code>registerApp()</code>，自动同步 <code>scopes.json</code></td></tr>
             <tr><td><strong>应用配置与运维</strong></td><td><code>app.update</code> · <code>app.reconnect</code> · <code>app.health</code></td><td>单次 <code>patch</code> 保存全部机器人策略（合并原 11 个 <code>bot.*.set</code>）；<code>health</code> 输出缺权补齐深链</td></tr>
-            <tr><td><strong>个人身份授权</strong></td><td><code>user.auth</code> (<code>begin|poll|revoke</code>)</td><td>同应用 OAuth v3 Device Flow 授权、独立 <code>send_as_user</code> 开关与按需增量补权</td></tr>
-            <tr><td><strong>会话绑定路由</strong></td><td><code>binding.list</code> · <code>binding.set</code></td><td>搜索并绑定/解绑 Chat ↔ DSH Session，支持下次新建工作区覆盖</td></tr>
-            <tr><td><strong>技能中心（新增）</strong></td><td><code>skill.manage</code> (<code>list|read|save|delete|bind</code>)</td><td>浏览内置通用技能、在线派生覆盖自定义技能、按会话/群挂载业务技能</td></tr>
+            <tr><td><strong>个人身份授权</strong></td><td><code>user.auth</code> (<code>begin|poll|cancel|refresh|revoke</code>)</td><td>同应用 OAuth v3 Device Flow 授权、独立 <code>send_as_user</code> 开关与按需增量补权</td></tr>
+            <tr><td><strong>会话绑定路由</strong></td><td><code>binding.list</code> · <code>binding.set</code></td><td>搜索并绑定/解绑 Chat ↔ DSH Session（含 5 旋钮工作区/模型覆盖，已移除不可达的 <code>user_p2p</code>）</td></tr>
+            <tr><td><strong>个人分身值守</strong></td><td><code>avatar.manage</code> (<code>status|config|poll|flush|discover|add_group|update_group|chat_worker|remove_group|resume_chat</code>)</td><td>管理私聊与群聊值守、5s 防抖、3 分钟本人接管静默窗口（支持提前 <code>resume_chat</code>）、Worker 5 旋钮与全量巡检（<code>forceAll: true</code>）</td></tr>
+            <tr><td><strong>技能工坊</strong></td><td><code>skill.manage</code> (<code>list|read|save|delete|bind</code>)</td><td>浏览内置通用技能、在线派生覆盖自定义技能、按会话/群挂载业务技能</td></tr>
           </tbody>
         </table>
       </div>
@@ -1126,22 +1200,21 @@
     <!-- CHAPTER 8 -->
     <section class="chapter" id="ch8">
       <div class="chapter-head">
-        <h2><span class="chapter-num">08</span>减法台账、目录拓扑 SVG 与实施路线</h2>
-        <span class="badge b-green">Delivery Blueprint</span>
+        <h2><span class="chapter-num">08</span>演进台账、目录拓扑 SVG 与落地现状</h2>
+        <span class="badge b-green">As Built</span>
       </div>
       <p>
-        完整记录原 21 项功能（F1–F21）在 v2.0 中的最终去向（<strong>直接砍掉 / SDK 原生替代 / 合并升级 / 上收 Skill / 延后设计 / 全新扩展</strong>），支持按标签筛选核对。
+        完整记录原 21 项功能（F1–F21）与新增能力在当前代码库中的实际落点（<strong>直接砍掉 / SDK 原生替代 / 合并升级 / 上收 Skill / 新增落地</strong>），支持按标签筛选核对。
       </p>
 
       <div class="filter-bar">
         <div style="display:flex;flex-wrap:wrap;gap:6px;" id="matrix-filters">
-          <button class="btn active" data-cat="all">全部 (22)</button>
+          <button class="btn active" data-cat="all">全部 (23)</button>
           <button class="btn" data-cat="cut">✂️ 已砍掉</button>
           <button class="btn" data-cat="sdk">SDK 替代</button>
           <button class="btn" data-cat="merge">合并/升级</button>
           <button class="btn" data-cat="skill">上收 Skill</button>
-          <button class="btn" data-cat="defer">延后设计</button>
-          <button class="btn" data-cat="new">v2 新增</button>
+          <button class="btn" data-cat="new">新增落地</button>
         </div>
         <input class="search-input" id="matrix-search" type="search" placeholder="搜索编号、功能点或模块…">
       </div>
@@ -1151,9 +1224,9 @@
           <thead>
             <tr>
               <th style="width:68px;">编号</th>
-              <th style="width:210px;">原功能点</th>
-              <th style="width:118px;">最终决策</th>
-              <th style="width:185px;">v2.0 归属</th>
+              <th style="width:210px;">功能点</th>
+              <th style="width:118px;">落地决策</th>
+              <th style="width:195px;">当前代码归属</th>
               <th>具体说明</th>
             </tr>
           </thead>
@@ -1161,13 +1234,13 @@
         </table>
       </div>
 
-      <h3>全新项目目录结构（干净、扁平、按四层对齐）</h3>
+      <h3>当前项目目录结构（与代码仓库 1:1 对齐）</h3>
       <div class="diagram-box">
         <div class="diagram-toolbar">
-          <span>图 8-1 · feishu-im v2.0 极简目录拓扑（单应用 + 预留扩展槽）</span>
+          <span>图 8-1 · feishu-im 当前目录拓扑（四层 + 3 大共享原语）</span>
           <button class="btn zoom-btn" data-target="svg-dir-tree">🔍 放大全图</button>
         </div>
-        <svg id="svg-dir-tree" viewBox="0 0 960 546" xmlns="http://www.w3.org/2000/svg" role="img" aria-label="feishu-im v2.0 目录结构拓扑">
+        <svg id="svg-dir-tree" viewBox="0 0 960 610" xmlns="http://www.w3.org/2000/svg" role="img" aria-label="feishu-im 当前目录结构拓扑">
           <defs>
             <marker id="arr-dir" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto">
               <path d="M 0 1 L 10 5 L 0 9 z" fill="#64748b"/>
@@ -1177,172 +1250,183 @@
           <!-- Root banner -->
           <rect x="20" y="14" width="920" height="58" rx="10" fill="#132234"/>
           <text x="38" y="38" font-size="13.5" font-weight="700" font-family="ui-monospace,SFMono-Regular,Menlo,monospace" fill="#7dd3fc">feishu-im/</text>
-          <text x="172" y="38" font-size="12" fill="#cbd5e1">v2.0 单应用极简骨架 · 约 20 个核心文件，目标 ~3,200 行代码</text>
+          <text x="172" y="38" font-size="12" fill="#cbd5e1">单应用双身份完整实现 · 后端 ~9.1k 行 + JSX 中控台 ~4.0k 行 · 31/31 单测通过</text>
           <rect x="38" y="45" width="440" height="20" rx="4" fill="#1e293b"/>
           <text x="48" y="59" font-size="11" font-family="ui-monospace,SFMono-Regular,Menlo,monospace" fill="#f8fafc">index.js</text>
-          <text x="122" y="59" font-size="11" fill="#94a3b8">Cordis 入口：仅做 4 层装配，不写业务逻辑</text>
+          <text x="122" y="59" font-size="11" fill="#94a3b8">Cordis 入口：4 层装配 + 事件/审批/提问挂载</text>
           <rect x="494" y="45" width="430" height="20" rx="4" fill="#1e293b"/>
-          <text x="504" y="59" font-size="11" font-family="ui-monospace,SFMono-Regular,Menlo,monospace" fill="#f8fafc">package.json · cordis.patch.yml · locale/</text>
-          <text x="795" y="59" font-size="11" fill="#94a3b8">元信息与多语言</text>
+          <text x="504" y="59" font-size="11" font-family="ui-monospace,SFMono-Regular,Menlo,monospace" fill="#f8fafc">package.json · cordis.patch.yml · client.js · locale/</text>
 
           <line x1="245" y1="72" x2="245" y2="96" stroke="#64748b" stroke-width="1.5" marker-end="url(#arr-dir)"/>
           <line x1="715" y1="72" x2="715" y2="96" stroke="#64748b" stroke-width="1.5" marker-end="url(#arr-dir)"/>
 
           <!-- Row 1 Left: Layer 1 Skills -->
-          <rect x="20" y="100" width="450" height="194" rx="11" fill="#f2ecfe" stroke="#6d3fd4" stroke-width="1.5"/>
+          <rect x="20" y="100" width="450" height="196" rx="11" fill="#f2ecfe" stroke="#6d3fd4" stroke-width="1.5"/>
           <rect x="20" y="100" width="450" height="30" rx="11" fill="#6d3fd4"/>
           <rect x="20" y="118" width="450" height="12" fill="#6d3fd4"/>
-          <text x="34" y="120" font-size="12" font-weight="700" fill="#ffffff">LAYER 1 · 技能层（4 通用内置 + 可扩展自定义）</text>
+          <text x="34" y="120" font-size="12" font-weight="700" fill="#ffffff">LAYER 1 · 技能层（4 内置高内聚 + 自定义热监听）</text>
 
           <text x="34" y="150" font-size="12" font-weight="700" font-family="ui-monospace,SFMono-Regular,Menlo,monospace" fill="#5b21b6">skills/</text>
-          <text x="96" y="150" font-size="11" fill="#64748b">随包通用技能（bundled SkillProvider, rank=600）</text>
+          <text x="96" y="150" font-size="11" fill="#64748b">随包技能（bundled SkillProvider, rank=600）</text>
 
           <g font-size="11.2" font-family="ui-monospace,SFMono-Regular,Menlo,monospace" fill="#1e293b">
-            <text x="44" y="174">├─ feishu-shared/SKILL.md</text>
-            <text x="275" y="174" font-family="sans-serif" font-size="11" fill="#52657a">身份/错误/确认总控</text>
+            <text x="44" y="174">├─ feishu-im-reply/</text>
+            <text x="195" y="174" font-family="sans-serif" font-size="11" fill="#52657a">SKILL.md + card-2.0.md + templates.md</text>
 
-            <text x="44" y="196">├─ feishu-im/</text>
-            <text x="155" y="196" font-family="sans-serif" font-size="11" fill="#52657a">SKILL.md + references/card-2.0.md</text>
+            <text x="44" y="196">├─ feishu-docs/</text>
+            <text x="195" y="196" font-family="sans-serif" font-size="11" fill="#52657a">SKILL.md + references/docs-ai.md</text>
 
-            <text x="44" y="218">├─ feishu-docs-wiki/</text>
-            <text x="200" y="218" font-family="sans-serif" font-size="11" fill="#52657a">SKILL.md + references/docs-ai.md</text>
+            <text x="44" y="218">├─ feishu-workspace-ops/</text>
+            <text x="235" y="218" font-family="sans-serif" font-size="11" fill="#52657a">SKILL.md + domains.md</text>
 
-            <text x="44" y="240">└─ feishu-openapi-explorer/</text>
-            <text x="255" y="240" font-family="sans-serif" font-size="11" fill="#52657a">21 域 OpenAPI 探索</text>
+            <text x="44" y="240">└─ feishu-avatar/</text>
+            <text x="195" y="240" font-family="sans-serif" font-size="11" fill="#52657a">显式调 feishu_im / 静默跳过 / 转交主人</text>
           </g>
           <line x1="34" y1="256" x2="456" y2="256" stroke="#d8c8fb" stroke-dasharray="4 3"/>
-          <text x="34" y="278" font-size="11.5" font-weight="700" font-family="ui-monospace,SFMono-Regular,Menlo,monospace" fill="#5b21b6">src/skills/provider.js</text>
-          <text x="205" y="278" font-size="11" fill="#52657a">ctx.skills 桥接 + 自定义目录热监听</text>
+          <text x="34" y="279" font-size="11.5" font-weight="700" font-family="ui-monospace,SFMono-Regular,Menlo,monospace" fill="#5b21b6">src/skills/provider.js</text>
+          <text x="205" y="279" font-size="11" fill="#52657a">ctx.skills 桥接 + 延迟目录自动补挂 watch</text>
 
           <!-- Row 1 Right: Layer 2 Tools -->
-          <rect x="490" y="100" width="450" height="194" rx="11" fill="#e4f6f7" stroke="#0b7a82" stroke-width="1.5"/>
+          <rect x="490" y="100" width="450" height="196" rx="11" fill="#e4f6f7" stroke="#0b7a82" stroke-width="1.5"/>
           <rect x="490" y="100" width="450" height="30" rx="11" fill="#0b7a82"/>
           <rect x="490" y="118" width="450" height="12" fill="#0b7a82"/>
-          <text x="504" y="120" font-size="12" font-weight="700" fill="#ffffff">LAYER 2 · DSH 工具层（6 个正交原语，统一 identity）</text>
+          <text x="504" y="120" font-size="12" font-weight="700" fill="#ffffff">LAYER 2 · DSH 全局工具层（4 域工具 + 0.2.2+ output 契约）</text>
 
           <text x="504" y="148" font-size="12" font-weight="700" font-family="ui-monospace,SFMono-Regular,Menlo,monospace" fill="#0b7a82">src/tools/</text>
-          <text x="586" y="148" font-size="11" fill="#64748b">L1 高阶原语 + L3 原始逃生舱</text>
+          <text x="586" y="148" font-size="11" fill="#64748b">全局注册 when:isConfigured + 只读写拦截</text>
 
           <g font-size="11.2" font-family="ui-monospace,SFMono-Regular,Menlo,monospace" fill="#1e293b">
-            <text x="514" y="170">├─ im-send.js</text>
-            <text x="646" y="170" font-family="sans-serif" font-size="11" fill="#52657a">post md 气泡 / card / 媒体 / 撤回</text>
+            <text x="514" y="170">├─ contract.js</text>
+            <text x="640" y="170" font-family="sans-serif" font-size="11" fill="#52657a">output{schema,render} + 无损 JSON + 校验</text>
 
-            <text x="514" y="191">├─ im-read.js</text>
-            <text x="646" y="191" font-family="sans-serif" font-size="11" fill="#52657a">search→mget / 历史 / 搜群 / P2P / 找人</text>
+            <text x="514" y="191">├─ contact.js</text>
+            <text x="640" y="191" font-family="sans-serif" font-size="11" fill="#52657a">feishu_contact · 搜人/邮箱反查/部门</text>
 
-            <text x="514" y="212">├─ im-media.js</text>
-            <text x="646" y="212" font-family="sans-serif" font-size="11" fill="#52657a">历史原图多模态读取 + Range 分片下载</text>
+            <text x="514" y="212">├─ im.js</text>
+            <text x="640" y="212" font-family="sans-serif" font-size="11" fill="#52657a">feishu_im · 收发/检索/历史/查群/看图下载</text>
 
-            <text x="514" y="233">├─ doc.js</text>
-            <text x="646" y="233" font-family="sans-serif" font-size="11" fill="#52657a">docs_ai/v1 大纲/局部读 + 8 种原子编辑</text>
+            <text x="514" y="233">├─ docs.js</text>
+            <text x="640" y="233" font-family="sans-serif" font-size="11" fill="#52657a">feishu_docs · docs_ai / Wiki / Drive</text>
 
-            <text x="514" y="254">├─ drive-wiki.js</text>
-            <text x="646" y="254" font-family="sans-serif" font-size="11" fill="#52657a">Drive + 原生 .md + Wiki + 导入导出</text>
+            <text x="514" y="254" font-weight="700" fill="#0b7a82">├─ raw-api.js</text>
+            <text x="640" y="254" font-family="sans-serif" font-size="11" font-weight="600" fill="#0b7a82">feishu_api · 全 21 域 OpenAPI 通用入口</text>
 
-            <text x="514" y="277" font-weight="700" fill="#0b7a82">└─ raw-api.js</text>
-            <text x="646" y="277" font-family="sans-serif" font-size="11" font-weight="600" fill="#0b7a82">L3 feishu_api · 21 域 OpenAPI 逃生舱</text>
+            <text x="514" y="276">└─ index.js</text>
+            <text x="640" y="276" font-family="sans-serif" font-size="11" fill="#52657a">registerFeishuTools() 全局注册入口</text>
           </g>
 
-          <line x1="180" y1="294" x2="180" y2="318" stroke="#64748b" stroke-width="1.4" marker-end="url(#arr-dir)"/>
-          <line x1="504" y1="294" x2="504" y2="318" stroke="#64748b" stroke-width="1.4" marker-end="url(#arr-dir)"/>
-          <line x1="804" y1="294" x2="804" y2="318" stroke="#64748b" stroke-width="1.4" marker-end="url(#arr-dir)"/>
+          <line x1="180" y1="296" x2="180" y2="320" stroke="#64748b" stroke-width="1.4" marker-end="url(#arr-dir)"/>
+          <line x1="504" y1="296" x2="504" y2="320" stroke="#64748b" stroke-width="1.4" marker-end="url(#arr-dir)"/>
+          <line x1="804" y1="296" x2="804" y2="320" stroke="#64748b" stroke-width="1.4" marker-end="url(#arr-dir)"/>
 
           <!-- Row 2 Left: Layer 3A Core -->
-          <rect x="20" y="322" width="322" height="210" rx="11" fill="#e6f7f0" stroke="#0f8a5f" stroke-width="1.5"/>
-          <rect x="20" y="322" width="322" height="30" rx="11" fill="#0f8a5f"/>
-          <rect x="20" y="340" width="322" height="12" fill="#0f8a5f"/>
-          <text x="34" y="342" font-size="12" font-weight="700" fill="#ffffff">LAYER 3A · 统一内核（src/core/）</text>
+          <rect x="20" y="324" width="305" height="272" rx="11" fill="#e6f7f0" stroke="#0f8a5f" stroke-width="1.5"/>
+          <rect x="20" y="324" width="305" height="30" rx="11" fill="#0f8a5f"/>
+          <rect x="20" y="342" width="305" height="12" fill="#0f8a5f"/>
+          <text x="34" y="344" font-size="12" font-weight="700" fill="#ffffff">LAYER 3A · 统一内核（src/core/）</text>
 
           <g font-size="11" font-family="ui-monospace,SFMono-Regular,Menlo,monospace" fill="#1e293b">
-            <text x="34" y="372" font-weight="700" fill="#0f8a5f">├─ client.js</text>
-            <text x="34" y="387" font-family="sans-serif" font-size="10.5" fill="#52657a">   单应用 SDK Client (TAT+UAT) + 429</text>
+            <text x="34" y="374" font-weight="700" fill="#0f8a5f">├─ client.js</text>
+            <text x="34" y="389" font-family="sans-serif" font-size="10.5" fill="#52657a">   单应用 SDK Client (TAT+UAT) + 429</text>
 
-            <text x="34" y="408" font-weight="700" fill="#0f8a5f">├─ auth-user.js</text>
-            <text x="34" y="423" font-family="sans-serif" font-size="10.5" fill="#52657a">   OAuth v3 Device Flow + 防丢刷新锁</text>
+            <text x="34" y="410" font-weight="700" fill="#0f8a5f">├─ auth-user.js</text>
+            <text x="34" y="425" font-family="sans-serif" font-size="10.5" fill="#52657a">   OAuth v3 Device Flow + 防丢刷新锁</text>
 
-            <text x="34" y="444" font-weight="700" fill="#0f8a5f">├─ app-register.js</text>
-            <text x="34" y="459" font-family="sans-serif" font-size="10.5" fill="#52657a">   SDK registerApp() + scopes.json 同步</text>
+            <text x="34" y="446" font-weight="700" fill="#0f8a5f">├─ app-register.js · scopes.js</text>
+            <text x="34" y="461" font-family="sans-serif" font-size="10.5" fill="#52657a">   registerApp() + scopes.json + 离线快照</text>
 
-            <text x="34" y="480" font-weight="700" fill="#0f8a5f">├─ errors.js · scopes-snapshot.json</text>
-            <text x="34" y="495" font-family="sans-serif" font-size="10.5" fill="#52657a">   责任人分流 + /page/launcher 补权深链</text>
+            <text x="34" y="482" font-weight="700" fill="#0f8a5f">├─ message-codec.js ★共享</text>
+            <text x="34" y="497" font-family="sans-serif" font-size="10.5" fill="#52657a">   Card 2.0 / post md / 嗅探 / 消息解析</text>
 
-            <text x="34" y="517" font-weight="700" fill="#0f8a5f">└─ sandbox.js</text>
-            <text x="132" y="517" font-family="sans-serif" font-size="10.5" fill="#52657a">工作区 + 敏感目录路径防护</text>
+            <text x="34" y="518" font-weight="700" fill="#0f8a5f">├─ errors.js · store.js</text>
+            <text x="34" y="533" font-family="sans-serif" font-size="10.5" fill="#52657a">   责任人错误深链 + 配置持久化</text>
+
+            <text x="34" y="554" font-weight="700" fill="#0f8a5f">└─ sandbox.js · index.js</text>
+            <text x="34" y="569" font-family="sans-serif" font-size="10.5" fill="#52657a">   路径沙箱与统一内核装配</text>
           </g>
 
-          <!-- Row 2 Middle: Layer 3B Bot Connector -->
-          <rect x="358" y="322" width="292" height="210" rx="11" fill="#e6f7f0" stroke="#0f8a5f" stroke-width="1.5"/>
-          <rect x="358" y="322" width="292" height="30" rx="11" fill="#0f8a5f"/>
-          <rect x="358" y="340" width="292" height="12" fill="#0f8a5f"/>
-          <text x="372" y="342" font-size="12" font-weight="700" fill="#ffffff">LAYER 3B · 对接（src/connectors/）</text>
+          <!-- Row 2 Middle: Layer 3B+3C Connectors -->
+          <rect x="339" y="324" width="320" height="272" rx="11" fill="#e6f7f0" stroke="#0f8a5f" stroke-width="1.5"/>
+          <rect x="339" y="324" width="320" height="30" rx="11" fill="#0f8a5f"/>
+          <rect x="339" y="342" width="320" height="12" fill="#0f8a5f"/>
+          <text x="353" y="344" font-size="12" font-weight="700" fill="#ffffff">LAYER 3B/C · 对接与分身（src/connectors/）</text>
 
           <g font-size="11" font-family="ui-monospace,SFMono-Regular,Menlo,monospace" fill="#1e293b">
-            <text x="372" y="374" font-weight="700" fill="#0f8a5f">├─ bot-channel.js</text>
-            <text x="372" y="390" font-family="sans-serif" font-size="10.5" fill="#52657a">   LarkChannel + CardKit 流式 + 极简命令</text>
+            <text x="353" y="374" font-weight="700" fill="#0b7a82">├─ worker-session.js ★共享</text>
+            <text x="353" y="389" font-family="sans-serif" font-size="10.5" fill="#52657a">   5 旋钮 Worker 配置合并与 Session 装配</text>
 
-            <text x="372" y="413" font-weight="700" fill="#0f8a5f">├─ session-router.js</text>
-            <text x="372" y="429" font-family="sans-serif" font-size="10.5" fill="#52657a">   Chat↔Session 绑定 + 1 行来源头</text>
+            <text x="353" y="410" font-weight="700" fill="#0b7a82">├─ turn-stream.js</text>
+            <text x="353" y="425" font-family="sans-serif" font-size="10.5" fill="#52657a">   Bot FIFO 流式队列 + 多步分隔</text>
 
-            <text x="372" y="452" font-weight="700" fill="#0f8a5f">├─ interactions.js</text>
-            <text x="372" y="468" font-family="sans-serif" font-size="10.5" fill="#52657a">   Card 2.0 同步审批/表单提问 + 双向竞速</text>
+            <text x="353" y="446" font-weight="700" fill="#0f8a5f">├─ bot-channel.js · session-router.js</text>
+            <text x="353" y="461" font-family="sans-serif" font-size="10.5" fill="#52657a">   LarkChannel + CardKit 2.0 + 门禁与路由</text>
 
-            <text x="372" y="491" font-weight="700" fill="#0f8a5f">└─ reaction.js</text>
-            <text x="484" y="491" font-family="sans-serif" font-size="10.5" fill="#52657a">~20 行无状态表情反馈</text>
+            <text x="353" y="482" font-weight="700" fill="#0f8a5f">├─ interactions.js · reaction.js · harness.js</text>
+            <text x="353" y="497" font-family="sans-serif" font-size="10.5" fill="#52657a">   Card 2.0 同步审批/表单 + 无状态表情</text>
+
+            <text x="353" y="518" font-weight="700" fill="#b4690e">├─ avatar-poller.js · avatar-store.js</text>
+            <text x="353" y="533" font-family="sans-serif" font-size="10.5" fill="#52657a">   热/温分级轮询 + 3m 退让窗口 + 0 静默写盘</text>
+
+            <text x="353" y="554" font-weight="700" fill="#b4690e">└─ avatar-dispatcher.js · index.js</text>
+            <text x="353" y="569" font-family="sans-serif" font-size="10.5" fill="#52657a">   5s 防抖合批 + 自激追踪（工具驱动回复）</text>
           </g>
-          <rect x="370" y="501" width="268" height="22" rx="5" fill="#f8fafc" stroke="#94a3b8" stroke-dasharray="4 2"/>
-          <text x="504" y="516" text-anchor="middle" font-size="10.2" fill="#64748b">预留位：v2.1+ 被动值守模块独立挂载</text>
 
           <!-- Row 2 Right: Layer 4 Console -->
-          <rect x="666" y="322" width="274" height="210" rx="11" fill="#e8f0fe" stroke="#1a56db" stroke-width="1.5"/>
-          <rect x="666" y="322" width="274" height="30" rx="11" fill="#1a56db"/>
-          <rect x="666" y="340" width="274" height="12" fill="#1a56db"/>
-          <text x="680" y="342" font-size="12" font-weight="700" fill="#ffffff">LAYER 4 · 管理中控台（RPC + JSX）</text>
+          <rect x="673" y="324" width="267" height="272" rx="11" fill="#e8f0fe" stroke="#1a56db" stroke-width="1.5"/>
+          <rect x="673" y="324" width="267" height="30" rx="11" fill="#1a56db"/>
+          <rect x="673" y="342" width="267" height="12" fill="#1a56db"/>
+          <text x="687" y="344" font-size="12" font-weight="700" fill="#ffffff">LAYER 4 · 中控台（RPC + JSX）</text>
 
           <g font-size="11" font-family="ui-monospace,SFMono-Regular,Menlo,monospace" fill="#1e293b">
-            <text x="680" y="374" font-weight="700" fill="#1a56db">src/console/rpc.js</text>
-            <text x="680" y="389" font-family="sans-serif" font-size="10.5" fill="#52657a">9 个聚合 RPC（替代原 46 个接口）</text>
+            <text x="687" y="374" font-weight="700" fill="#1a56db">src/console/rpc.js</text>
+            <text x="687" y="389" font-family="sans-serif" font-size="10.5" fill="#52657a">10 组聚合 RPC（含 avatar.manage）</text>
           </g>
-          <line x1="680" y1="402" x2="926" y2="402" stroke="#bfdbfe" stroke-dasharray="4 3"/>
-          <text x="680" y="422" font-size="11.5" font-weight="700" font-family="ui-monospace,SFMono-Regular,Menlo,monospace" fill="#1a56db">client/</text>
-          <text x="738" y="422" font-size="10.5" fill="#64748b">JSX + esbuild 打包</text>
+          <line x1="687" y1="402" x2="926" y2="402" stroke="#bfdbfe" stroke-dasharray="4 3"/>
+          <text x="687" y="422" font-size="11.5" font-weight="700" font-family="ui-monospace,SFMono-Regular,Menlo,monospace" fill="#1a56db">client/</text>
+          <text x="745" y="422" font-size="10.5" fill="#64748b">JSX + esbuild → client.js</text>
 
           <g font-size="11" font-family="ui-monospace,SFMono-Regular,Menlo,monospace" fill="#1e293b">
-            <text x="686" y="446">├─ App.jsx</text>
-            <text x="790" y="446" font-family="sans-serif" font-size="10.5" fill="#52657a">连接状态栏与 3 视图框架</text>
+            <text x="693" y="446">├─ App.jsx · index.jsx</text>
+            <text x="693" y="467">├─ AccessView.jsx</text>
+            <text x="816" y="467" font-family="sans-serif" font-size="10.2" fill="#52657a">接入/双身份/补权</text>
 
-            <text x="686" y="469">├─ AccessView.jsx</text>
-            <text x="815" y="469" font-family="sans-serif" font-size="10.5" fill="#52657a">扫码/双身份/补权</text>
+            <text x="693" y="489">├─ BotView.jsx</text>
+            <text x="816" y="489" font-family="sans-serif" font-size="10.2" fill="#52657a">策略与会话路由</text>
 
-            <text x="686" y="492">├─ BotView.jsx</text>
-            <text x="815" y="492" font-family="sans-serif" font-size="10.5" fill="#52657a">策略与会话绑定表</text>
+            <text x="693" y="511">├─ AvatarView.jsx</text>
+            <text x="816" y="511" font-family="sans-serif" font-size="10.2" fill="#52657a">分身值守与群配置</text>
 
-            <text x="686" y="515">└─ SkillsView.jsx</text>
-            <text x="815" y="515" font-family="sans-serif" font-size="10.5" fill="#52657a">内置/自定义技能</text>
+            <text x="693" y="533">├─ SkillsView.jsx</text>
+            <text x="816" y="533" font-family="sans-serif" font-size="10.2" fill="#52657a">技能工坊</text>
+
+            <text x="693" y="555">└─ ui.jsx · styles.js · rpc.js</text>
           </g>
+          <rect x="685" y="566" width="243" height="20" rx="5" fill="#f8fafc" stroke="#94a3b8" stroke-dasharray="4 2"/>
+          <text x="806" y="580" text-anchor="middle" font-size="10" fill="#64748b">演进预留：多应用 AppRuntime[]</text>
         </svg>
       </div>
 
-      <h3>分阶段实施路线图</h3>
+      <h3>阶段交付现状与后续演进</h3>
       <div class="grid-4" style="margin-top:12px;">
         <div class="card">
-          <span class="badge b-blue">Phase 1 · 内核与权限</span>
-          <h4 style="margin-top:8px;">Core + 权限对齐</h4>
-          <p>落地 <code>src/core/</code>（单应用双身份客户端、防丢刷新锁、SDK <code>registerApp</code>、<code>scopes.json</code> 同步与深链）。</p>
+          <span class="badge b-green">✓ Phase 1 · 已落地</span>
+          <h4 style="margin-top:8px;">统一内核与权限对齐</h4>
+          <p><code>src/core/</code> 落地单应用双身份客户端、防丢刷新锁、SDK <code>registerApp</code>、<code>scopes.json</code> 同步、共享编解码与沙箱。</p>
         </div>
         <div class="card">
-          <span class="badge b-teal">Phase 2 · 工具与技能</span>
-          <h4 style="margin-top:8px;">6 工具 + 4 通用技能</h4>
-          <p>落地 6 个正交工具（<code>docs_ai/v1</code>、<code>post md</code>、<code>feishu_api</code>）与 <code>ctx.skills</code> 随包 + 自定义目录提供方。</p>
+          <span class="badge b-green">✓ Phase 2 · 已落地</span>
+          <h4 style="margin-top:8px;">4 全局工具 + 4 技能</h4>
+          <p>4 个全局域工具全面兼容 DSH <code>0.2.2+</code> <code>output</code> 契约与只读拦截；4 个高内聚技能 + 自定义目录热监听。</p>
         </div>
         <div class="card">
-          <span class="badge b-green">Phase 3 · 通道与交互</span>
-          <h4 style="margin-top:8px;">LarkChannel + 审批/表情</h4>
-          <p>接入 <code>createLarkChannel</code>、CardKit 流式、更优 Card 2.0 同步审批/表单提问与 20 行无状态表情反馈。</p>
+          <span class="badge b-green">✓ Phase 3 · 已实测</span>
+          <h4 style="margin-top:8px;">Bot + 分身双通道重构</h4>
+          <p>Bot 原生 CardKit 2.0 流式、<code>/status</code> 与同步审批真机验证通过；分身重构为共享原语 + UAT Card 2.0 <code>PATCH</code> + 零静默写盘。</p>
         </div>
         <div class="card">
-          <span class="badge b-violet">Phase 4 · 中控台 &amp; 演进</span>
-          <h4 style="margin-top:8px;">JSX 中控台 → v2.1 扩展</h4>
-          <p>落地 9 个 RPC + 3 视图 JSX 中控台并全链路验收；v2.1+ 按需扩展「分身被动值守」与「多应用」。</p>
+          <span class="badge b-blue">✓ Phase 4 · 演进预留</span>
+          <h4 style="margin-top:8px;">10 RPC 中控台 → 多应用</h4>
+          <p>4 视图 JSX 中控台与 31/31 单测全绿；后续按需将单应用 <code>AppRuntime</code> 平滑扩展为多应用数组。</p>
         </div>
       </div>
     </section>
@@ -1394,26 +1478,27 @@ onScroll();
 // 2. Architecture Inspector
 const ARCH_NODES = {
   'layer-console': {
-    title: 'Layer 4 · 管理中控台 (JSX + 9 个 RPC)',
-    badge: 'b-blue', badgeText: 'Single App · Clean UI',
-    summary: '面向人类配置、运维与技能管理的唯一控制台，彻底取代飞书聊天内复杂草稿表单与高频轮询框架。',
+    title: 'Layer 4 · 管理中控台 (4 视图 JSX + 10 组 RPC)',
+    badge: 'b-blue', badgeText: 'Single App · 4 Views',
+    summary: '面向人类配置、运维、个人分身与技能管理的唯一控制台，彻底取代飞书聊天内复杂草稿表单与高频轮询框架。',
     does: [
-      '接入与权限中心：一键扫码建应用（对齐 lark-cli 权限包）、同应用个人身份授权、缺权深链修复',
-      '机器人与路由：单表单显式保存策略（app.update），管理 Chat ↔ DSH Session 绑定',
-      '技能中心：浏览内置通用技能，派生覆盖或新建自定义技能并按群/会话挂载'
+      '接入与权限：一键扫码建应用（对齐 lark-cli 21 域权限）、同应用个人身份授权、缺权深链修复',
+      '机器人与路由：单表单显式保存策略（app.update），管理 Chat ↔ DSH Session 绑定与 5 旋钮配置',
+      '个人分身：管理私聊/群聊值守策略、5s 默认防抖、按会话 Worker 覆盖、手动全量巡检（forceAll）',
+      '技能工坊：浏览 4 个内置技能，派生覆盖或新建自定义技能并按群/会话挂载'
     ],
     notDoes: [
-      '不做顶部多 Bot 切换与分身归属冲突胶水（v2.0 单应用模型）',
+      '不做顶部多 Bot 切换与分身归属冲突胶水（单应用双身份模型）',
       '不做 3 路高频轮询对抗自动保存草稿，不手写 React.createElement'
     ]
   },
   'layer-skills': {
-    title: 'Layer 1 · 技能层 (4 通用内置 + 可扩展自定义)',
+    title: 'Layer 1 · 技能层 (4 内置高内聚 + 自定义热监听)',
     badge: 'b-violet', badgeText: 'DSH ctx.skills',
-    summary: '承载所有非确定性策略知识（身份选择、气泡 vs 卡片、文档编辑流、OpenAPI 探索与自定义业务场景）。',
+    summary: '承载所有非确定性策略知识（聊天排版与卡片选型、云文档编辑流、泛办公 OpenAPI 探索与分身值守红线）。',
     does: [
-      '随包注册 4 个精简通用技能（rank=600）及按需加载的 references/ 参考规范',
-      '监听 ~/.dsh/feishu-skills/（rank=350）并兼容 DSH 标准技能目录',
+      '随包注册 4 个高内聚技能（feishu-im-reply / feishu-docs / feishu-workspace-ops / feishu-avatar，rank=600）及 references/',
+      '监听 ~/.dsh/feishu-skills/（rank=350），支持目录在启动后创建时自动补挂 fs.watch',
       '支持同名高优先级覆盖内置技能，或零代码新增团队/个人业务技能'
     ],
     notDoes: [
@@ -1422,13 +1507,14 @@ const ARCH_NODES = {
     ]
   },
   'layer-tools': {
-    title: 'Layer 2 · DSH 工具层 (6 正交原语 + L3 逃生舱)',
-    badge: 'b-teal', badgeText: '统一 bot | user',
-    summary: '单应用下无需传 bot 参数，用统一 identity 在机器人与个人身份间自由切换，返回机器可读自愈错误。',
+    title: 'Layer 2 · DSH 全局工具层 (4 域工具 + 0.2.2+ 输出契约)',
+    badge: 'b-teal', badgeText: 'Global · bot | user',
+    summary: '全局注册在 ctx.tools（when: isConfigured），所有未用 tools.restrict 过滤的 preset 自动可用；统一 identity 切换双身份。',
     does: [
-      'IM 发送默认支持 post md 自然气泡，搜索走真服务端 search→mget',
-      '云文档升级至官方 docs_ai/v1（大纲/局部/选区读 + 8 种原子编辑）',
-      '通过 feishu_api 逃生舱零代码覆盖日历/多维表格/审批/任务等全部 21 域'
+      '全面满足 DSH 0.2.2+ ToolsService 契约：声明 output: { schema, render }，renderToolResult 输出无损 JSON 对象',
+      'IM 收发默认 post md 自然气泡，搜索走服务端 search→mget，看图经 output.render 投影原生多模态图片块',
+      '云文档全面升级官方 docs_ai/v1（大纲/局部/选区读 + 8 种原子编辑）；feishu_api 零代码覆盖全 21 域',
+      'read-only 会话下统一拦截写操作，错误按 99991672 / 99991679 / 429 责任人分流'
     ],
     notDoes: [
       '不复制 Bot/分身两套镜像工具，不再强制所有文本包装成灰框卡片',
@@ -1437,13 +1523,13 @@ const ARCH_NODES = {
   },
   'layer-core': {
     title: 'Layer 3A · 统一飞书内核 (src/core/)',
-    badge: 'b-green', badgeText: 'Single Auth Engine',
-    summary: '单一 AppRuntime 同时管理应用 TAT 与用户 UAT，封装为独立实例以便未来无痛扩展多应用。',
+    badge: 'b-green', badgeText: 'Single Auth + Codec',
+    summary: '单一 AppRuntime 同时管理应用 TAT 与用户 UAT，封装共享消息编解码，便于未来平滑扩展为多应用数组。',
     does: [
-      '单一 @larksuiteoapi/node-sdk Client 驱动 TAT 与 UAT（withUserAccessToken）',
-      '直调 SDK 原生 registerApp() 完成扫码建应用与增量补权',
-      '在线同步 open.feishu.cn/lark-cli/apis/scopes.json（2s 超时回退快照）',
-      'UAT 刷新采用互斥锁 + 双检 + 脱离 AbortSignal，杜绝 refresh_token 丢失'
+      '单一 @larksuiteoapi/node-sdk Client 驱动 TAT 与 UAT（withUserAccessToken）及 429 退避重试',
+      '直调 SDK 原生 registerApp() 完成扫码建应用与增量补权，在线同步 scopes.json（2s 回退离线快照）',
+      'UAT 刷新采用互斥锁 + 双检 + 脱离 AbortSignal，杜绝 refresh_token 丢失',
+      'message-codec.js 共享原语：统一 @ 提及归一化、Card 2.0/post 拼装、图片嗅探与消息内容提取'
     ],
     notDoes: [
       '不再每 5s 写 status.json 到磁盘，不再自造 events.log 文件轮转'
@@ -1451,28 +1537,31 @@ const ARCH_NODES = {
   },
   'layer-bot': {
     title: 'Layer 3B · Bot 通道桥接 (LarkChannel + 审批 + 表情)',
-    badge: 'b-green', badgeText: 'SDK LarkChannel',
-    summary: '基于 SDK 原生 createLarkChannel()，只留确定性桥接、更优 Card 2.0 同步审批与 20 行无状态表情反馈。',
+    badge: 'b-green', badgeText: 'Native CardKit 2.0',
+    summary: '基于 SDK 原生 createLarkChannel({ chatQueue: false, includeRawEvent: true })，与分身共享 worker-session 与 TurnStreamManager。',
     does: [
-      '复用 SDK 原生 WS 重连、message_id 去重、chatQueue、连发防抖、10+ 消息归一化与 CardKit 30K 自动翻卡',
-      '直接透传 DSH 原生 session.prompt({ mode: queue|steer }) 与 1 行来源头',
-      '更优审批/提问：Card 2.0 3s 同步返回 Toast + 终态锁定 + 支持表单多选输入',
-      '更优表情反馈：局部 try/finally 挂 Typing / 摘除，零全局队列'
+      '禁用 SDK 串行 chatQueue，确保 /stop 与 busyMode: "steer" 在活跃回合中实时生效',
+      '出站走飞书原生 CardKit 2.0 流式卡片（30KB 自动翻卡）+ 单级纯文本兜底（已真机实测通过）',
+      '通过 channel.on("cardAction") 挂载 Card 2.0 3s 同步审批/表单，同时代收分身 Worker 转交 Owner 的审批',
+      '强制执行 allowOpenIds 与 respondToBotMessages 门禁；reaction.js 无状态 Per-Turn 挂 Typing / 失败 DIZZY'
     ],
     notDoes: [
       '不做群聊旁听内存缓冲、不做 /menu 双草稿表单、不做文本正则审批、不做 10min 流式卡片等待轮询'
     ]
   },
-  'layer-ext': {
-    title: 'EXT · 预留扩展槽 (v2.1+ 演进)',
-    badge: 'b-amber', badgeText: 'Future Extension',
-    summary: 'v2.0 保持极致克制，以下两项明确延后但已在接口层预留零侵入挂载点。',
+  'layer-avatar': {
+    title: 'Layer 3C · 个人分身值守 (avatar-poller / dispatcher / store)',
+    badge: 'b-amber', badgeText: 'Tool-Driven + 3m Cooldown',
+    summary: '极简工具驱动值守管道：无 [NO_REPLY] 魔术字、无 UAT 伪流式状态机，与 Bot 共享 message-codec 与 worker-session。',
     does: [
-      '分身被动值守：后续单独设计更优形态，复用同一 core/auth-user 与技能层（如 feishu-avatar-reply）',
-      '多应用扩展：AppRuntime 已按实例封装，未来只需将单一配置升为 apps[] 即可扩展'
+      '热/温分级递归 setTimeout 轮询 + 3 页补追 + 严格过滤人类 P2P（p2p_target_type="user" 排除 botOpenId）',
+      '3 分钟/100 批免打扰缓存 + 内存遥测 + 惰性 P2P 持久化（静默轮询 0 次写盘）+ 429 限流退避',
+      '默认 5s 防抖 / 60s 最大等待；Agent 按需显式调 feishu_im(send, user) 回复，不调工具即天然静默',
+      'feishu_im 自动回写 recentSelfIds 防自激；本人手动发言不打断当前回复，仅清空未发队列并进入 3 分钟静默退让窗口（继续发言顺延）'
     ],
     notDoes: [
-      'v2.0 不带任何 30s 定时轮询器、不带跨 Bot 冲突检查胶水'
+      '不再强制自动外发纯文本，不再依赖 [NO_REPLY] 魔术关键字与前缀缓冲状态机',
+      '不再维护 UAT 伪流式 PATCH / 28KB 续卡状态机，也不在本人介入时强杀进行中的回复'
     ]
   }
 };
@@ -1502,53 +1591,45 @@ function renderArchInspector(key) {
 document.querySelectorAll('#svg-arch .svg-node').forEach(el => el.addEventListener('click', () => renderArchInspector(el.dataset.node)));
 renderArchInspector('layer-console');
 
-// 3. Skills Tabs (4 Built-in + Custom Example)
+// 3. Skills Tabs (Actual 4 Built-in + Custom Example)
 const SKILLS = [
   {
-    "id": "feishu-shared",
-    "kind": "内置通用",
+    "id": "feishu-im-reply",
+    "kind": "内置高内聚",
     "badge": "b-violet",
-    "desc": "飞书身份选择（bot/user）、找人入口、权限报错分流（99991672/99991679）与高风险写确认。",
-    "when": "涉及身份选择、找人、权限报错处理或高风险写操作前。",
-    "sample": "---\nname: feishu-shared\ndescription: 飞书身份选择（bot/user）、找人入口、权限报错分流（99991672/99991679）与高风险写确认。\n---\n\n## 身份决策\n- 回复机器人会话、发通知报告 → `identity: \"bot\"`\n- 模糊搜人、跨群搜消息、查个人群/私聊、读写个人文档或日程 → `identity: \"user\"`\n- 找人拿 `open_id` 统一用 `feishu_contact`（按姓名模糊搜必须 `user`；按邮箱反查 `bot`/`user` 均可）。\n\n## 权限与安全\n- `99991672`：直接把 `consoleUrl` 发给管理员扫码补权，不要重试。\n- `99991679`：引导用户在中控台补签 `missingScopes`，不要重试。\n- 只读会话下所有飞书写操作会被工具直接拦截，勿反复尝试写入。\n- 删除云文件/知识库节点、撤回历史消息或执行 `DELETE` 接口前，先列出目标并征得用户确认。"
+    "desc": "飞书聊天、消息检索、回复排版与卡片选型规范：涵盖身份决策、报错分流、群/私聊上下文获取与手机端高可读排版（配套 card-2.0.md + templates.md）。",
+    "when": "发送消息/卡片、拉取聊天历史、跨群搜索、处理权限报错或手机端长文排版时。",
+    "sample": "---\nname: feishu-im-reply\ndescription: 飞书聊天、消息检索、回复排版与卡片选型规范：涵盖身份决策、报错分流、群/私聊上下文获取与手机端高可读排版。\n---\n\n## 身份与权限边界\n- 在当前 Bot 会话直接回复，直接输出文字即可（平台自动流式推送）；给其他群/人发通知用 `identity=\"bot\"`；模糊搜人、跨群检索、查本人私聊/群列表用 `identity=\"user\"`。\n- `99991672` 直接把 `consoleUrl` 发给管理员扫码补权；`99991679` 提示用户到中控台补签缺失 scope；只读会话自动拦截写操作。\n\n## 回复排版与卡片选型\n- 结论放第一行，单段不超过 3 行，忌超过 3 列的宽表格。\n- 日常回复一律用自然 Markdown 气泡（`format=\"markdown\"`）；仅在需要顶栏配色、分栏或按钮时发 `format=\"card\"`（参考 `references/card-2.0.md`）。"
   },
   {
-    "id": "feishu-im",
-    "kind": "内置通用",
+    "id": "feishu-docs",
+    "kind": "内置高内聚",
     "badge": "b-violet",
-    "desc": "飞书消息收发与检索决策：找人找群、按需拉取历史、服务端搜索与气泡/卡片选型。",
-    "when": "发送消息/卡片、拉取聊天历史、跨群搜索或查群看图时。",
-    "sample": "---\nname: feishu-im\ndescription: 飞书消息收发与检索决策：找人找群、按需拉取历史、服务端搜索与气泡/卡片选型。\n---\n\n## 找目标与查上下文\n- 给某人发私聊或 @ 某人前，先用 `feishu_contact(action=\"search\")` 查 `open_id`；查群用 `feishu_im(action=\"chats\", query)`。\n- 群聊缺少前文时，按需调 `feishu_im(action=\"history\", chatId, limit=20)` 拉取历史；跨群找消息优先用 `action=\"search\"` 服务端全文检索。\n- 看历史图片用 `feishu_im(action=\"read_image\")`，下载文件附件用 `action=\"download_file\"`。\n\n## 发送格式选型\n- 日常回复与本人发消息一律用默认 `format=\"markdown\"`（自然气泡），不要包成交互卡片。\n- 仅在需要结构化排版或交互按钮时用 `format=\"card\"`，写复杂卡片前先读 `references/card-2.0.md`。\n- 除非用户明确要求，不要 `@all`。"
-  },
-  {
-    "id": "feishu-reply-style",
-    "kind": "内置通用",
-    "badge": "b-violet",
-    "desc": "飞书回复排版与模板规范：结论先行、适配手机端阅读、按场景套用清晰骨架。",
-    "when": "在飞书回复较长结论、汇报总结、故障排查或方案对比时。",
-    "sample": "---\nname: feishu-reply-style\ndescription: 飞书回复排版与模板规范：结论先行、适配手机端阅读、按场景套用清晰骨架。\n---\n\n## 排版红线\n- 结论放第一行，单段不超过 3 行，不输出大段纯文本墙。\n- 手机端避免超过 3 列的宽表格；多字段对比改用加粗分组列表。\n- 简单问答直接 1–3 句给答案，不硬套模板；复杂任务只写结果与关键依据，不堆砌过程流水账。\n\n## 场景模板\n- 汇报总结、问题排查、方案对比或待办同步，按需读取 `references/templates.md` 套用骨架。\n- 仅在需要卡片顶栏配色或交互按钮时，主动调 `feishu_im(action=\"send\", format=\"card\")`。"
-  },
-  {
-    "id": "feishu-docs-wiki",
-    "kind": "内置通用",
-    "badge": "b-violet",
-    "desc": "飞书云文档、知识库与云盘操作决策：统一使用 feishu_docs，先大纲后局部读，区分在线文档与云盘文件。",
+    "desc": "飞书云文档（docs_ai/v1）、知识库（Wiki）与云空间（Drive）协作规范：长文省 Token 读取、原子编辑防误覆盖与文件边界（配套 docs-ai.md）。",
     "when": "读写云文档、管理云盘文件或浏览知识库时。",
-    "sample": "---\nname: feishu-docs-wiki\ndescription: 飞书云文档、知识库与云盘操作决策：统一使用 feishu_docs，先大纲后局部读，区分在线文档与云盘文件。\n---\n\n## 长文档读取（省 Token）\n1. 先用 `feishu_docs(action=\"fetch\", readMode=\"outline\")` 看大纲。\n2. 再按 `section` / `keyword` / `range`（或直接传带 `#share-` 的选区链接）局部读取。\n3. 准备修改前用 `detail=\"with-ids\"` 拿 `blockId` 与 `revisionId`，原子编辑参数见 `references/docs-ai.md`。\n\n## 容易混淆的边界\n- 在线云文档读写用 `action=\"fetch\" | \"create\" | \"update\"`；云盘原始 `.md` 文件读写用 `action=\"download\" | \"replace\"`（`targetType=\"markdown\"`）。\n- “我的文档库”归属 Wiki（`action=\"list\", target=\"my_library\"`），不属于云盘根目录。\n- 找文档或知识库节点先用 `feishu_docs(action=\"search\", query)`。"
+    "sample": "---\nname: feishu-docs\ndescription: 飞书云文档（docs_ai/v1）、知识库（Wiki）与云空间（Drive）协作规范：长文省 Token 读取、原子编辑防误覆盖与文件边界。\n---\n\n## 长文档读取策略（省 Token）\n1. 先调 `feishu_docs(action=\"fetch\", doc, readMode=\"outline\")` 看大纲。\n2. 再按 `section` / `keyword` / `range`（或直接传带 `#share-...` 的选区链接）局部拉取。\n3. 块级编辑前用 `detail=\"with-ids\"` 拿 `blockId` 与乐观锁 `revisionId`，局部改字首选 `command=\"str_replace\"`。\n\n## 边界与安全\n- 在线云文档用 `fetch / create / update`；云盘原始 `.md` 文件用 `download / replace`（`targetType=\"markdown\"`）。\n- “我的文档库”归属 Wiki（`action=\"list\", target=\"my_library\"`），破坏性覆盖或删除前须征得确认。"
   },
   {
-    "id": "feishu-openapi-explorer",
-    "kind": "内置通用",
+    "id": "feishu-workspace-ops",
+    "kind": "内置高内聚",
     "badge": "b-teal",
-    "desc": "通过 open.feishu.cn/llms.txt 与 feishu_api 调用日历、多维表格、表格、审批、任务、邮箱、妙记、会议等其余 OpenAPI 域。",
+    "desc": "飞书泛办公域 OpenAPI 实战指南：调用日历、任务、多维表格、电子表格、审批、会议、妙记、邮箱等其余业务域（配套 domains.md 速查表）。",
     "when": "操作日历、多维表格、电子表格、审批、任务、邮箱、妙记、会议、OKR 时。",
-    "sample": "---\nname: feishu-openapi-explorer\ndescription: 通过 open.feishu.cn/llms.txt 与 feishu_api 调用日历、多维表格、表格、审批、任务、邮箱、妙记、会议等其余 OpenAPI 域。\n---\n\n## 探索与调用\n1. 通讯录用 `feishu_contact`、消息用 `feishu_im`、文档/云盘/知识库用 `feishu_docs`；其余飞书业务域走 `feishu_api`。\n2. 读 `https://open.feishu.cn/llms.txt` 定位接口路径；开放平台文档链接末尾加 `.md` 可直接拿 Markdown。\n3. 用 `feishu_api` 传入相对路径直接调用（标准列表接口可开 `pageAll: true`）；高频跨领域流程可沉淀到 `~/.dsh/feishu-skills/<技能名>/SKILL.md`。"
+    "sample": "---\nname: feishu-workspace-ops\ndescription: 飞书泛办公域 OpenAPI 实战指南：调用日历、任务、多维表格、电子表格、审批、会议、妙记、邮箱等其余业务域。\n---\n\n## 高效调用流程\n1. 高频接口先读 `references/domains.md` 速查表；其余读 `https://open.feishu.cn/llms.txt`（文档链接加 `.md` 可拿 Markdown）。\n2. 统一通过 `feishu_api` 传入 `/open-apis/...` 相对路径调用，标准列表接口可开 `pageAll: true` 自动翻页。\n3. 个人日程/任务/邮箱/妙记优先 `identity=\"user\"`；执行 `DELETE` 或不可逆变更前先确认。"
+  },
+  {
+    "id": "feishu-avatar",
+    "kind": "内置分身规范",
+    "badge": "b-amber",
+    "desc": "飞书个人分身值守规范：仅在分身轮询会话生效，定义何时显式调 feishu_im 回复、何时不调工具静默跳过以及敏感事项转交主人。",
+    "when": "个人分身轮询收到同事私聊或受监控群聊消息时。",
+    "sample": "---\nname: feishu-avatar\ndescription: 飞书个人分身值守规范：仅在分身轮询会话生效，定义何时调用 feishu_im 显式回复、何时静默跳过以及敏感事项转交主人。\n---\n\n## 显式回复机制（工具驱动，不自动外发）\n- 纯文本输出仅留在本会话内供复盘，不会自动发到飞书。\n- 需要回复时显式调 `feishu_im(action=\"send\", identity=\"user\", chatId=<当前会话>, content=...)` 发送完整气泡。\n\n## 静默跳过与红线转交\n- 客套收尾、无关群聊或本人已接管时，直接不调发信工具，在会话中简短记录原因即可结束。\n- 涉及审批同意、报价/排期/资源承诺、人事隐私或拿不准事实时，调 `feishu_im(action=\"send\", identity=\"bot\", openId=<Owner>)` 给主人发简报后直接结束。"
   },
   {
     "id": "custom-example",
     "kind": "可扩展自定义范例",
     "badge": "b-green",
-    "desc": "在 ~/.dsh/feishu-skills/ 或中控台新建自定义业务技能，零代码扩展工作流。",
+    "desc": "在 ~/.dsh/feishu-skills/ 或中控台新建自定义业务技能，零代码扩展工作流（启动后创建目录亦自动挂载热监听）。",
     "when": "例如：告警群值班分诊、周报汇总等团队专属场景。",
     "sample": "---\nname: feishu-oncall-triage\ndescription: 告警群值班分诊：检索近期同类报错、定位根因并在飞书建任务。\n---\n\n## 值班流程\n1. 用 feishu_im(action=\"search\") 检索近 7 天同类报错。\n2. 在话题内回复排障结论（replyInThread: true）。\n3. 用 feishu_api 调 task/v2/tasks 自动建单并 @负责人。"
   }
@@ -1642,7 +1723,7 @@ const TOOLS = [
   {
     name: 'feishu_api', tag: '全 21 域 OpenAPI', badge: 'b-violet',
     brief: '端点无关调用其余全部飞书 OpenAPI（日历、任务、多维表格、表格、审批、邮箱等）',
-    replaces: '配合 feishu-openapi-explorer 技能零代码扩展；只读会话仅允许 GET，DELETE 需 confirm: true',
+    replaces: '配合 feishu-workspace-ops 技能零代码扩展；只读会话仅允许 GET，DELETE 需 confirm: true',
     apis: [
       '任意 /open-apis/* 相对路径（自动复用 TAT/UAT Token 与 429 退避重试）',
       'pageAll 自动翻页合并与责任人错误分类'
@@ -1784,7 +1865,7 @@ document.getElementById('copy-addons-btn').addEventListener('click', async () =>
 });
 renderScopes();
 
-// 7. Management Console Tabs (3 Clean Views)
+// 7. Management Console Tabs (4 Views)
 const CONSOLE_VIEWS = {
   'c-access': `
     <div class="grid-2">
@@ -1795,8 +1876,8 @@ const CONSOLE_VIEWS = {
       </div>
       <div class="card">
         <span class="badge b-teal">同应用个人身份 · OAuth v3</span>
-        <h4 style="margin-top:8px;">用户身份扫码授权（主动工具）</h4>
-        <p>直接复用当前应用的 App 凭证，零归属冲突；支持独立开关 <code>im:message.send_as_user</code>、实时查看 Token 状态与已签发权限。（被动值守预留为 v2.1+ 独立标签）</p>
+        <h4 style="margin-top:8px;">用户身份扫码授权（工具 + 分身共用）</h4>
+        <p>直接复用当前应用的 App 凭证，零归属冲突；支持独立开关 <code>im:message.send_as_user</code>、实时查看 Token 状态、强制刷新与已签发权限。</p>
       </div>
     </div>
   `,
@@ -1805,19 +1886,33 @@ const CONSOLE_VIEWS = {
       <div class="card">
         <span class="badge b-green">机器人策略（单表单显式保存）</span>
         <h4 style="margin-top:8px;">一次 <code>app.update(patch)</code> 提交</h4>
-        <p>仅保留真正有价值的设置：默认工作区、模型/预设、权限档位、群聊白名单、管理员列表、忙碌模式（<code>queue|steer</code>）与表情反馈开关。无旁听配置、无 8000 字上下文表单。</p>
+        <p>统一管理 5 旋钮默认 Worker（工作区 / 模型 / 推理档位 / 权限档位 / Agent 预设）、群聊与 Open ID 白名单、响应机器人开关、忙碌模式（<code>queue|steer</code>）与表情反馈。</p>
       </div>
       <div class="card">
         <span class="badge b-blue">Session 路由表</span>
         <h4 style="margin-top:8px;">Chat ↔ DSH Session 绑定</h4>
-        <p>按单聊/群聊筛选飞书会话，一键绑定或切换到已有 DSH Session、解绑重建、跳转原对话，或指定下次新建会话的工作区。</p>
+        <p>按单聊/群聊筛选飞书会话，一键绑定或切换到已有 DSH Session、解绑重建、跳转原对话，或为单会话指定工作区与模型覆盖。</p>
+      </div>
+    </div>
+  `,
+  'c-avatar': `
+    <div class="grid-2">
+      <div class="card">
+        <span class="badge b-amber">个人分身值守（AvatarView）</span>
+        <h4 style="margin-top:8px;">私聊与指定群聊 · 5s 防抖 · 3 分钟本人退让</h4>
+        <p>控制私聊值守开关、轮询/防抖/本人接管静默时长（默认 180 秒）与手动全量巡检（<code>forceAll: true</code>）；管理受监控群聊的触发模式与单会话 5 旋钮 Worker 覆盖。</p>
+      </div>
+      <div class="card">
+        <span class="badge b-teal">零静默写盘 · 工具驱动回复</span>
+        <h4 style="margin-top:8px;">本人接管状态可视化 + 一键恢复值守</h4>
+        <p>实时展示待处理批次、本人接管剩余倒计时与一键「恢复值守」按钮；静默轮询 0 次写盘，Agent 按需显式调用 <code>feishu_im</code> 回复，无 <code>[NO_REPLY]</code> 漏字风险。</p>
       </div>
     </div>
   `,
   'c-skills': `
     <div class="grid-2">
       <div class="card">
-        <span class="badge b-violet">4 通用内置 + 自定义覆盖</span>
+        <span class="badge b-violet">4 个内置高内聚 + 自定义覆盖</span>
         <h4 style="margin-top:8px;">技能库浏览与在线编辑</h4>
         <p>直观展示全部生效技能与来源层级（项目 / 插件自定义 / 用户 / 内置）。点击任意内置技能可一键「派生覆盖」到 <code>~/.dsh/feishu-skills/</code>，或新建自定义技能热加载生效。</p>
       </div>
@@ -1837,30 +1932,31 @@ function renderConsoleTab(key) {
 document.querySelectorAll('#console-tabs .tab-btn').forEach(b => b.addEventListener('click', () => renderConsoleTab(b.dataset.ctab)));
 renderConsoleTab('c-access');
 
-// 8. Final Matrix (Cut / SDK / Merge / Skill / Defer / New)
+// 8. Final Matrix (As Built)
 const MATRIX = [
-  { id: 'F1', name: '多机器人配置与 status/events 写盘', cat: 'merge', layer: 'L3 core/client', desc: 'v2.0 简化为单应用 AppRuntime（预留数组扩展位）；砍掉 5s 写盘与自造日志轮转。' },
+  { id: 'F1', name: '多机器人配置与 status/events 写盘', cat: 'merge', layer: 'L3 core/client', desc: '收拢为单应用 AppRuntime（预留数组扩展位）；彻底砍掉 5s 写盘与自造日志轮转。' },
   { id: 'F2', name: '扫码建应用 / 补齐权限', cat: 'sdk', layer: 'L3 core/app-register', desc: '直调 SDK 原生 registerApp() + 动态同步 lark-cli scopes.json + 一键补权深链。' },
-  { id: 'F3', name: '入站管线、卡片等待轮询与表情反馈', cat: 'sdk', layer: 'L3 LarkChannel + reaction', desc: '去重/串行/防抖交 SDK；砍掉 10min 流式卡片等待轮询；表情重写为 20 行无状态局部绑定。' },
-  { id: 'F4', name: '群聊门禁与硬编码转人工关键词', cat: 'cut', layer: 'L3 Policy（砍 handoff）', desc: '保留群/私聊/管理员门禁；直接砍掉易误杀的硬编码转人工子串拦截。' },
+  { id: 'F3', name: '入站管线、卡片等待轮询与表情反馈', cat: 'sdk', layer: 'L3 LarkChannel + reaction', desc: '禁用 SDK chatQueue 让 /stop 与 steer 实时生效；砍掉 10min 流式卡片等待轮询；表情重写为 29 行无状态局部绑定。' },
+  { id: 'F4', name: '群聊门禁与硬编码转人工关键词', cat: 'cut', layer: 'L3 Policy + feishu-avatar', desc: '保留 allowOpenIds / respondToBotMessages 门禁；砍掉硬编码子串拦截，转交主人改由 feishu-avatar 技能语义判断。' },
   { id: 'F5', name: '插件内存 #batchQueue 攒批队列', cat: 'cut', layer: 'DSH 原生 queue|steer', desc: '直接砍掉易丢内存队列，透传 DSH 原生 session.prompt({ mode: queue|steer })。' },
-  { id: 'F6', name: '入站多媒体与引用消息解析', cat: 'sdk', layer: 'L3 LarkChannel.normalize', desc: '复用 SDK 原生 10+ 消息类型与合并转发展开，仅保留附件落盘与引用图组装。' },
-  { id: 'F7', name: '群聊旁听 + 上下文增强配置器', cat: 'cut', layer: '按需 feishu_im_read', desc: '直接砍掉！需群背景由 Agent 按需查历史；来源固定 1 行极简头，规则全归 Skills。' },
-  { id: 'F8', name: '会话绑定与路由（Chat↔Session）', cat: 'merge', layer: 'L3 session-router', desc: '精简保留 Chat↔Session 绑定、搜索已有 Session、解绑与工作区覆盖。' },
-  { id: 'F9', name: '飞书内 /menu 双草稿表单', cat: 'cut', layer: '极简命令 + 中控台', desc: '砍掉 643 行飞书内双草稿表单；聊天内仅留 /new、/stop，配置全归 Web 中控台。' },
-  { id: 'F10', name: '三级流式降级 + 每秒双刷面板', cat: 'sdk', layer: 'L3 CardKit / stream', desc: '砍掉三套流式与每秒双刷面板；只留 CardKit 2.0（30K 自动翻卡）+ 单级纯文本兜底。' },
-  { id: 'F11', name: '工具审批与单选提问交互', cat: 'merge', layer: 'L3 interactions (升级)', desc: '砍掉易误判文本正则；升级为 Card 2.0 3s 同步回写 Toast+锁态，支持多选/输入表单。' },
-  { id: 'F12', name: 'Bot 侧 5 个 IM 工具 + 20 页群成员缓存', cat: 'merge', layer: 'L2 im_send / im_read', desc: '与分身 IM 工具 10 合 2；砍掉 20 页 6h 缓存，改用真服务端搜索与 contact 搜索。' },
-  { id: 'F13', name: '共享历史消息附件工具', cat: 'merge', layer: 'L2 feishu_im_media', desc: '延续统一身份设计，升级大文件 32MB Range 分片流式下载与沙箱保护。' },
-  { id: 'F14', name: '分身侧 5 个 IM 工具（强制发卡片）', cat: 'merge', layer: 'L2 im_send / im_read', desc: '并入统一 IM 工具，默认发 post md 自然气泡（不再灰框卡片），支持 P2P 反查。' },
-  { id: 'F15', name: '云文档 / 云盘 / Wiki 工具', cat: 'merge', layer: 'L2 doc / drive_wiki', desc: '云文档全面升级官方 docs_ai/v1（大纲/局部读 + 8 原子编辑）；支持原生 .md 与导入导出。' },
-  { id: 'F16', name: '工具契约校验与沙箱路径防护', cat: 'merge', layer: 'L2 + L3 sandbox', desc: '保留沙箱防护，配合单应用 6 工具极简正交 Schema 消除多态字段冲突。' },
+  { id: 'F6', name: '入站多媒体与引用消息解析', cat: 'sdk', layer: 'L3 LarkChannel + codec', desc: '复用 SDK 原生消息归一化与共享 message-codec.js（图片嗅探、流读取、内容提取）。' },
+  { id: 'F7', name: '群聊旁听 + 上下文增强配置器', cat: 'cut', layer: '按需 feishu_im(history)', desc: '直接砍掉！需群背景由 Agent 按需调 feishu_im(action="history")；来源固定 1 行极简头，规则全归 Skills。' },
+  { id: 'F8', name: '会话绑定与路由（Chat↔Session）', cat: 'merge', layer: 'L3 session-router + worker', desc: '与分身共享 worker-session.js 5 旋钮配置；重启后 contextForSession() 自动回退读取持久化绑定。' },
+  { id: 'F9', name: '飞书内 /menu 双草稿表单', cat: 'cut', layer: '极简命令 + 中控台', desc: '砍掉 643 行飞书内双草稿表单；聊天内仅留 /new、/stop、/status，配置全归 Web 中控台。' },
+  { id: 'F10', name: '三级流式降级 + 每秒双刷面板', cat: 'sdk', layer: 'L3 CardKit + TurnStream', desc: 'Bot 只留原生 CardKit 2.0（30KB 自动翻卡）+ 单级纯文本兜底；已真机实测验证。' },
+  { id: 'F11', name: '工具审批与单选提问交互', cat: 'merge', layer: 'L3 interactions (升级)', desc: '通过 channel.on("cardAction") 挂载 Card 2.0 3s 同步回写 Toast+锁态，支持多选/输入表单及分身审批转交 Owner。' },
+  { id: 'F12', name: 'Bot 侧 5 个 IM 工具 + 20 页群成员缓存', cat: 'merge', layer: 'L2 feishu_im + contact', desc: '与分身 IM 工具合并为 feishu_im 与 feishu_contact；砍掉 20 页 6h 缓存，改用服务端检索。' },
+  { id: 'F13', name: '共享历史消息附件工具', cat: 'merge', layer: 'L2 feishu_im (media)', desc: '并入 feishu_im（read_image / download_file），支持图片原模态输出与沙箱防覆写下载。' },
+  { id: 'F14', name: '分身侧 5 个 IM 工具（强制发卡片）', cat: 'merge', layer: 'L2 feishu_im', desc: '并入统一 feishu_im，默认发 post md 自然气泡，支持 P2P 反查与 user/bot 双身份。' },
+  { id: 'F15', name: '云文档 / 云盘 / Wiki 工具', cat: 'merge', layer: 'L2 feishu_docs', desc: '合并为 feishu_docs，全面升级官方 docs_ai/v1（大纲/局部/选区读 + 8 原子编辑）并支持原生 .md 与导入导出。' },
+  { id: 'F16', name: '工具契约校验与沙箱路径防护', cat: 'merge', layer: 'L2 contract + L3 sandbox', desc: '适配 DSH 0.2.2+ output:{schema,render} 无损 JSON 契约，全局注册（when:isConfigured），只读会话自动拦截写操作。' },
   { id: 'F17', name: '分身 OAuth 与 Token 保活', cat: 'merge', layer: 'L3 core/auth-user', desc: '升级 OAuth v3 + 互斥锁/双检/不可取消防丢刷新锁 + 99991679 增量补权。' },
-  { id: 'F18', name: '分身 30s 消息轮询监听器', cat: 'defer', layer: 'v2.1+ 预留扩展位', desc: '确认有需求，但 v2.0 先不实现，避免重状态机拖慢核心重构；后续专项设计更优方案。' },
-  { id: 'F19', name: '分身自动回复与独立 Worker', cat: 'defer', layer: 'v2.1+ 预留扩展位', desc: '随被动值守一并延后设计；v2.0 分身专注随时可用的全域主动工具。' },
-  { id: 'F20', name: 'Web 管理面板与 46 个 RPC', cat: 'merge', layer: 'L4 Console (9 RPC)', desc: 'JSX 重写 + 46 RPC 收敛为 9 个 + 显式保存 + 新增技能管理中心。' },
-  { id: 'F21', name: '全局飞书系统提示词策略', cat: 'skill', layer: 'L1 ctx.skills', desc: '彻底删除全局常驻污染，拆分为 4 个按需加载的通用内置技能。' },
-  { id: 'NEW', name: '21 域 OpenAPI 逃生舱 + 自定义技能', cat: 'new', layer: 'L2 feishu_api + L1', desc: '一步对齐 lark-cli 21 域权限，零代码扩展日历/多维表格/审批/任务/邮件/妙记/会议。' }
+  { id: 'F18', name: '分身消息轮询监听器', cat: 'merge', layer: 'L3 avatar-poller/store', desc: '已落地重构：热/温分级调度、人类 P2P 过滤、3 分钟免打扰缓存、零静默写盘、429 退避及 3 分钟本人接管静默窗口（不打断当前回复）。' },
+  { id: 'F19', name: '分身自动回复与独立 Worker', cat: 'merge', layer: 'L3 avatar-dispatcher', desc: '已极简化重构：共享 worker-session，5s 防抖合批；改为工具驱动显式调 feishu_im 发信（不调即静默，零 [NO_REPLY] 与 UAT 伪流式）+ 自动自激追踪。' },
+  { id: 'F20', name: 'Web 管理面板与 46 个 RPC', cat: 'merge', layer: 'L4 Console (10 RPC)', desc: 'JSX 重写（4 视图：接入/机器人/分身/技能）+ 46 RPC 收敛为 10 组 + 显式保存。' },
+  { id: 'F21', name: '全局飞书系统提示词策略', cat: 'skill', layer: 'L1 ctx.skills', desc: '彻底删除全局常驻污染，拆分为 4 个高内聚内置技能 + ~/.dsh/feishu-skills/ 热监听覆盖。' },
+  { id: 'NEW1', name: '21 域 OpenAPI 通用入口 + 自定义技能', cat: 'new', layer: 'L2 feishu_api + L1', desc: '一步对齐 lark-cli 21 域权限，零代码扩展日历/多维表格/审批/任务/邮件/妙记/会议。' },
+  { id: 'NEW2', name: 'Bot & 分身共享 3 大核心原语', cat: 'new', layer: 'codec / worker / stream', desc: '沉淀 message-codec.js、worker-session.js、turn-stream.js，消除跨通道重复逻辑与行为分叉。' }
 ];
 
 const CAT_BADGE = {
@@ -1868,8 +1964,7 @@ const CAT_BADGE = {
   sdk: ['SDK 替代', 'b-green'],
   merge: ['合并 / 升级', 'b-teal'],
   skill: ['上收 Skill', 'b-violet'],
-  defer: ['延后设计', 'b-amber'],
-  new: ['v2 新增', 'b-blue']
+  new: ['新增落地', 'b-blue']
 };
 
 let activeCat = 'all';

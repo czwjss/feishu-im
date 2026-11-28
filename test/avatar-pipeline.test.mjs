@@ -8,9 +8,11 @@ import { AppConfigStore } from '../src/core/store.js';
 import { FeishuError } from '../src/core/errors.js';
 import {
   AvatarDispatcher,
+  AVATAR_DEFAULT_OWNER_COOLDOWN_MS,
   AvatarStore,
   UserAvatarPoller,
 } from '../src/connectors/index.js';
+import { createFeishuTools } from '../src/tools/index.js';
 import { createConsoleRpcHandler, RPC_METHODS } from '../src/console/rpc.js';
 import { FeishuSkillManager } from '../src/skills/provider.js';
 
@@ -176,7 +178,10 @@ test('avatar: active P2P polling skips muted chats, batches messages + images, a
     assert.equal(env.prompts.length, 1);
     assert.equal(env.prompts[0].sessionId, 'avatar_sess_1');
     assert.match(env.prompts[0].opts.requestId, /^feishu-avatar-[0-9a-f]{16}$/);
-    assert.ok(env.prompts[0].parts[0].text.includes('发版时间定了吗'));
+    const promptText = env.prompts[0].parts[0].text;
+    assert.ok(promptText.includes('发版时间定了吗'));
+    assert.equal(promptText.includes('[飞书分身新消息批次]'), false);
+    assert.equal(promptText.includes('feishu_im('), false);
     assert.equal(env.prompts[0].parts[1].type, 'image');
     assert.equal(env.prompts[0].parts[1].mediaType, 'image/png');
 
@@ -188,6 +193,11 @@ test('avatar: active P2P polling skips muted chats, batches messages + images, a
     assert.ok(ctxText.includes('- Owner: `ou_owner`'));
     assert.ok(ctxText.includes('`feishu-avatar`'));
     assert.ok(ctxText.includes('`feishu-im-reply`'));
+    assert.deepEqual(env.core.configStore.app.boundSkills.avatarDefault, ['feishu-im-reply']);
+    await env.core.configStore.updateBoundSkills((prev) => ({ ...prev, avatarDefault: ['feishu-workspace-ops'] }));
+    const updatedContext = env.dispatcher.contextForSession('avatar_sess_1');
+    assert.ok(updatedContext.includes('`feishu-workspace-ops`'));
+    assert.ok(!updatedContext.includes('`feishu-im-reply`'));
   } finally {
     await env.cleanup();
   }
@@ -263,7 +273,8 @@ test('avatar: handles 429 rate-limit backoff, account switch reset, and console 
         return { data: { items: [{ meta_data: { chat_id: 'oc_found', name: '项目群' } }] } };
       }
       if (req.path === '/open-apis/im/v1/messages' && throwRateLimit) {
-        throw new FeishuError({ type: 'rate_limit', subtype: 'rate_limited', message: '429', retryAfterSeconds: 45 });
+        // Real FeishuError classification from src/core/errors.js uses subtype: 'throttled'
+        throw new FeishuError({ type: 'rate_limit', subtype: 'throttled', message: '429', retryAfterSeconds: 45 });
       }
       return { data: { items: [] } };
     },
@@ -346,29 +357,42 @@ test('avatar: handles 429 rate-limit backoff, account switch reset, and console 
   }
 });
 
-test('avatar: streams replies as interactive AI cards, respects [NO_REPLY], and falls back to post+PUT', async () => {
-  const apiCalls = [];
-  let failInteractive = false;
+test('avatar: explicit feishu_im send records self message so poller does NOT trigger owner takeover', async () => {
+  let clock = 1_700_000_000_000;
+  let pollItems = [];
   const env = await setupAvatarEnv({
+    nowFn: () => clock,
     requestImpl: async (req) => {
-      apiCalls.push(req);
-      if (req.method === 'POST' && req.path === '/open-apis/im/v1/messages') {
-        if (failInteractive && req.body?.msg_type === 'interactive') {
-          throw new Error('interactive not allowed');
-        }
-        return { data: { message_id: `om_stream_${apiCalls.length}` } };
+      if (req.path === '/open-apis/im/v1/messages') {
+        return { data: { items: pollItems } };
       }
       return { data: {} };
     },
+    callImpl: async (op, opts) => op({
+      im: {
+        v1: {
+          message: {
+            create: async (p) => ({
+              code: 0,
+              data: { message_id: 'om_avatar_tool_1', chat_id: p.data.receive_id },
+            }),
+          },
+          messageResource: {
+            get: async () => Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 1, 2, 3, 4]),
+          },
+        },
+      },
+    }, opts),
   });
+  env.core.client.resolveIdentity = (req) => (req === 'bot' ? 'bot' : 'user');
 
   try {
-    await env.store.updateChatState('oc_p2p_stream', () => ({
-      chatType: 'p2p',
-      title: '王五',
+    await env.poller.addGroup({ chatId: 'oc_g_tool', title: '协作群', mode: 'all' });
+    await env.poller.updateConfig({ enabled: true, excludeMuted: false });
+    await env.store.updateChatState('oc_g_tool', () => ({
       pending: [{
         messageId: 'om_in_1',
-        createTimeMs: 1_700_000_001_000,
+        createTimeMs: clock + 1_000,
         senderId: 'ou_wang',
         senderName: '王五',
         senderType: 'user',
@@ -376,54 +400,258 @@ test('avatar: streams replies as interactive AI cards, respects [NO_REPLY], and 
         text: '下午两点开会吗？',
         imageKeys: [],
       }],
-      firstPendingAt: 1_700_000_001_000,
+      firstPendingAt: clock + 1_000,
     }));
 
-    // 1. Streaming card flow (interactive POST + final PATCH + self message recorded in recentIds)
-    await env.dispatcher.flush('oc_p2p_stream');
-    env.dispatcher.dispatchAssistantStream({ session: { id: 'avatar_sess_1' } }, { type: 'chunk', chunk: { type: 'text-delta', text: '两点准时开，' } });
-    env.dispatcher.dispatchAssistantStream({ session: { id: 'avatar_sess_1' } }, { type: 'chunk', chunk: { type: 'text-delta', text: '会议室在 302。' } });
-    env.dispatcher.dispatchSessionEvent({ id: 'avatar_sess_1' }, { type: 'turn/end' });
-    await new Promise((r) => setTimeout(r, 20));
+    // 1. Flush dispatches batch into Worker session without registering any stdout stream sink
+    const res = await env.dispatcher.flush('oc_g_tool');
+    assert.equal(res.dispatched, 1);
+    const sid = res.sessionId;
+    assert.equal(env.dispatcher.isAvatarSession(sid), true);
+    const ctxText = env.dispatcher.contextForSession(sid);
+    assert.ok(ctxText.includes('feishu_im(action="send", identity="user", chatId="oc_g_tool"'));
+    assert.equal(ctxText.includes('[NO_REPLY]'), false);
+    assert.equal(ctxText.includes('[REPLY]'), false);
 
-    assert.equal(apiCalls.length, 2);
-    assert.equal(apiCalls[0].method, 'POST');
-    assert.equal(apiCalls[0].identity, 'user');
-    assert.equal(apiCalls[0].body.msg_type, 'interactive');
-    assert.ok(apiCalls[0].body.content.includes('▍'));
-    assert.equal(apiCalls[1].method, 'PATCH');
-    assert.equal(apiCalls[1].identity, 'user');
-    assert.ok(apiCalls[1].body.content.includes('两点准时开，会议室在 302。'));
-    assert.equal(apiCalls[1].body.content.includes('▍'), false);
-    assert.ok(env.store.state.chats.oc_p2p_stream.recentIds.includes('om_stream_1'));
+    // 2. Worker explicitly calls feishu_im(action="send", identity="user") -> tracked as self-sent
+    const imTool = createFeishuTools({
+      core: env.core,
+      harness: env.harness,
+      avatarSendTracker: env.dispatcher,
+    }).find((t) => t.name === 'feishu_im');
+    const sendRes = await imTool.execute(
+      { action: 'send', identity: 'user', chatId: 'oc_g_tool', content: '两点准时开，302 会议室。' },
+      { agent: { session: { id: sid } } },
+    );
+    assert.equal(sendRes.messageId, 'om_avatar_tool_1');
+    assert.equal(env.dispatcher.isSelfMessage('oc_g_tool', 'om_avatar_tool_1'), true);
+    assert.ok(env.store.state.chats.oc_g_tool.recentIds.includes('om_avatar_tool_1'));
 
-    // 2. [NO_REPLY] suppresses all outbound messages
-    apiCalls.length = 0;
-    await env.store.updateChatState('oc_p2p_stream', () => ({
-      pending: [{ messageId: 'om_in_2', createTimeMs: 1_700_000_005_000, senderId: 'ou_wang', senderName: '王五', senderType: 'user', msgType: 'text', text: '好的', imageKeys: [] }],
+    // 3. Next poll sees that self message + a new colleague follow-up -> NO owner takeover, follow-up IS queued!
+    pollItems = [
+      {
+        message_id: 'om_avatar_tool_1',
+        create_time: String(clock + 2_000),
+        msg_type: 'post',
+        sender: { id: 'ou_owner', sender_type: 'user', sender_name: '张明' },
+        body: { content: JSON.stringify({ zh_cn: { content: [[{ tag: 'md', text: '两点准时开，302 会议室。' }]] } }) },
+      },
+      {
+        message_id: 'om_followup',
+        create_time: String(clock + 3_000),
+        msg_type: 'text',
+        sender: { id: 'ou_wang', sender_type: 'user', sender_name: '王五' },
+        body: { content: JSON.stringify({ text: '那需要我准备 PPT 吗？' }) },
+      },
+    ];
+    const pRes = await env.poller.pollOnce({ forceAll: true });
+    assert.equal(pRes.queuedMessages, 1);
+    assert.equal(env.poller.status().chats[0].ownerTakeoverUntil, null);
+  } finally {
+    await env.cleanup();
+  }
+});
+
+test('avatar: graceful 3-min owner takeover never cancels active turn, mutes new messages during cooldown, extends on owner reply, and resumes after expiry or resume_chat', async () => {
+  let clock = 1_700_000_000_000;
+  const selectModelCalls = [];
+  const cancelCalls = [];
+  let liveMessages = [];
+  const env = await setupAvatarEnv({
+    nowFn: () => clock,
+    requestImpl: async (req) => {
+      if (req.path === '/open-apis/im/v1/chats' && req.params?.types === 'p2p') {
+        return {
+          data: {
+            items: [
+              { chat_id: 'oc_p2p_live', name: '活跃同事', p2p_target_type: 'user', p2p_target_id: 'ou_col' },
+              { chat_id: 'oc_p2p_quiet', name: '陈年静默同事', p2p_target_type: 'user', p2p_target_id: 'ou_old' },
+              { chat_id: 'oc_p2p_bot', name: 'DSH 助手', p2p_target_type: 'app', p2p_target_id: 'ou_bot' },
+            ],
+          },
+        };
+      }
+      if (req.path === '/open-apis/im/v1/messages' && req.params?.container_id === 'oc_p2p_live') {
+        return { data: { items: liveMessages } };
+      }
+      return { data: { items: [] } };
+    },
+  });
+  env.harness.selectModel = async (sid, sel) => { selectModelCalls.push({ sid, sel }); };
+  env.harness.cancel = async (sid) => { cancelCalls.push(sid); };
+
+  try {
+    assert.equal(AVATAR_DEFAULT_OWNER_COOLDOWN_MS, 180_000);
+    await env.poller.updateConfig({ enabled: true, directEnabled: true, excludeMuted: false });
+    assert.equal(env.poller.status().ownerCooldownMs, 180_000);
+
+    // 1. P2P discovery skips app/bot chats, does NOT persist quiet 0-msg P2P chats, extracts Card 2.0 text, and prunes stale P2P
+    await env.store.updateChatState('oc_p2p_stale', () => ({
+      chatType: 'p2p',
+      title: '十天前联系人',
+      cursorMs: clock - 10 * 24 * 60 * 60 * 1000,
+    }));
+    liveMessages = [{
+      message_id: 'om_card_in',
+      create_time: String(clock + 1_000),
+      msg_type: 'interactive',
+      sender: { id: 'ou_col', sender_type: 'user', sender_name: '活跃同事' },
+      body: {
+        content: JSON.stringify({
+          schema: '2.0',
+          header: { title: { tag: 'plain_text', content: '审批通知' } },
+          body: { elements: [{ tag: 'markdown', content: '请尽快确认发布单 #42' }] },
+        }),
+      },
+    }];
+    await env.poller.pollOnce({ forceAll: true });
+
+    assert.equal(env.store.state.chats.oc_p2p_stale, undefined);
+    assert.equal(env.store.state.chats.oc_p2p_bot, undefined, 'app/bot P2P must be ignored');
+    assert.equal(env.store.state.chats.oc_p2p_quiet, undefined, '0-message P2P must not pollute persistent state');
+    const extracted = env.store.state.chats.oc_p2p_live.pending[0].text;
+    assert.ok(extracted.includes('[卡片: 审批通知]'));
+    assert.ok(extracted.includes('请尽快确认发布单 #42'));
+
+    // Flush to create Worker session & verify live default worker config sync
+    await env.dispatcher.flush('oc_p2p_live');
+    const liveSid = env.store.state.chats.oc_p2p_live.sessionId;
+    await env.poller.updateConfig({ worker: { reasoningEffort: 'high' } });
+    assert.equal(selectModelCalls.length, 1);
+    assert.deepEqual(selectModelCalls[0], { sid: liveSid, sel: { reasoningEffort: 'high' } });
+
+    // 2. Owner manually replies at t=+10s -> MUST NOT cancel active turn; starts 3-min (180s) cooldown until t=+190s!
+    //    Colleague follow-up at t=+30s (within 3-min window) advances cursor but is NOT queued.
+    clock += 35_000;
+    liveMessages = [
+      {
+        message_id: 'om_owner_live',
+        create_time: String(1_700_000_010_000),
+        msg_type: 'text',
+        sender: { id: 'ou_owner', sender_type: 'user', sender_name: '张明' },
+        body: { content: JSON.stringify({ text: '我亲自处理好了' }) },
+      },
+      {
+        message_id: 'om_col_during_cooldown',
+        create_time: String(1_700_000_030_000),
+        msg_type: 'text',
+        sender: { id: 'ou_col', sender_type: 'user', sender_name: '活跃同事' },
+        body: { content: JSON.stringify({ text: '太好了，我马上验证' }) },
+      },
+    ];
+    const duringCooldown = await env.poller.pollOnce({ forceAll: true });
+    assert.equal(cancelCalls.length, 0, 'owner takeover must NOT abort already running replies');
+    assert.equal(duringCooldown.queuedMessages, 0, 'new colleague message inside 3-min window must be ignored');
+    assert.equal(env.store.state.chats.oc_p2p_live.cursorMs, 1_700_000_030_000);
+    const liveRow = env.poller.status().chats.find((c) => c.chatId === 'oc_p2p_live');
+    assert.equal(liveRow.ownerTakeoverUntil, 1_700_000_190_000);
+
+    // 3. Owner speaks again at t=+120s -> extends cooldown to t=+300s!
+    clock = 1_700_000_200_000;
+    liveMessages = [
+      {
+        message_id: 'om_owner_2',
+        create_time: String(1_700_000_120_000),
+        msg_type: 'text',
+        sender: { id: 'ou_owner', sender_type: 'user', sender_name: '张明' },
+        body: { content: JSON.stringify({ text: '验证完告诉我' }) },
+      },
+      {
+        message_id: 'om_col_still_muted',
+        create_time: String(1_700_000_200_000),
+        msg_type: 'text',
+        sender: { id: 'ou_col', sender_type: 'user', sender_name: '活跃同事' },
+        body: { content: JSON.stringify({ text: '正在测' }) },
+      },
+    ];
+    const extended = await env.poller.pollOnce({ forceAll: true });
+    assert.equal(extended.queuedMessages, 0, 'extended cooldown still suppresses messages at t=+200s');
+    assert.equal(env.poller.status().chats.find((c) => c.chatId === 'oc_p2p_live').ownerTakeoverUntil, 1_700_000_300_000);
+
+    // 4. After cooldown expires (t=+305s) -> colleague message IS queued again!
+    clock = 1_700_000_305_000;
+    liveMessages = [{
+      message_id: 'om_col_after_cooldown',
+      create_time: String(1_700_000_305_000),
+      msg_type: 'text',
+      sender: { id: 'ou_col', sender_type: 'user', sender_name: '活跃同事' },
+      body: { content: JSON.stringify({ text: '又有个新问题想请教' }) },
+    }];
+    const afterExpiry = await env.poller.pollOnce({ forceAll: true });
+    assert.equal(afterExpiry.queuedMessages, 1);
+    assert.equal(env.poller.status().chats.find((c) => c.chatId === 'oc_p2p_live').ownerTakeoverUntil, null);
+
+    // 5. Turning directEnabled=false clears P2P pending and resume() must NOT re-schedule P2P
+    await env.poller.updateConfig({ directEnabled: false });
+    assert.equal(env.store.state.chats.oc_p2p_live.pending.length, 0);
+    assert.equal(env.dispatcher.status('oc_p2p_live').scheduledAt, null);
+  } finally {
+    await env.cleanup();
+  }
+});
+
+test('avatar: quoted parentId automatically resolves CardKit 2.0 raw_card_content into batch text', async () => {
+  const quoteRequests = [];
+  const innerCard = {
+    schema: '2.0',
+    header: { property: { title: { property: { content: '流式卡片演示 · 04 / 任务拆解与交付清单' } } } },
+    body: {
+      tag: 'body',
+      property: {
+        elements: [{
+          tag: 'markdown',
+          property: {
+            elements: [{ tag: 'plain_text', property: { content: '阶段 1：接口联调；阶段 2：灰度放量' } }],
+          },
+        }],
+      },
+    },
+    config: { streamingMode: false },
+  };
+  const env = await setupAvatarEnv({
+    requestImpl: async (req) => {
+      quoteRequests.push(req);
+      if (req.method === 'GET' && req.path === '/open-apis/im/v1/messages/om_quoted_card') {
+        assert.equal(req.params?.card_msg_content_type, 'raw_card_content');
+        return {
+          data: {
+            items: [{
+              message_id: 'om_quoted_card',
+              msg_type: 'interactive',
+              sender: { id: 'cli_bot', sender_name: '小金刚' },
+              body: { content: JSON.stringify({ json_card: JSON.stringify(innerCard) }) },
+            }],
+          },
+        };
+      }
+      return { data: {} };
+    },
+  });
+  try {
+    const chatId = 'oc_quote_chat';
+    await env.poller.addGroup({ chatId, title: '协作群', mode: 'all' });
+    await env.store.updateChatState(chatId, () => ({
+      pending: [{
+        messageId: 'om_in_q',
+        createTimeMs: 1_700_000_005_000,
+        senderId: 'ou_colleague',
+        senderName: '王五',
+        senderType: 'user',
+        msgType: 'text',
+        text: '这是什么？',
+        imageKeys: [],
+        parentId: 'om_quoted_card',
+      }],
       firstPendingAt: 1_700_000_005_000,
     }));
-    await env.dispatcher.flush('oc_p2p_stream');
-    env.dispatcher.dispatchAssistantStream({ session: { id: 'avatar_sess_1' } }, { type: 'chunk', chunk: { type: 'text-delta', text: '[NO_' } });
-    env.dispatcher.dispatchAssistantStream({ session: { id: 'avatar_sess_1' } }, { type: 'chunk', chunk: { type: 'text-delta', text: 'REPLY]' } });
-    env.dispatcher.dispatchSessionEvent({ id: 'avatar_sess_1' }, { type: 'turn/end' });
-    await new Promise((r) => setTimeout(r, 20));
-    assert.equal(apiCalls.length, 0);
-
-    // 3. Interactive failure falls back cleanly to post + PUT
-    failInteractive = true;
-    await env.store.updateChatState('oc_p2p_stream', () => ({
-      pending: [{ messageId: 'om_in_3', createTimeMs: 1_700_000_010_000, senderId: 'ou_wang', senderName: '王五', senderType: 'user', msgType: 'text', text: '文档发我下', imageKeys: [] }],
-      firstPendingAt: 1_700_000_010_000,
-    }));
-    await env.dispatcher.flush('oc_p2p_stream');
-    env.dispatcher.dispatchAssistantStream({ session: { id: 'avatar_sess_1' } }, { type: 'chunk', chunk: { type: 'text-delta', text: '已发到群里' } });
-    env.dispatcher.dispatchAssistantStream({ session: { id: 'avatar_sess_1' } }, { type: 'chunk', chunk: { type: 'text-delta', text: '了。' } });
-    env.dispatcher.dispatchSessionEvent({ id: 'avatar_sess_1' }, { type: 'turn/end' });
-    await new Promise((r) => setTimeout(r, 20));
-
-    assert.equal(apiCalls.some((c) => c.method === 'POST' && c.body?.msg_type === 'post'), true);
-    assert.equal(apiCalls.some((c) => c.method === 'PUT' && c.body?.msg_type === 'post'), true);
+    const res = await env.dispatcher.flush(chatId, { force: true });
+    assert.equal(res.dispatched, 1);
+    assert.equal(env.prompts.length, 1);
+    const promptText = env.prompts[0].parts[0].text;
+    assert.ok(promptText.includes('[引用消息 · 小金刚 · om_quoted_card]'));
+    assert.ok(promptText.includes('流式卡片演示 · 04 / 任务拆解与交付清单'));
+    assert.ok(promptText.includes('阶段 1：接口联调'));
+    assert.ok(promptText.includes('这是什么？'));
   } finally {
     await env.cleanup();
   }
