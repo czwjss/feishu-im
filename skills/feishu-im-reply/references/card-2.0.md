@@ -1,6 +1,6 @@
 # 飞书卡片 JSON 2.0 速查规范
 
-需要自定义顶栏配色、结构化分栏或交互组件时，按下方结构组装 `card` 参数传入 `feishu_im(action="send")`。
+只需标题或配色时，用 `feishu_im(action="send")` 的 `title` 和 `cardColor`。需要自定义布局或组件时，再传完整的 `card`。
 
 ## 最小合法结构
 ```json
@@ -22,10 +22,9 @@
 }
 ```
 
-## 硬限制（避免 400 / 230099 报错）
-1. **禁止在卡片 Markdown 中放本地文件路径**（如 `![图](/path/to/a.png)`）：飞书只接受已上传的 `img_v...` key，否则必报 `200570` / `230099`。发图改用 `feishu_im(action="send", format="image", filePath)`。
-2. **体积上限**：单张卡片 JSON 须 ≤ 30 KB，超长内容拆条发送。
-3. **嵌套限制**：
-   - `table` 必须直接放在 `body.elements` 根层级，不能嵌套在分栏或折叠面板内；
-   - `collapsible_panel` 内不能嵌套 `form`。
-4. **顶栏配色 `header.template`**：`blue`、`wathet`、`turquoise`、`green`、`yellow`、`orange`、`red`、`carmine`、`violet`、`purple`、`indigo`、`grey`。
+## 组装规则
+
+- 卡片内嵌图用已上传的 `img_...` key。需要发送本地图片时，用 `feishu_im(action="send", format="image", filePath)`。
+- 将单张卡片 JSON 控制在 30 KB 内。长内容保留重点，按需附原文链接。
+- 将 `table` 放在 `body.elements` 根层级。需要表单时，将 `form` 放在折叠面板之外。
+- `header.template` 可用 `blue`、`wathet`、`turquoise`、`green`、`yellow`、`orange`、`red`、`carmine`、`violet`、`purple`、`indigo`、`grey`。

@@ -1271,7 +1271,7 @@
 
           <g font-size="11.2" font-family="ui-monospace,SFMono-Regular,Menlo,monospace" fill="#1e293b">
             <text x="44" y="174">├─ feishu-im-reply/</text>
-            <text x="195" y="174" font-family="sans-serif" font-size="11" fill="#52657a">SKILL.md + card-2.0.md + templates.md</text>
+            <text x="195" y="174" font-family="sans-serif" font-size="11" fill="#52657a">SKILL.md + 上下文、模板与卡片引用</text>
 
             <text x="44" y="196">├─ feishu-docs/</text>
             <text x="195" y="196" font-family="sans-serif" font-size="11" fill="#52657a">SKILL.md + references/docs-ai.md</text>
@@ -1597,9 +1597,9 @@ const SKILLS = [
     "id": "feishu-im-reply",
     "kind": "内置高内聚",
     "badge": "b-violet",
-    "desc": "飞书聊天、消息检索、回复排版与卡片选型规范：涵盖身份决策、报错分流、群/私聊上下文获取与手机端高可读排版（配套 card-2.0.md + templates.md）。",
-    "when": "发送消息/卡片、拉取聊天历史、跨群搜索、处理权限报错或手机端长文排版时。",
-    "sample": "---\nname: feishu-im-reply\ndescription: 飞书聊天、消息检索、回复排版与卡片选型规范：涵盖身份决策、报错分流、群/私聊上下文获取与手机端高可读排版。\n---\n\n## 身份与权限边界\n- 在当前 Bot 会话直接回复，直接输出文字即可（平台自动流式推送）；给其他群/人发通知用 `identity=\"bot\"`；模糊搜人、跨群检索、查本人私聊/群列表用 `identity=\"user\"`。\n- `99991672` 直接把 `consoleUrl` 发给管理员扫码补权；`99991679` 提示用户到中控台补签缺失 scope；只读会话自动拦截写操作。\n\n## 回复排版与卡片选型\n- 结论放第一行，单段不超过 3 行，忌超过 3 列的宽表格。\n- 日常回复一律用自然 Markdown 气泡（`format=\"markdown\"`）；仅在需要顶栏配色、分栏或按钮时发 `format=\"card\"`（参考 `references/card-2.0.md`）。"
+    "desc": "飞书消息回复的通用技能。按请求和引用理解上下文，组织手机端易读的答复并选择送达方式。",
+    "when": "回复飞书会话消息时。个人分身搭配 feishu-avatar 使用。",
+    "sample": "---\nname: feishu-im-reply\ndescription: 用于回复飞书消息，按当前请求和引用理解上下文，组织手机端易读的答复并选择送达方式。\n---\n\n## 送达\n\n- 当前机器人会话直接用 Markdown 作答，由 CardKit 流式送达。\n- 当前分身会话按 `feishu-avatar` 决定如何处理。\n- 使用 `feishu_im(action=\"send\")` 时，Markdown 放入 `content`，默认发 Card 2.0。"
   },
   {
     "id": "feishu-docs",
@@ -1621,9 +1621,9 @@ const SKILLS = [
     "id": "feishu-avatar",
     "kind": "内置分身规范",
     "badge": "b-amber",
-    "desc": "飞书个人分身值守规范：仅在分身轮询会话生效，定义何时显式调 feishu_im 回复、何时不调工具静默跳过以及敏感事项转交主人。",
-    "when": "个人分身轮询收到同事私聊或受监控群聊消息时。",
-    "sample": "---\nname: feishu-avatar\ndescription: 飞书个人分身值守规范：仅在分身轮询会话生效，定义何时调用 feishu_im 显式回复、何时静默跳过以及敏感事项转交主人。\n---\n\n## 显式回复机制（工具驱动，不自动外发）\n- 纯文本输出仅留在本会话内供复盘，不会自动发到飞书。\n- 需要回复时显式调 `feishu_im(action=\"send\", identity=\"user\", chatId=<当前会话>, content=...)` 发送完整气泡。\n\n## 静默跳过与红线转交\n- 客套收尾、无关群聊或本人已接管时，直接不调发信工具，在会话中简短记录原因即可结束。\n- 涉及审批同意、报价/排期/资源承诺、人事隐私或拿不准事实时，调 `feishu_im(action=\"send\", identity=\"bot\", openId=<Owner>)` 给主人发简报后直接结束。"
+    "desc": "飞书个人分身的回复补充规则。判断何时回复、静默或私信转交授权本人。",
+    "when": "个人分身收到私聊或受监控群聊消息时，搭配 feishu-im-reply 使用。",
+    "sample": "---\nname: feishu-avatar\ndescription: 用于飞书个人分身收到的会话消息。补充分身的回复、静默和转交授权本人规则，搭配 feishu-im-reply 使用。\n---\n\n## 执行动作\n\n- 回复当前会话时，用用户身份发一张 Card 2.0。\n- 需要本人作出决定时，用机器人身份私信会话上下文里的授权本人。\n- 静默时直接结束回合。"
   },
   {
     "id": "custom-example",
