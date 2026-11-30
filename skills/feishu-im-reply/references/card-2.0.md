@@ -62,7 +62,7 @@
 - 用加粗区分正文小节。状态可用 `<font color='green'>已完成</font>`、`<font color='red'>阻塞</font>` 或 `<font color='grey'>待确认</font>` 标记。
 - 短信息用分栏，长内容用纵向分组。
 - 将 `table` 放在 `body.elements` 根层级。需要表单时，将 `form` 放在折叠面板之外。
-- 材料入口用 Markdown 链接，业务操作用已接入回调的交互组件。
+- 材料入口用 Markdown 链接。审批和提问交互由插件生成对应卡片。
 - 内嵌图片用飞书已上传的 `img_...` key。需要把本地图片作为图片消息发送时，用 `format="image"` 并提供 `filePath`。
 - 将单张卡片 JSON 控制在 30 KB 内。长内容在卡片里放结论和行动项，并附完整材料链接。
 
@@ -80,11 +80,8 @@
 - [卡片顶栏](https://open.feishu.cn/document/uAjLw4CM/ukzMukzMukzM/feishu-cards/card-json-v2-components/content-components/title)
 - [普通文本](https://open.feishu.cn/document/uAjLw4CM/ukzMukzMukzM/feishu-cards/card-json-v2-components/content-components/plain-text)
 - [图片](https://open.feishu.cn/document/uAjLw4CM/ukzMukzMukzM/feishu-cards/card-json-v2-components/content-components/image)
-- [多图组合](https://open.feishu.cn/document/uAjLw4CM/ukzMukzMukzM/feishu-cards/card-json-v2-components/content-components/multi-image-laylout)
 - [表格](https://open.feishu.cn/document/uAjLw4CM/ukzMukzMukzM/feishu-cards/card-json-v2-components/content-components/table)
 - [图表](https://open.feishu.cn/document/uAjLw4CM/ukzMukzMukzM/feishu-cards/card-json-v2-components/content-components/chart)
 - [分割线](https://open.feishu.cn/document/uAjLw4CM/ukzMukzMukzM/feishu-cards/card-json-v2-components/content-components/divider)
 - [分栏](https://open.feishu.cn/document/uAjLw4CM/ukzMukzMukzM/feishu-cards/card-json-v2-components/containers/column-set)
 - [折叠面板](https://open.feishu.cn/document/uAjLw4CM/ukzMukzMukzM/feishu-cards/card-json-v2-components/containers/collapsible-panel)
-- [按钮](https://open.feishu.cn/document/uAjLw4CM/ukzMukzMukzM/feishu-cards/card-json-v2-components/interactive-components/button)
-- [表单容器](https://open.feishu.cn/document/uAjLw4CM/ukzMukzMukzM/feishu-cards/card-json-v2-components/containers/form-container)
