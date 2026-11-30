@@ -763,3 +763,88 @@ test('bot-channel: quoted reply auto-fetches original CardKit 2.0 raw_card_conte
     await rm(dir, { recursive: true, force: true });
   }
 });
+
+test('BotConnector auto-recovers deleted DSH sessions and wakes Avatar on group activity', async () => {
+  const dir = await mkdtemp(join(tmpdir(), 'feishu-im-bot-recover-'));
+  const creds = { async set() {}, async resolve() { return { value: 'sec' }; }, async unset() {} };
+  const configStore = await new AppConfigStore({ path: join(dir, 'config.json'), credentials: creds }).load();
+  await configStore.saveApp({ appId: 'cli_a', botOpenId: 'ou_bot', botName: '助手' }, { appSecret: 'sec' });
+
+  const core = {
+    paths: { home: dir },
+    configStore,
+    userAuth: { status: () => ({ authorized: false }) },
+    client: { request: async () => ({ data: {} }) },
+  };
+
+  let createdIdx = 0;
+  const prompted = [];
+  const wokenGroups = [];
+  let bot;
+  const harness = {
+    available: true,
+    isSessionArchived: () => false,
+    ensureWorkspace: async () => null,
+    createSession: async () => `sess_rec_${++createdIdx}`,
+    renameSession: async () => null,
+    selectModel: async () => null,
+    setPermission: async () => null,
+    async prompt(sessionId, parts) {
+      if (sessionId === 'sess_deleted_by_user') {
+        throw Object.assign(new Error('Session not found'), { code: 'session/not-found' });
+      }
+      prompted.push({ sessionId, parts });
+      queueMicrotask(() => {
+        bot.dispatchSessionEvent({ id: sessionId }, { type: 'turn/end' });
+      });
+    },
+  };
+
+  const router = await new SessionRouter({ path: join(dir, 'bindings.json'), configStore, harness }).load();
+  await router.bind('oc_grp_wake', 'sess_deleted_by_user', { chatType: 'group', title: '研发群' });
+  const interactions = new InteractionController({ sendCard: async () => 'om_c', updateCard: async () => {} });
+
+  let onMsg = null;
+  const fakeChannel = {
+    botIdentity: { openId: 'ou_bot', name: '助手' },
+    getConnectionStatus: () => ({ state: 'connected' }),
+    connect: async () => {},
+    disconnect: async () => {},
+    on: (ev, fn) => { if (ev === 'message') onMsg = fn; },
+    addReaction: async () => null,
+    removeReaction: async () => {},
+    send: async () => ({ messageId: 'om_s' }),
+    stream: async (_chatId, { markdown }) => { await markdown({ append: async () => {} }); },
+  };
+
+  bot = new BotConnector({
+    core,
+    harness,
+    router,
+    interactions,
+    onGroupActivity: (chatId) => wokenGroups.push(chatId),
+    channelFactory: () => fakeChannel,
+  });
+
+  try {
+    await bot.start();
+    await onMsg({
+      chatId: 'oc_grp_wake',
+      chatType: 'group',
+      senderId: 'ou_user_1',
+      senderName: '同事',
+      messageId: 'om_g_1',
+      content: '你好',
+      resources: [],
+    });
+
+    assert.deepEqual(wokenGroups, ['oc_grp_wake']);
+    assert.equal(prompted.length, 1);
+    assert.equal(prompted[0].sessionId, 'sess_rec_1');
+    assert.equal(router.getBinding('oc_grp_wake').sessionId, 'sess_rec_1');
+  } finally {
+    await bot.stop();
+    interactions.dispose();
+    await rm(dir, { recursive: true, force: true });
+  }
+});

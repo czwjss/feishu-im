@@ -2094,7 +2094,7 @@ function BotView({ connection, snapshot, openSession, onRefresh, onNotify }) {
     setWorkerDrafts((prev) => ({
       ...prev,
       [binding.chatId]: {
-        ...workerToDraft(binding.worker ?? (binding.nextWorkspace ? { workspace: binding.nextWorkspace } : null)),
+        ...workerToDraft(binding.worker ?? null),
         busyMode: binding.busyMode ?? ""
       }
     }));
@@ -2434,13 +2434,13 @@ function toWorkerForm(avatar) {
     pollSec: Math.round((avatar?.pollIntervalMs ?? 3e4) / 1e3),
     debounceSec: Math.round((avatar?.debounceMs ?? 5e3) / 1e3),
     maxWaitSec: Math.round((avatar?.maxWaitMs ?? 6e4) / 1e3),
-    ownerCooldownSec: Math.round((avatar?.ownerCooldownMs ?? 18e4) / 1e3),
+    ownerCooldownSec: Math.round((avatar?.ownerCooldownMs ?? 12e4) / 1e3),
     ...workerToDraft(avatar?.worker)
   };
 }
-function formatRemaining(untilMs) {
+function formatRemaining(untilMs, nowMs = Date.now()) {
   if (!untilMs) return "";
-  const sec = Math.max(1, Math.ceil((untilMs - Date.now()) / 1e3));
+  const sec = Math.max(1, Math.ceil((untilMs - nowMs) / 1e3));
   const m = Math.floor(sec / 60);
   const s = sec % 60;
   return m > 0 ? `${m}\u5206${s ? `${s}\u79D2` : ""}` : `${s}\u79D2`;
@@ -2471,6 +2471,19 @@ function AvatarView({ connection, snapshot, openSession, onRefresh, onNotify }) 
   const [openWorkerId, setOpenWorkerId] = import_react4.default.useState(null);
   const [workerDrafts, setWorkerDrafts] = import_react4.default.useState({});
   const [busy, setBusy] = import_react4.default.useState("");
+  const [nowMs, setNowMs] = import_react4.default.useState(() => Date.now());
+  const hasActiveTakeover = import_react4.default.useMemo(
+    () => chats.some((c) => c.ownerTakeoverUntil && c.ownerTakeoverUntil > nowMs),
+    [chats, nowMs]
+  );
+  import_react4.default.useEffect(() => {
+    setNowMs(Date.now());
+  }, [snapshot]);
+  import_react4.default.useEffect(() => {
+    if (!hasActiveTakeover) return void 0;
+    const timer = setInterval(() => setNowMs(Date.now()), 1e3);
+    return () => clearInterval(timer);
+  }, [hasActiveTakeover]);
   import_react4.default.useEffect(() => {
     if (!dirty && avatar) setForm(toWorkerForm(avatar));
   }, [avatar, dirty]);
@@ -2508,7 +2521,7 @@ function AvatarView({ connection, snapshot, openSession, onRefresh, onNotify }) 
         pollIntervalMs: Math.max(5, Number(form.pollSec) || 30) * 1e3,
         debounceMs: Math.max(0, Number.isFinite(Number(form.debounceSec)) ? Number(form.debounceSec) : 5) * 1e3,
         maxWaitMs: Math.max(10, Number(form.maxWaitSec) || 60) * 1e3,
-        ownerCooldownMs: Math.max(0, Number.isFinite(Number(form.ownerCooldownSec)) ? Number(form.ownerCooldownSec) : 180) * 1e3,
+        ownerCooldownMs: Math.max(0, Number.isFinite(Number(form.ownerCooldownSec)) ? Number(form.ownerCooldownSec) : 120) * 1e3,
         worker: w
       });
       setDirty(false);
@@ -2550,10 +2563,10 @@ function AvatarView({ connection, snapshot, openSession, onRefresh, onNotify }) 
     const workerSummary = summarizeWorkerOverrides(c.worker, catalogs).join(" \xB7 ");
     const expanded = openWorkerId === c.chatId;
     const draft = workerDrafts[c.chatId] ?? workerToDraft(c.worker);
-    const ownerTakingOver = c.ownerTakeoverUntil > Date.now();
+    const ownerTakingOver = c.ownerTakeoverUntil > nowMs;
     const activeLabel = c.lastDispatchAt ? `\u4E0A\u6B21\u5904\u7406 ${formatActiveTime(c.lastDispatchAt)}` : c.lastActivityAt ? `\u6700\u8FD1\u6D3B\u8DC3 ${formatActiveTime(c.lastActivityAt)}` : c.lastPollAt ? `\u5DF2\u67E5 ${shortClock(c.lastPollAt)}` : "\u5F85\u8F6E\u8BE2";
     return /* @__PURE__ */ import_react4.default.createElement("article", { key: c.chatId, className: "fim-chat-card", "data-expanded": expanded ? "true" : void 0 }, /* @__PURE__ */ import_react4.default.createElement("div", { className: "fim-chat-head fim-chat-head-compact" }, /* @__PURE__ */ import_react4.default.createElement("div", { className: "fim-chat-title-row" }, /* @__PURE__ */ import_react4.default.createElement("span", { className: "fim-chat-title", title: `${c.title || "\u672A\u547D\u540D\u4F1A\u8BDD"}
-${c.chatId}` }, c.title || "\u672A\u547D\u540D\u4F1A\u8BDD")), /* @__PURE__ */ import_react4.default.createElement("span", { className: "fim-muted fim-chat-activity" }, activeLabel), ownerTakingOver && /* @__PURE__ */ import_react4.default.createElement("span", { className: "fim-chip fim-chip-sm", "data-tone": "warn" }, "\u672C\u4EBA\u63A5\u7BA1\u4E2D \xB7 \u5269 ", formatRemaining(c.ownerTakeoverUntil)), c.pendingCount > 0 && /* @__PURE__ */ import_react4.default.createElement("span", { className: "fim-chip fim-chip-sm", "data-tone": "brand" }, "\u5F85\u6D3E\u53D1 ", c.pendingCount), /* @__PURE__ */ import_react4.default.createElement("div", { className: "fim-row fim-chat-actions" }, /* @__PURE__ */ import_react4.default.createElement(
+${c.chatId}` }, c.title || "\u672A\u547D\u540D\u4F1A\u8BDD")), /* @__PURE__ */ import_react4.default.createElement("span", { className: "fim-muted fim-chat-activity" }, activeLabel), ownerTakingOver && /* @__PURE__ */ import_react4.default.createElement("span", { className: "fim-chip fim-chip-sm", "data-tone": "warn" }, "\u672C\u4EBA\u63A5\u7BA1\u4E2D \xB7 \u5269 ", formatRemaining(c.ownerTakeoverUntil, nowMs)), c.pendingCount > 0 && /* @__PURE__ */ import_react4.default.createElement("span", { className: "fim-chip fim-chip-sm", "data-tone": "brand" }, "\u5F85\u6D3E\u53D1 ", c.pendingCount, c.retryCount > 0 ? ` \xB7 \u91CD\u8BD5 ${c.retryCount}` : ""), /* @__PURE__ */ import_react4.default.createElement("div", { className: "fim-row fim-chat-actions" }, /* @__PURE__ */ import_react4.default.createElement(
       SkillPicker,
       {
         selected: chatBoundSkills[c.chatId] ?? [],
@@ -2778,7 +2791,7 @@ ${c.chatId}` }, c.title || "\u672A\u547D\u540D\u4F1A\u8BDD")), /* @__PURE__ */ i
       disabled: !authorized || busy === "cfg",
       onChange: (checked) => toggleConfig({ enabled: checked }, checked ? "\u5DF2\u5F00\u542F\u5206\u8EAB\u8F6E\u8BE2" : "\u5DF2\u6682\u505C\u5206\u8EAB\u8F6E\u8BE2")
     }
-  )), /* @__PURE__ */ import_react4.default.createElement("div", { className: "fim-switch-card", "data-active": avatar?.directEnabled === true ? "true" : void 0 }, /* @__PURE__ */ import_react4.default.createElement("span", { className: "fim-row", style: { gap: 5, fontWeight: 560 } }, /* @__PURE__ */ import_react4.default.createElement("span", null, "\u76D1\u542C\u6D3B\u8DC3\u79C1\u804A"), /* @__PURE__ */ import_react4.default.createElement(Tip, { text: "\u6309\u6700\u8FD1\u6D3B\u8DC3\u65F6\u95F4\u81EA\u52A8\u53D1\u73B0\u79C1\u804A\uFF0C\u4ECE\u5F00\u542F\u65F6\u523B\u8D77\u7B97\uFF1B\u672C\u4EBA\u56DE\u590D\u540E\u4E0D\u6253\u65AD\u5F53\u524D\u56DE\u590D\uFF0C\u5E76\u5728\u9759\u9ED8\u7A97\u53E3\uFF08\u9ED8\u8BA4 3 \u5206\u949F\uFF09\u5185\u6682\u4E0D\u54CD\u5E94\u65B0\u6D88\u606F" })), /* @__PURE__ */ import_react4.default.createElement(
+  )), /* @__PURE__ */ import_react4.default.createElement("div", { className: "fim-switch-card", "data-active": avatar?.directEnabled === true ? "true" : void 0 }, /* @__PURE__ */ import_react4.default.createElement("span", { className: "fim-row", style: { gap: 5, fontWeight: 560 } }, /* @__PURE__ */ import_react4.default.createElement("span", null, "\u76D1\u542C\u6D3B\u8DC3\u79C1\u804A"), /* @__PURE__ */ import_react4.default.createElement(Tip, { text: "\u6309\u6700\u8FD1\u6D3B\u8DC3\u65F6\u95F4\u81EA\u52A8\u53D1\u73B0\u79C1\u804A\uFF0C\u4ECE\u5F00\u542F\u65F6\u523B\u8D77\u7B97\uFF1B\u672C\u4EBA\u56DE\u590D\u540E\u76F4\u63A5\u62E6\u4F4F\u51B2\u7A81\u53D1\u9001\uFF0C\u7A97\u53E3\u5185\uFF08\u9ED8\u8BA4 2 \u5206\u949F\uFF09\u65B0\u6D88\u606F\u6682\u5B58\u7B49\u5F85\uFF0C\u82E5\u4F60\u6301\u7EED\u56DE\u590D\u5219\u6E05\u7A7A\u987A\u5EF6\uFF0C\u8D85\u65F6\u672A\u56DE\u81EA\u52A8\u8865\u63A5" })), /* @__PURE__ */ import_react4.default.createElement(
     Switch,
     {
       checked: avatar?.directEnabled === true,
@@ -2792,7 +2805,7 @@ ${c.chatId}` }, c.title || "\u672A\u547D\u540D\u4F1A\u8BDD")), /* @__PURE__ */ i
       disabled: !authorized || busy === "cfg",
       onChange: (checked) => toggleConfig({ excludeMuted: checked })
     }
-  ))), showAdvanced && /* @__PURE__ */ import_react4.default.createElement("form", { className: "fim-drawer", onSubmit: saveAdvanced }, /* @__PURE__ */ import_react4.default.createElement("div", { className: "fim-grid-3" }, /* @__PURE__ */ import_react4.default.createElement("div", { className: "fim-field" }, /* @__PURE__ */ import_react4.default.createElement("span", { className: "fim-label" }, "\u8F6E\u8BE2\u95F4\u9694\uFF08\u79D2\uFF09", /* @__PURE__ */ import_react4.default.createElement(Tip, { text: "\u8303\u56F4 5\u2013120 \u79D2\uFF0C\u9ED8\u8BA4 30 \u79D2" })), /* @__PURE__ */ import_react4.default.createElement("input", { className: "fim-input", type: "number", min: "5", max: "120", value: form.pollSec, onChange: (e) => set("pollSec", e.target.value) })), /* @__PURE__ */ import_react4.default.createElement("div", { className: "fim-field" }, /* @__PURE__ */ import_react4.default.createElement("span", { className: "fim-label" }, "\u8FDE\u53D1\u9632\u6296\uFF08\u79D2\uFF09", /* @__PURE__ */ import_react4.default.createElement(Tip, { text: "\u5BF9\u65B9\u8FDE\u53D1\u591A\u6761\u6D88\u606F\u65F6\u5408\u5E76\u4E3A\u4E00\u6279\u6D3E\u53D1\uFF0C\u9ED8\u8BA4 5 \u79D2" })), /* @__PURE__ */ import_react4.default.createElement("input", { className: "fim-input", type: "number", min: "0", max: "60", value: form.debounceSec, onChange: (e) => set("debounceSec", e.target.value) })), /* @__PURE__ */ import_react4.default.createElement("div", { className: "fim-field" }, /* @__PURE__ */ import_react4.default.createElement("span", { className: "fim-label" }, "\u6700\u957F\u5408\u6279\u7B49\u5F85\uFF08\u79D2\uFF09"), /* @__PURE__ */ import_react4.default.createElement("input", { className: "fim-input", type: "number", min: "10", max: "300", value: form.maxWaitSec, onChange: (e) => set("maxWaitSec", e.target.value) })), /* @__PURE__ */ import_react4.default.createElement("div", { className: "fim-field" }, /* @__PURE__ */ import_react4.default.createElement("span", { className: "fim-label" }, "\u672C\u4EBA\u63A5\u7BA1\u9759\u9ED8\uFF08\u79D2\uFF09", /* @__PURE__ */ import_react4.default.createElement(Tip, { text: "\u672C\u4EBA\u624B\u52A8\u53D1\u6D88\u606F\u540E\u4E0D\u6253\u65AD\u5F53\u524D\u56DE\u590D\uFF0C\u5E76\u5728\u8BE5\u65F6\u957F\u5185\u4E0D\u518D\u54CD\u5E94\u6B64\u4F1A\u8BDD\u7684\u65B0\u6D88\u606F\uFF08\u9ED8\u8BA4 180 \u79D2 / 3 \u5206\u949F\uFF0C\u7EE7\u7EED\u53D1\u8A00\u81EA\u52A8\u987A\u5EF6\uFF09" })), /* @__PURE__ */ import_react4.default.createElement("input", { className: "fim-input", type: "number", min: "0", max: "3600", value: form.ownerCooldownSec, onChange: (e) => set("ownerCooldownSec", e.target.value) }))), /* @__PURE__ */ import_react4.default.createElement("div", { className: "fim-divider" }), /* @__PURE__ */ import_react4.default.createElement("span", { className: "fim-section-label" }, /* @__PURE__ */ import_react4.default.createElement(Icon, { name: "sliders", size: 12 }), /* @__PURE__ */ import_react4.default.createElement("span", null, "\u9ED8\u8BA4 Worker \u914D\u7F6E"), /* @__PURE__ */ import_react4.default.createElement(Tip, { align: "left", text: "\u5BF9\u9F50\u673A\u5668\u4EBA\u7B56\u7565\u7684\u5168\u90E8 5 \u9879\u9ED8\u8BA4\u914D\u7F6E\uFF1B\u7559\u7A7A\u5219\u7EE7\u627F\u673A\u5668\u4EBA\u7B56\u7565\u6216 DSH \u9ED8\u8BA4" })), /* @__PURE__ */ import_react4.default.createElement(
+  ))), showAdvanced && /* @__PURE__ */ import_react4.default.createElement("form", { className: "fim-drawer", onSubmit: saveAdvanced }, /* @__PURE__ */ import_react4.default.createElement("div", { className: "fim-grid-3" }, /* @__PURE__ */ import_react4.default.createElement("div", { className: "fim-field" }, /* @__PURE__ */ import_react4.default.createElement("span", { className: "fim-label" }, "\u8F6E\u8BE2\u95F4\u9694\uFF08\u79D2\uFF09", /* @__PURE__ */ import_react4.default.createElement(Tip, { text: "\u8303\u56F4 5\u2013120 \u79D2\uFF0C\u9ED8\u8BA4 30 \u79D2" })), /* @__PURE__ */ import_react4.default.createElement("input", { className: "fim-input", type: "number", min: "5", max: "120", value: form.pollSec, onChange: (e) => set("pollSec", e.target.value) })), /* @__PURE__ */ import_react4.default.createElement("div", { className: "fim-field" }, /* @__PURE__ */ import_react4.default.createElement("span", { className: "fim-label" }, "\u8FDE\u53D1\u9632\u6296\uFF08\u79D2\uFF09", /* @__PURE__ */ import_react4.default.createElement(Tip, { text: "\u5BF9\u65B9\u8FDE\u53D1\u591A\u6761\u6D88\u606F\u65F6\u5408\u5E76\u4E3A\u4E00\u6279\u6D3E\u53D1\uFF0C\u9ED8\u8BA4 5 \u79D2" })), /* @__PURE__ */ import_react4.default.createElement("input", { className: "fim-input", type: "number", min: "0", max: "60", value: form.debounceSec, onChange: (e) => set("debounceSec", e.target.value) })), /* @__PURE__ */ import_react4.default.createElement("div", { className: "fim-field" }, /* @__PURE__ */ import_react4.default.createElement("span", { className: "fim-label" }, "\u6700\u957F\u5408\u6279\u7B49\u5F85\uFF08\u79D2\uFF09"), /* @__PURE__ */ import_react4.default.createElement("input", { className: "fim-input", type: "number", min: "10", max: "300", value: form.maxWaitSec, onChange: (e) => set("maxWaitSec", e.target.value) })), /* @__PURE__ */ import_react4.default.createElement("div", { className: "fim-field" }, /* @__PURE__ */ import_react4.default.createElement("span", { className: "fim-label" }, "\u672C\u4EBA\u63A5\u7BA1\u9759\u9ED8\uFF08\u79D2\uFF09", /* @__PURE__ */ import_react4.default.createElement(Tip, { text: "\u672C\u4EBA\u624B\u52A8\u53D1\u6D88\u606F\u540E\u62E6\u4F4F\u51B2\u7A81\u53D1\u9001\uFF0C\u5E76\u5728\u8BE5\u65F6\u957F\u5185\u6682\u5B58\u65B0\u6D88\u606F\uFF08\u9ED8\u8BA4 120 \u79D2 / 2 \u5206\u949F\uFF09\uFF1A\u7EE7\u7EED\u53D1\u8A00\u4F1A\u6E05\u7A7A\u6682\u5B58\u5E76\u987A\u5EF6\u7A97\u53E3\uFF0C\u8D85\u8FC7\u8BE5\u65F6\u957F\u672A\u56DE\u5219\u7531\u5206\u8EAB\u81EA\u52A8\u8865\u63A5" })), /* @__PURE__ */ import_react4.default.createElement("input", { className: "fim-input", type: "number", min: "0", max: "3600", value: form.ownerCooldownSec, onChange: (e) => set("ownerCooldownSec", e.target.value) }))), /* @__PURE__ */ import_react4.default.createElement("div", { className: "fim-divider" }), /* @__PURE__ */ import_react4.default.createElement("span", { className: "fim-section-label" }, /* @__PURE__ */ import_react4.default.createElement(Icon, { name: "sliders", size: 12 }), /* @__PURE__ */ import_react4.default.createElement("span", null, "\u9ED8\u8BA4 Worker \u914D\u7F6E"), /* @__PURE__ */ import_react4.default.createElement(Tip, { align: "left", text: "\u5BF9\u9F50\u673A\u5668\u4EBA\u7B56\u7565\u7684\u5168\u90E8 5 \u9879\u9ED8\u8BA4\u914D\u7F6E\uFF1B\u7559\u7A7A\u5219\u7EE7\u627F\u673A\u5668\u4EBA\u7B56\u7565\u6216 DSH \u9ED8\u8BA4" })), /* @__PURE__ */ import_react4.default.createElement(
     WorkerConfigFields,
     {
       columns: 3,
@@ -2907,7 +2920,7 @@ function SkillsView({ connection, snapshot, onRefresh, onNotify }) {
     const { skill } = await callRpc(connection, "skill.manage", { action: "read", name, prefer });
     const nextFiles = Object.fromEntries([
       ["SKILL.md", skill.content],
-      ...(skill.files ?? skill.references ?? []).map(({ file: file2, content: content2 }) => [file2, content2])
+      ...(skill.files ?? []).map(({ file: file2, content: content2 }) => [file2, content2])
     ]);
     setNewFilePath("");
     setFileToDelete(null);

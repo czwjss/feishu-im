@@ -29,14 +29,14 @@ function toWorkerForm(avatar) {
     pollSec: Math.round((avatar?.pollIntervalMs ?? 30_000) / 1000),
     debounceSec: Math.round((avatar?.debounceMs ?? 5_000) / 1000),
     maxWaitSec: Math.round((avatar?.maxWaitMs ?? 60_000) / 1000),
-    ownerCooldownSec: Math.round((avatar?.ownerCooldownMs ?? 180_000) / 1000),
+    ownerCooldownSec: Math.round((avatar?.ownerCooldownMs ?? 120_000) / 1000),
     ...workerToDraft(avatar?.worker),
   };
 }
 
-function formatRemaining(untilMs) {
+function formatRemaining(untilMs, nowMs = Date.now()) {
   if (!untilMs) return '';
-  const sec = Math.max(1, Math.ceil((untilMs - Date.now()) / 1000));
+  const sec = Math.max(1, Math.ceil((untilMs - nowMs) / 1000));
   const m = Math.floor(sec / 60);
   const s = sec % 60;
   return m > 0 ? `${m}分${s ? `${s}秒` : ''}` : `${s}秒`;
@@ -71,6 +71,22 @@ export function AvatarView({ connection, snapshot, openSession, onRefresh, onNot
   const [openWorkerId, setOpenWorkerId] = React.useState(null);
   const [workerDrafts, setWorkerDrafts] = React.useState({});
   const [busy, setBusy] = React.useState('');
+  const [nowMs, setNowMs] = React.useState(() => Date.now());
+
+  const hasActiveTakeover = React.useMemo(
+    () => chats.some((c) => c.ownerTakeoverUntil && c.ownerTakeoverUntil > nowMs),
+    [chats, nowMs],
+  );
+
+  React.useEffect(() => {
+    setNowMs(Date.now());
+  }, [snapshot]);
+
+  React.useEffect(() => {
+    if (!hasActiveTakeover) return undefined;
+    const timer = setInterval(() => setNowMs(Date.now()), 1000);
+    return () => clearInterval(timer);
+  }, [hasActiveTakeover]);
 
   React.useEffect(() => {
     if (!dirty && avatar) setForm(toWorkerForm(avatar));
@@ -107,7 +123,7 @@ export function AvatarView({ connection, snapshot, openSession, onRefresh, onNot
         pollIntervalMs: Math.max(5, Number(form.pollSec) || 30) * 1000,
         debounceMs: Math.max(0, Number.isFinite(Number(form.debounceSec)) ? Number(form.debounceSec) : 5) * 1000,
         maxWaitMs: Math.max(10, Number(form.maxWaitSec) || 60) * 1000,
-        ownerCooldownMs: Math.max(0, Number.isFinite(Number(form.ownerCooldownSec)) ? Number(form.ownerCooldownSec) : 180) * 1000,
+        ownerCooldownMs: Math.max(0, Number.isFinite(Number(form.ownerCooldownSec)) ? Number(form.ownerCooldownSec) : 120) * 1000,
         worker: w,
       });
       setDirty(false);
@@ -154,7 +170,7 @@ export function AvatarView({ connection, snapshot, openSession, onRefresh, onNot
     const workerSummary = summarizeWorkerOverrides(c.worker, catalogs).join(' · ');
     const expanded = openWorkerId === c.chatId;
     const draft = workerDrafts[c.chatId] ?? workerToDraft(c.worker);
-    const ownerTakingOver = c.ownerTakeoverUntil > Date.now();
+    const ownerTakingOver = c.ownerTakeoverUntil > nowMs;
     const activeLabel = c.lastDispatchAt
       ? `上次处理 ${formatActiveTime(c.lastDispatchAt)}`
       : (c.lastActivityAt
@@ -169,10 +185,12 @@ export function AvatarView({ connection, snapshot, openSession, onRefresh, onNot
           </div>
           <span className="fim-muted fim-chat-activity">{activeLabel}</span>
           {ownerTakingOver && (
-            <span className="fim-chip fim-chip-sm" data-tone="warn">本人接管中 · 剩 {formatRemaining(c.ownerTakeoverUntil)}</span>
+            <span className="fim-chip fim-chip-sm" data-tone="warn">本人接管中 · 剩 {formatRemaining(c.ownerTakeoverUntil, nowMs)}</span>
           )}
           {c.pendingCount > 0 && (
-            <span className="fim-chip fim-chip-sm" data-tone="brand">待派发 {c.pendingCount}</span>
+            <span className="fim-chip fim-chip-sm" data-tone="brand">
+              待派发 {c.pendingCount}{c.retryCount > 0 ? ` · 重试 ${c.retryCount}` : ''}
+            </span>
           )}
 
           <div className="fim-row fim-chat-actions">
@@ -460,7 +478,7 @@ export function AvatarView({ connection, snapshot, openSession, onRefresh, onNot
           <div className="fim-switch-card" data-active={avatar?.directEnabled === true ? 'true' : undefined}>
             <span className="fim-row" style={{ gap: 5, fontWeight: 560 }}>
               <span>监听活跃私聊</span>
-              <Tip text="按最近活跃时间自动发现私聊，从开启时刻起算；本人回复后不打断当前回复，并在静默窗口（默认 3 分钟）内暂不响应新消息" />
+              <Tip text="按最近活跃时间自动发现私聊，从开启时刻起算；本人回复后直接拦住冲突发送，窗口内（默认 2 分钟）新消息暂存等待，若你持续回复则清空顺延，超时未回自动补接" />
             </span>
             <Switch
               checked={avatar?.directEnabled === true}
@@ -495,7 +513,7 @@ export function AvatarView({ connection, snapshot, openSession, onRefresh, onNot
                 <input className="fim-input" type="number" min="10" max="300" value={form.maxWaitSec} onChange={(e) => set('maxWaitSec', e.target.value)} />
               </div>
               <div className="fim-field">
-                <span className="fim-label">本人接管静默（秒）<Tip text="本人手动发消息后不打断当前回复，并在该时长内不再响应此会话的新消息（默认 180 秒 / 3 分钟，继续发言自动顺延）" /></span>
+                <span className="fim-label">本人接管静默（秒）<Tip text="本人手动发消息后拦住冲突发送，并在该时长内暂存新消息（默认 120 秒 / 2 分钟）：继续发言会清空暂存并顺延窗口，超过该时长未回则由分身自动补接" /></span>
                 <input className="fim-input" type="number" min="0" max="3600" value={form.ownerCooldownSec} onChange={(e) => set('ownerCooldownSec', e.target.value)} />
               </div>
             </div>

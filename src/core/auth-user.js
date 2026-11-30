@@ -16,7 +16,7 @@ import { brandEndpoints, definedFields, JsonStore, USER_TOKEN_SECRET_REF } from 
 import { buildUserScopeString, SCOPE_PRESETS, syncRemoteScopes } from './scopes.js';
 import { FeishuError } from './errors.js';
 
-export const USER_TOKEN_VERSION = 1;
+const USER_TOKEN_VERSION = 1;
 /** Refresh proactively 5 minutes before access_token expiry. */
 export const REFRESH_MARGIN_MS = 5 * 60 * 1_000;
 const REFRESH_HTTP_TIMEOUT_MS = 60_000;

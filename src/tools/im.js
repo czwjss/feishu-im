@@ -333,7 +333,28 @@ export function createImTool({ core, harness = null, avatarSendTracker = null })
         const guardChatId = isAvatarUserSend
           ? (args.chatId || avatarSendTracker.chatIdForSession?.(sessionId) || '')
           : '';
+
+        // Last-second Owner takeover guard: directly block the Avatar's reply if the Owner
+        // already spoke manually while the Worker was thinking.
+        if (isAvatarUserSend && guardChatId && typeof avatarSendTracker.checkSendAllowed === 'function') {
+          const check = await avatarSendTracker.checkSendAllowed(guardChatId);
+          if (check && check.allowed === false) {
+            return renderToolResult(
+              {
+                ok: false,
+                blocked: true,
+                action: 'send',
+                reason: check.reason || 'owner_takeover',
+                chatId: guardChatId,
+                ...(check.ownerTakeoverUntil ? { ownerTakeoverUntil: check.ownerTakeoverUntil } : {}),
+              },
+              '已中止发送：检测到主人已亲自接管并回复了该会话，分身不再重复发言，请直接结束本轮。',
+            );
+          }
+        }
+
         if (guardChatId) avatarSendTracker.beginSelfSend?.(guardChatId);
+        const sendStartedAt = Date.now();
 
         try {
           const target = args.replyToMessageId ? null : resolveReceiveTarget(args);
@@ -356,12 +377,40 @@ export function createImTool({ core, harness = null, avatarSendTracker = null })
           try {
             res = await send(msgType, payloadContent);
           } catch (err) {
-            // A timeout or transport failure may already have delivered the card.
-            if (msgType !== 'interactive' || !text.trim() || !(err instanceof FeishuError)
-              || err.type !== 'api' || err.subtype !== 'business_error'
-              || !(err.code > 0 || err.status === 400)) throw err;
+            const isBusinessCardReject = msgType === 'interactive'
+              && Boolean(text.trim())
+              && err instanceof FeishuError
+              && err.type === 'api'
+              && err.subtype === 'business_error'
+              && (err.code > 0 || err.status === 400);
+            if (!isBusinessCardReject) {
+              // On ambiguous transport/timeout failures, Feishu may have delivered the message
+              // without returning `message_id`; record a short fingerprint so poller won't
+              // misclassify it as manual Owner takeover.
+              const isDefinitePreDeliveryReject = err instanceof FeishuError
+                && (err.type === 'validation' || err.type === 'auth' || err.subtype === 'business_error');
+              if (isAvatarUserSend && guardChatId && !isDefinitePreDeliveryReject) {
+                avatarSendTracker.recordAmbiguousSelfSend?.(guardChatId, {
+                  elapsedMs: Date.now() - sendStartedAt,
+                  text: text.trim() || args.title || '',
+                });
+              }
+              throw err;
+            }
             msgType = 'post';
-            res = await send(msgType, buildPostMarkdownContent(text, args.title));
+            try {
+              res = await send(msgType, buildPostMarkdownContent(text, args.title));
+            } catch (postErr) {
+              const isDefiniteReject = postErr instanceof FeishuError
+                && (postErr.type === 'validation' || postErr.type === 'auth' || postErr.subtype === 'business_error');
+              if (isAvatarUserSend && guardChatId && !isDefiniteReject) {
+                avatarSendTracker.recordAmbiguousSelfSend?.(guardChatId, {
+                  elapsedMs: Date.now() - sendStartedAt,
+                  text: text.trim() || args.title || '',
+                });
+              }
+              throw postErr;
+            }
           }
           const data = res?.data ?? {};
           const sentChatId = data.chat_id ?? (target?.receive_id_type === 'chat_id' ? target.receive_id : guardChatId);

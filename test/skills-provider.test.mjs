@@ -78,13 +78,13 @@ test('skills: provider discovers 4 bundled skills and supports custom override +
     const ref = 'references/template-progress-summary.md';
     const refPath = join(customDir, 'feishu-im-reply', ref);
     const bundled = await manager.readRaw('feishu-im-reply', { prefer: 'bundled' });
-    assert.equal(await readFile(refPath, 'utf8'), bundled.references.find((entry) => entry.file === ref).content);
+    assert.equal(await readFile(refPath, 'utf8'), bundled.files.find((entry) => entry.file === ref).content);
     await manager.saveCustom('feishu-im-reply', 'Custom template', { file: ref });
     await unlink(join(customDir, 'feishu-im-reply', 'references/card-2.0.md'));
     await manager.saveCustom('feishu-im-reply', undefined, { derive: true });
     assert.equal(await readFile(refPath, 'utf8'), 'Custom template');
     assert.equal(await readFile(join(customDir, 'feishu-im-reply', 'references/card-2.0.md'), 'utf8'),
-      bundled.references.find((entry) => entry.file === 'references/card-2.0.md').content);
+      bundled.files.find((entry) => entry.file === 'references/card-2.0.md').content);
     assert.equal((await manager.readRaw('feishu-im-reply')).content, rawPreferred.content);
     await assert.rejects(() => manager.saveCustom('feishu-im-reply', 'invalid', { file: '../SKILL.md' }), /Invalid skill file path/);
     const newFiles = ['references/faq.md', 'examples/nested/demo.txt', 'scripts/example.js'];

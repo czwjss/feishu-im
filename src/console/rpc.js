@@ -455,10 +455,6 @@ export function createConsoleRpcHandler({
           const binding = await connectors.router.unbind(chatId);
           return ok({ binding, bindings: connectors.router.listBindings() });
         }
-        if (action === 'workspace') {
-          const binding = await connectors.router.setNextWorkspace(chatId, input.workspace ?? null);
-          return ok({ binding, bindings: connectors.router.listBindings() });
-        }
         if (action === 'worker') {
           const binding = await connectors.router.setChatWorker(chatId, input.worker ?? null, { busyMode: input.busyMode });
           return ok({ binding, bindings: connectors.router.listBindings() });
@@ -577,7 +573,7 @@ export function createConsoleRpcHandler({
           return ok({ avatar: updated });
         }
         if (action === 'resume_chat') {
-          const updated = avatar.resumeChat(input.chatId);
+          const updated = await avatar.resumeChat(input.chatId);
           return ok({ avatar: updated });
         }
         return fail('bad-request', `未知 avatar.manage action: ${action}`);

@@ -14,6 +14,7 @@ import {
   sanitizeCardMarkdown,
   sniffImageMediaType,
 } from '../core/message-codec.js';
+import { isSessionNotFoundError } from './harness.js';
 import { withTurnReaction } from './reaction.js';
 import { isPlaceholderTitle } from './session-router.js';
 import { TurnStreamManager } from './turn-stream.js';
@@ -22,6 +23,7 @@ const MAX_INBOUND_IMAGE_BYTES = 10 * 1024 * 1024;
 const STREAM_CHUNK_FALLBACK_LIMIT = 3_500;
 const POSITIVE_TITLE_CACHE_MS = 10 * 60_000;
 const NEGATIVE_TITLE_CACHE_MS = 2 * 60_000;
+const MAX_TITLE_CACHE_ENTRIES = 300;
 
 /**
  * Simple async queue turning push-based DSH stream chunks into a pullable producer
@@ -76,6 +78,7 @@ export class BotConnector {
   #router;
   #interactions;
   #avatarStore;
+  #onGroupActivity;
   #channelFactory;
   #logger;
   #channel = null;
@@ -84,8 +87,7 @@ export class BotConnector {
   #streams = new TurnStreamManager();
   #submitChains = new Map(); // chatId -> Promise (serializes prompt submission only, not turn completion)
   #resetTimes = new Map(); // chatId -> creation time of its latest /new
-  #titleCache = new Map();   // chatId -> { title, expiresAt }
-  #userNameCache = new Map(); // openId -> { name, expiresAt }
+  #titleCache = new Map();   // chatId -> { title, expiresAt } (LRU-bounded)
 
   constructor({
     core,
@@ -93,6 +95,7 @@ export class BotConnector {
     router,
     interactions,
     avatarStore = null,
+    onGroupActivity = null,
     channelFactory = (opts) => lark.createLarkChannel(opts),
     logger = console,
   }) {
@@ -101,6 +104,7 @@ export class BotConnector {
     this.#router = router;
     this.#interactions = interactions;
     this.#avatarStore = avatarStore;
+    this.#onGroupActivity = typeof onGroupActivity === 'function' ? onGroupActivity : null;
     this.#channelFactory = channelFactory;
     this.#logger = logger;
     this.#router.setActiveSourceResolver?.((sid) => this.#streams.headTurn(sid)?.meta?.source ?? null);
@@ -282,15 +286,19 @@ export class BotConnector {
       } catch {}
     } else {
       if (senderId) {
-        try {
-          const res = await this.#core.client.request({
-            method: 'GET',
-            path: `/open-apis/contact/v3/users/${encodeURIComponent(senderId)}`,
-            params: { user_id_type: 'open_id' },
-            identity: 'bot',
-          });
-          title = clean(res?.data?.user?.name || res?.data?.user?.en_name);
-        } catch {}
+        if (this.#core.contactCache?.resolve) {
+          title = clean(await this.#core.contactCache.resolve(senderId, { identity: 'bot' }));
+        } else {
+          try {
+            const res = await this.#core.client.request({
+              method: 'GET',
+              path: `/open-apis/contact/v3/users/${encodeURIComponent(senderId)}`,
+              params: { user_id_type: 'open_id' },
+              identity: 'bot',
+            });
+            title = clean(res?.data?.user?.name || res?.data?.user?.en_name);
+          } catch {}
+        }
       }
       if (!title) {
         try {
@@ -327,10 +335,16 @@ export class BotConnector {
       }
     }
 
+    if (this.#titleCache.has(chatId)) this.#titleCache.delete(chatId);
     this.#titleCache.set(chatId, {
       title,
       expiresAt: Date.now() + (title ? POSITIVE_TITLE_CACHE_MS : NEGATIVE_TITLE_CACHE_MS),
     });
+    while (this.#titleCache.size > MAX_TITLE_CACHE_ENTRIES) {
+      const oldest = this.#titleCache.keys().next().value;
+      if (oldest === undefined) break;
+      this.#titleCache.delete(oldest);
+    }
     return title;
   }
 
@@ -470,10 +484,13 @@ export class BotConnector {
   async #resolveSenderName(senderId, senderType, { botOpenId = '', botName = '', knownSenderId = '', knownSenderName = '' } = {}) {
     if (!senderId) return '';
     if (senderType === 'app' || (botOpenId && senderId === botOpenId)) return botName || '机器人';
-    if (knownSenderId && senderId === knownSenderId && knownSenderName) return knownSenderName;
-    const cached = this.#userNameCache.get(senderId);
-    if (cached && Date.now() < cached.expiresAt) return cached.name;
-    let name = '';
+    if (knownSenderId && senderId === knownSenderId && knownSenderName) {
+      this.#core.contactCache?.prime?.(senderId, knownSenderName);
+      return knownSenderName;
+    }
+    if (this.#core.contactCache?.resolve) {
+      return this.#core.contactCache.resolve(senderId, { identity: 'bot' });
+    }
     try {
       const res = await this.#core.client.request({
         method: 'GET',
@@ -481,19 +498,19 @@ export class BotConnector {
         params: { user_id_type: 'open_id' },
         identity: 'bot',
       });
-      name = String(res?.data?.user?.name ?? res?.data?.user?.en_name ?? '').trim();
-    } catch {}
-    this.#userNameCache.set(senderId, { name, expiresAt: Date.now() + (name ? 10 * 60_000 : 60_000) });
-    return name;
+      return String(res?.data?.user?.name ?? res?.data?.user?.en_name ?? '').trim();
+    } catch {
+      return '';
+    }
   }
 
   #enqueueSubmit(chatId, fn) {
     const prev = this.#submitChains.get(chatId) ?? Promise.resolve();
-    const run = prev.catch(() => undefined).then(fn);
-    const cleanup = run.finally(() => {
-      if (this.#submitChains.get(chatId) === cleanup) this.#submitChains.delete(chatId);
+    const run = prev.then(fn);
+    const tail = run.catch(() => undefined).finally(() => {
+      if (this.#submitChains.get(chatId) === tail) this.#submitChains.delete(chatId);
     });
-    this.#submitChains.set(chatId, cleanup);
+    this.#submitChains.set(chatId, tail);
     return run;
   }
 
@@ -502,6 +519,12 @@ export class BotConnector {
       const app = this.#core.configStore.app;
       const botOpenId = this.#channel?.botIdentity?.openId ?? app?.botOpenId ?? '';
       if (botOpenId && msg.senderId === botOpenId) return;
+
+      // Wake up Avatar Poller immediately when a Bot-joined monitored group receives activity
+      // (covers both incoming colleague messages and manual Owner takeover).
+      if (msg.chatType === 'group' && msg.chatId) {
+        this.#onGroupActivity?.(msg.chatId);
+      }
 
       // Enforce `respondToBotMessages` policy (default false to prevent bot-to-bot loops)
       const senderType = msg.senderType ?? msg.raw?.sender?.sender_type ?? 'user';
@@ -602,19 +625,38 @@ export class BotConnector {
               await this.#harness.prompt(sessionId, parts, { mode: 'steer' });
               return null;
             }
-            const sink = this.#createCardKitSink({
-              sessionId,
-              chatId: msg.chatId,
-              replyTo: msg.chatType === 'group' ? msg.messageId : undefined,
-            });
-            const t = this.#streams.enqueue(sessionId, { sink, meta: { chatId: msg.chatId, source: sourceMeta } });
+            const submitToSession = async (targetSessionId) => {
+              const sink = this.#createCardKitSink({
+                sessionId: targetSessionId,
+                chatId: msg.chatId,
+                replyTo: msg.chatType === 'group' ? msg.messageId : undefined,
+              });
+              const t = this.#streams.enqueue(targetSessionId, { sink, meta: { chatId: msg.chatId, source: sourceMeta } });
+              try {
+                await this.#harness.prompt(targetSessionId, parts, { mode });
+                return t;
+              } catch (err) {
+                this.#streams.remove(targetSessionId, t);
+                throw err;
+              }
+            };
+
             try {
-              await this.#harness.prompt(sessionId, parts, { mode });
+              return await submitToSession(sessionId);
             } catch (err) {
-              this.#streams.remove(sessionId, t);
-              throw err;
+              if (!isSessionNotFoundError(err)) throw err;
+              // Auto-recover when the bound DSH Session was deleted (not archived) by the user.
+              this.#logger.warn?.(`[feishu-im] bot session missing (${sessionId}), recreating for ${msg.chatId}`);
+              const freshSessionId = await this.#router.ensureSession({
+                chatId: msg.chatId,
+                chatType: msg.chatType,
+                title: resolvedTitle,
+                senderName: senderDisplayName,
+                forceNew: true,
+              });
+              this.#router.recordInboundSource(freshSessionId, sourceMeta);
+              return await submitToSession(freshSessionId);
             }
-            return t;
           });
           if (turn) await turn.donePromise;
         },

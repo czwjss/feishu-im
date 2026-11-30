@@ -1,14 +1,15 @@
 /**
- * Avatar Auto-Reply Dispatcher: per-chat debounce batching, singleflight dispatch,
+ * Avatar Auto-Reply Dispatcher: per-chat debounce batching, pre-flight freshness checks,
+ * last-second owner-takeover send guard, exponential backoff retries, deleted-session recovery,
  * and Worker DSH Session lifecycle (via shared `worker-session.js`).
  *
  * Outbound delivery is strictly tool-driven (zero magic keywords, zero UAT fake streaming):
  * - The Avatar Worker explicitly calls `feishu_im(action="send", identity="user", ...)`
  *   when it decides to reply (defaults to Card 2.0), or simply finishes without calling the
  *   tool to stay silent.
- * - `feishu_im` reports self-sent user messages back through `beginSelfSend` /
- *   `recordSelfMessage` / `releaseSelfSend` so `UserAvatarPoller` never mistakes
- *   the Avatar's own replies for manual Owner takeover.
+ * - Right before sending, `feishu_im` calls `checkSendAllowed(chatId)` to verify the Owner
+ *   has not taken over the conversation while the Worker was thinking; if Owner replied,
+ *   the send is blocked immediately.
  */
 import { createHash } from 'node:crypto';
 import {
@@ -18,6 +19,7 @@ import {
   renderFeishuSystemContext,
 } from '../core/message-codec.js';
 import { AVATAR_MAX_BATCH_SIZE, AVATAR_MAX_RECENT_IDS } from './avatar-store.js';
+import { isSessionNotFoundError } from './harness.js';
 import {
   applyLiveWorkerConfig,
   provisionWorkerSession,
@@ -27,6 +29,7 @@ import {
 const MAX_BATCH_IMAGE_BYTES = 10 * 1024 * 1024;
 const MAX_IMAGES_PER_BATCH = 6;
 const MAX_QUOTES_PER_BATCH = 5;
+const RETRY_BACKOFF_MS = [5_000, 15_000, 45_000, 120_000, 300_000];
 
 function formatClock(ms) {
   if (!ms) return '';
@@ -82,13 +85,16 @@ export class AvatarDispatcher {
   #now;
   #setTimeout;
   #clearTimeout;
-  #timers = new Map();        // chatId -> debounce timer
-  #scheduledAt = new Map();   // chatId -> epoch ms
-  #inflight = new Map();      // chatId -> dispatch Promise
-  #sendingChats = new Map();  // chatId -> in-flight avatar user-send count
-  #recentSelfIds = new Map(); // chatId -> Set<messageId>
-  #lastErrors = new Map();    // chatId -> latest dispatch error string
-  #userNameCache = new Map(); // openId -> { name, expiresAt }
+  #preflightHook = null;            // (chatId) => Promise<{ ownerSpoke, addedCount, takeoverUntil }>
+  #timers = new Map();              // chatId -> debounce / retry timer
+  #scheduledAt = new Map();         // chatId -> epoch ms
+  #inflight = new Map();            // chatId -> dispatch Promise
+  #sendingChats = new Map();        // chatId -> in-flight avatar user-send count
+  #recentSelfIds = new Map();       // chatId -> Set<messageId>
+  #ambiguousSelfSends = new Map();  // chatId -> Array<{ startedAt, expiresAt, snippet }>
+  #lastErrors = new Map();          // chatId -> latest dispatch error string
+  #retryAttempts = new Map();       // chatId -> consecutive failure count
+  #ownerSpokeWatermark = new Map(); // chatId -> Feishu server ownerSpokeAt snapshot at latest dispatch
   #paused = false;
   #disposed = false;
 
@@ -110,20 +116,26 @@ export class AvatarDispatcher {
     this.#clearTimeout = clearTimeoutImpl;
   }
 
+  /** Register poller pre-flight hook used before dispatch and right before outbound send. */
+  setPreflightHook(fn) {
+    this.#preflightHook = typeof fn === 'function' ? fn : null;
+  }
+
   status(chatId) {
     return {
       dispatching: this.#inflight.has(chatId),
       scheduledAt: this.#scheduledAt.get(chatId) ?? null,
       lastError: this.#lastErrors.get(chatId) ?? null,
+      retryCount: this.#retryAttempts.get(chatId) ?? 0,
     };
   }
 
-  getLastError(chatId) {
-    return this.#lastErrors.get(chatId) ?? null;
+  isScheduledOrActive(chatId) {
+    return this.#timers.has(chatId) || this.#inflight.has(chatId);
   }
 
-  clearError(chatId) {
-    this.#lastErrors.delete(chatId);
+  hasExhaustedRetries(chatId) {
+    return (this.#retryAttempts.get(chatId) ?? 0) > RETRY_BACKOFF_MS.length;
   }
 
   /** Whether `sessionId` belongs to a managed Avatar Worker session. */
@@ -146,6 +158,46 @@ export class AvatarDispatcher {
     const left = (this.#sendingChats.get(chatId) ?? 1) - 1;
     if (left <= 0) this.#sendingChats.delete(chatId);
     else this.#sendingChats.set(chatId, left);
+  }
+
+  /**
+   * Last-second send guard called by `feishu_im(action="send", identity="user")` right before
+   * dispatching to Feishu. Refreshes the chat once to detect manual Owner takeover that occurred
+   * while the Avatar Worker was thinking, and blocks the send if the Owner already replied.
+   */
+  async checkSendAllowed(chatId) {
+    if (!chatId || this.#disposed) return { allowed: true };
+    if (this.#preflightHook) {
+      await this.#preflightHook(chatId).catch(() => undefined);
+    }
+    const st = this.#store.state.chats[chatId];
+    // Never leave newly discovered messages discovered during preflight unscheduled.
+    if (
+      (st?.pending?.length ?? 0) > 0
+      && !this.isScheduledOrActive(chatId)
+      && !this.hasExhaustedRetries(chatId)
+      && this.#store.isChatMonitored(chatId)
+    ) {
+      this.schedule(chatId);
+    }
+    const now = this.#now();
+    const takeoverUntil = st?.ownerTakeoverUntil ?? 0;
+    if (takeoverUntil > now) {
+      return { allowed: false, reason: 'owner_takeover', ownerTakeoverUntil: takeoverUntil };
+    }
+    if (this.#ownerSpokeWatermark.has(chatId)) {
+      const watermark = this.#ownerSpokeWatermark.get(chatId) ?? 0;
+      if (st?.ownerSpokeAt && st.ownerSpokeAt > watermark) {
+        return { allowed: false, reason: 'owner_takeover', ownerTakeoverUntil: takeoverUntil || null };
+      }
+    }
+    return { allowed: true };
+  }
+
+  /** Clear turn dispatch watermark when the user manually resumes a chat from takeover cooldown. */
+  clearTurnWatermark(chatId) {
+    if (!chatId) return;
+    this.#ownerSpokeWatermark.delete(chatId);
   }
 
   /** Record a `message_id` sent by an Avatar Worker so poller never treats it as manual owner takeover. */
@@ -178,6 +230,49 @@ export class AvatarDispatcher {
     return Boolean(chatId && messageId && this.#recentSelfIds.get(chatId)?.has(messageId));
   }
 
+  /**
+   * Record a short-lived fingerprint when an Avatar user-send fails with a transport/timeout
+   * error (where Feishu may still have delivered the message without returning `message_id`).
+   */
+  recordAmbiguousSelfSend(chatId, { elapsedMs = 0, text = '' } = {}) {
+    if (!chatId) return;
+    const now = this.#now();
+    const safeElapsed = Number.isFinite(Number(elapsedMs)) && Number(elapsedMs) > 0 ? Number(elapsedMs) : 0;
+    const snippet = String(text ?? '').replace(/\s+/g, ' ').trim().slice(0, 64);
+    const list = (this.#ambiguousSelfSends.get(chatId) ?? []).filter((e) => e.expiresAt > now);
+    list.push({
+      startedAt: Math.max(0, now - safeElapsed - 2_000),
+      expiresAt: now + 60_000,
+      snippet,
+    });
+    this.#ambiguousSelfSends.set(chatId, list.slice(-5));
+  }
+
+  /** Match and consume a prior ambiguous self-send so poller doesn't misclassify it as Owner takeover. */
+  consumeAmbiguousSelfSend(chatId, { createTimeMs = 0, text = '' } = {}) {
+    if (!chatId) return false;
+    const list = this.#ambiguousSelfSends.get(chatId);
+    if (!list?.length) return false;
+    const now = this.#now();
+    const active = list.filter((e) => e.expiresAt > now);
+    const norm = String(text ?? '').replace(/\s+/g, ' ').trim();
+    const idx = active.findIndex((e) => {
+      if (createTimeMs && (createTimeMs < e.startedAt || createTimeMs > e.expiresAt)) return false;
+      if (!e.snippet) return true;
+      if (!norm) return false;
+      return norm.includes(e.snippet) || e.snippet.includes(norm.slice(0, 64));
+    });
+    if (idx === -1) {
+      if (active.length) this.#ambiguousSelfSends.set(chatId, active);
+      else this.#ambiguousSelfSends.delete(chatId);
+      return false;
+    }
+    active.splice(idx, 1);
+    if (active.length) this.#ambiguousSelfSends.set(chatId, active);
+    else this.#ambiguousSelfSends.delete(chatId);
+    return true;
+  }
+
   pause() {
     this.#paused = true;
     for (const timer of this.#timers.values()) this.#clearTimeout(timer);
@@ -194,7 +289,7 @@ export class AvatarDispatcher {
     }
   }
 
-  /** Cancel any pending debounce timer for `chatId` without interrupting an already running turn. */
+  /** Cancel any pending debounce/retry timer for `chatId` without interrupting an already running turn. */
   cancel(chatId) {
     const timer = this.#timers.get(chatId);
     if (timer) {
@@ -202,6 +297,23 @@ export class AvatarDispatcher {
       this.#timers.delete(chatId);
     }
     this.#scheduledAt.delete(chatId);
+  }
+
+  #scheduleWithDelay(chatId, delayMs) {
+    this.cancel(chatId);
+    if (this.#disposed || this.#paused) return;
+    if (delayMs <= 0) {
+      void this.flush(chatId);
+      return;
+    }
+    this.#scheduledAt.set(chatId, this.#now() + delayMs);
+    const timer = this.#setTimeout(() => {
+      this.#timers.delete(chatId);
+      this.#scheduledAt.delete(chatId);
+      void this.flush(chatId);
+    }, delayMs);
+    timer?.unref?.();
+    this.#timers.set(chatId, timer);
   }
 
   schedule(chatId) {
@@ -220,23 +332,15 @@ export class AvatarDispatcher {
     const now = this.#now();
     const firstAt = entry.firstPendingAt ?? now;
     const remainingMax = Math.max(0, (firstAt + maxWaitMs) - now);
-    const delay = entry.pending.length >= AVATAR_MAX_BATCH_SIZE
+    const baseDelay = entry.pending.length >= AVATAR_MAX_BATCH_SIZE
       ? 0
       : Math.min(debounceMs, remainingMax);
+    const takeoverRemaining = entry.ownerTakeoverUntil && entry.ownerTakeoverUntil > now
+      ? (entry.ownerTakeoverUntil - now)
+      : 0;
+    const delay = Math.max(baseDelay, takeoverRemaining);
 
-    this.cancel(chatId);
-    if (delay <= 0) {
-      void this.flush(chatId);
-      return;
-    }
-    this.#scheduledAt.set(chatId, now + delay);
-    const timer = this.#setTimeout(() => {
-      this.#timers.delete(chatId);
-      this.#scheduledAt.delete(chatId);
-      void this.flush(chatId);
-    }, delay);
-    timer?.unref?.();
-    this.#timers.set(chatId, timer);
+    this.#scheduleWithDelay(chatId, delay);
   }
 
   async flush(chatId, { force = false } = {}) {
@@ -248,7 +352,7 @@ export class AvatarDispatcher {
     const existing = this.#inflight.get(chatId);
     if (existing) return existing;
 
-    const run = this.#dispatchOnce(chatId).finally(() => {
+    const run = this.#dispatchOnce(chatId, { force }).finally(() => {
       if (this.#inflight.get(chatId) === run) this.#inflight.delete(chatId);
     });
     this.#inflight.set(chatId, run);
@@ -271,8 +375,8 @@ export class AvatarDispatcher {
     });
   }
 
-  async #ensureWorkerSession(entry) {
-    if (entry.sessionId && !this.#harness.isSessionArchived(entry.sessionId)) {
+  async #ensureWorkerSession(entry, { forceNew = false } = {}) {
+    if (!forceNew && entry.sessionId && !this.#harness.isSessionArchived(entry.sessionId)) {
       return entry.sessionId;
     }
     const label = entry.title || entry.chatId.slice(-6);
@@ -298,10 +402,13 @@ export class AvatarDispatcher {
       return ownerInfo?.name || '我';
     }
     const fromBatch = batch.find((m) => m.senderId === senderId && m.senderName)?.senderName;
-    if (fromBatch) return fromBatch;
-    const cached = this.#userNameCache.get(senderId);
-    if (cached && this.#now() < cached.expiresAt) return cached.name;
-    let name = '';
+    if (fromBatch) {
+      this.#core.contactCache?.prime?.(senderId, fromBatch);
+      return fromBatch;
+    }
+    if (this.#core.contactCache?.resolve) {
+      return this.#core.contactCache.resolve(senderId, { identity: 'user' });
+    }
     try {
       const res = await this.#core.client.request({
         method: 'GET',
@@ -309,10 +416,10 @@ export class AvatarDispatcher {
         params: { user_id_type: 'open_id' },
         identity: 'user',
       });
-      name = String(res?.data?.user?.name ?? res?.data?.user?.en_name ?? '').trim();
-    } catch {}
-    this.#userNameCache.set(senderId, { name, expiresAt: this.#now() + (name ? 10 * 60_000 : 60_000) });
-    return name;
+      return String(res?.data?.user?.name ?? res?.data?.user?.en_name ?? '').trim();
+    } catch {
+      return '';
+    }
   }
 
   async #loadBatchQuotes(messages) {
@@ -367,36 +474,82 @@ export class AvatarDispatcher {
     return { imageParts, imageNotes, attachedKeysByMsg };
   }
 
-  async #dispatchOnce(chatId) {
+  async #dispatchOnce(chatId, { force = false } = {}) {
+    // 1. Pre-flight freshness check: catches Owner replies sent during the debounce blind window
+    //    AND folds in any extra colleague messages sent before dispatch.
+    if (!force && this.#preflightHook) {
+      try {
+        await this.#preflightHook(chatId);
+      } catch (err) {
+        this.#logger.warn?.(`[feishu-im] avatar preflight failed (${chatId}):`, err?.message || String(err));
+      }
+    }
+
     const entry = this.#store.state.chats[chatId];
     if (!entry || entry.pending.length === 0) return { dispatched: 0 };
+
+    // During the Owner takeover hold window, keep post-owner messages buffered in `pending`
+    // and defer dispatch until `ownerTakeoverUntil` expires (unless manually forced).
+    const nowBefore = this.#now();
+    if (!force && entry.ownerTakeoverUntil && entry.ownerTakeoverUntil > nowBefore) {
+      this.schedule(chatId);
+      return { dispatched: 0, deferredUntil: entry.ownerTakeoverUntil };
+    }
 
     const batch = entry.pending.slice(0, AVATAR_MAX_BATCH_SIZE);
     const batchIds = batch.map((m) => m.messageId);
     const batchIdSet = new Set(batchIds);
 
     try {
-      const sessionId = await this.#ensureWorkerSession(entry);
+      let sessionId = await this.#ensureWorkerSession(entry);
       const [{ imageParts, imageNotes, attachedKeysByMsg }, quotedMap] = await Promise.all([
         this.#loadBatchImages(batch),
         this.#loadBatchQuotes(batch),
       ]);
+
+      // Re-check takeover right before prompting in case a poll landed while loading images/quotes.
+      const latestBeforePrompt = this.#store.state.chats[chatId];
+      if (!force && latestBeforePrompt?.ownerTakeoverUntil && latestBeforePrompt.ownerTakeoverUntil > this.#now()) {
+        this.schedule(chatId);
+        return { dispatched: 0, deferredUntil: latestBeforePrompt.ownerTakeoverUntil };
+      }
+
+      // Manual forced flush explicitly releases the active takeover hold window so the
+      // Worker's outbound `feishu_im(send)` is not immediately blocked by the old cooldown.
+      if (force && latestBeforePrompt?.ownerTakeoverUntil) {
+        await this.#store.updateChatState(chatId, () => ({ ownerTakeoverUntil: null })).catch(() => undefined);
+      }
+
       const text = renderAvatarBatchText(batch, imageNotes, quotedMap, attachedKeysByMsg);
       const parts = [{ type: 'text', text }, ...imageParts];
       const digest = createHash('sha256').update(`${chatId}:${batchIds.join(',')}`).digest('hex').slice(0, 16);
       const requestId = `feishu-avatar-${digest}`;
 
-      await this.#harness.prompt(sessionId, parts, { mode: 'queue', requestId });
+      // Record Feishu-server `ownerSpokeAt` watermark (avoids local vs Feishu clock skew).
+      const ownerWatermark = this.#store.state.chats[chatId]?.ownerSpokeAt ?? 0;
+      this.#ownerSpokeWatermark.set(chatId, ownerWatermark);
+
+      try {
+        await this.#harness.prompt(sessionId, parts, { mode: 'queue', requestId });
+      } catch (promptErr) {
+        if (!isSessionNotFoundError(promptErr)) throw promptErr;
+        // Auto-recover when the bound DSH Session was deleted (not archived) by the user.
+        this.#logger.warn?.(`[feishu-im] avatar session missing (${sessionId}), recreating for ${chatId}`);
+        sessionId = await this.#ensureWorkerSession(entry, { forceNew: true });
+        await this.#harness.prompt(sessionId, parts, { mode: 'queue', requestId });
+      }
 
       // Remove only the dispatched IDs; preserve any messages that arrived concurrently.
       const now = this.#now();
       this.#lastErrors.delete(chatId);
+      this.#retryAttempts.delete(chatId);
       await this.#store.updateChatState(chatId, (cur) => {
         const remaining = cur.pending.filter((m) => !batchIdSet.has(m.messageId));
         return {
           pending: remaining,
           firstPendingAt: remaining.length > 0 ? (cur.firstPendingAt ?? now) : null,
           lastDispatchAt: now,
+          ...(cur.ownerTakeoverUntil && cur.ownerTakeoverUntil <= now ? { ownerTakeoverUntil: null } : {}),
         };
       });
 
@@ -408,8 +561,22 @@ export class AvatarDispatcher {
     } catch (err) {
       const msg = err?.message || String(err);
       this.#lastErrors.set(chatId, msg);
-      this.#logger.warn?.(`[feishu-im] avatar dispatch failed (${chatId}):`, msg);
-      return { dispatched: 0, error: msg };
+      const attempt = (this.#retryAttempts.get(chatId) ?? 0) + 1;
+      this.#retryAttempts.set(chatId, attempt);
+      this.#logger.warn?.(`[feishu-im] avatar dispatch failed (${chatId}, attempt ${attempt}):`, msg);
+
+      // Schedule bounded exponential backoff retry so transient errors never strand pending messages.
+      if (
+        !this.#disposed
+        && !this.#paused
+        && attempt <= RETRY_BACKOFF_MS.length
+        && this.#store.isChatMonitored(chatId)
+        && (this.#store.state.chats[chatId]?.pending?.length ?? 0) > 0
+      ) {
+        const delayMs = RETRY_BACKOFF_MS[attempt - 1];
+        this.#scheduleWithDelay(chatId, delayMs);
+      }
+      return { dispatched: 0, error: msg, attempt };
     }
   }
 
@@ -423,20 +590,18 @@ export class AvatarDispatcher {
       ...(app?.boundSkills?.avatarDefault ?? app?.boundSkills?.default ?? []),
       ...(app?.boundSkills?.chats?.[entry.chatId] ?? []),
     ])];
-
-    const channelKind = entry.chatType === 'group' ? 'Group' : 'P2P';
-    const title = typeof entry.title === 'string' && entry.title.trim() ? entry.title.trim() : '';
-    const channelLabel = title
-      ? `${channelKind} · ${title} (${entry.chatId})`
-      : `${channelKind} (${entry.chatId})`;
+    const kind = entry.chatType === 'group' ? 'Group' : 'P2P';
+    const chatLabel = entry.title
+      ? `${kind} · ${entry.title} (${entry.chatId})`
+      : `${kind} (${entry.chatId})`;
 
     return renderFeishuSystemContext({
       mode: 'avatar',
       session: [
-        ['chat', channelLabel],
+        ['chat', chatLabel],
         ['owner', ownerOpenId],
       ],
-      delivery: `Plain text stays internal; call \`feishu_im(action="send", identity="user", chatId="${entry.chatId}", content=...)\` to send one final Card 2.0 reply, or finish without calling it to stay silent (use \`identity="bot"\` only to notify Owner).`,
+      delivery: `To reply, call \`feishu_im(action="send", identity="user", chatId="${entry.chatId}", content=...)\` once with the final version (defaults to Card 2.0); to stay silent, finish without sending.`,
       prioritySkills: uniqueSkills,
     });
   }
@@ -444,8 +609,13 @@ export class AvatarDispatcher {
   dispose() {
     this.#disposed = true;
     this.pause();
+    this.#inflight.clear();
     this.#sendingChats.clear();
     this.#recentSelfIds.clear();
+    this.#ambiguousSelfSends.clear();
     this.#lastErrors.clear();
+    this.#retryAttempts.clear();
+    this.#ownerSpokeWatermark.clear();
+    this.#preflightHook = null;
   }
 }

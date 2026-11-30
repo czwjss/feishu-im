@@ -16,6 +16,14 @@ function wrapGatewayError(err) {
   return wrapped;
 }
 
+export function isSessionNotFoundError(err) {
+  if (!err) return false;
+  const code = String(err.code ?? '').toLowerCase();
+  if (code === 'session/not-found' || code === 'not-found' || code === 'session_not_found') return true;
+  const msg = String(err.message ?? '').toLowerCase();
+  return /session.{0,24}(not\s*found|does not exist|missing|deleted|removed)|unknown session/.test(msg);
+}
+
 export class HarnessAdapter {
   #ctx;
   #gateway;

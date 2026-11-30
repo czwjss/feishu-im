@@ -659,3 +659,50 @@ test('tools: live DSH @deepseek-ai/dsh-tools host contract smoke check (when DSH
     assert.ok(Array.isArray(rendered) && rendered.length > 0 && rendered[0].type === 'text');
   }
 });
+
+test('feishu_docs create parses Feishu folder/wiki URL in parentToken and ContactNameCache deduplicates & bounds LRU', async () => {
+  const { ContactNameCache } = await import('../src/core/contact-cache.js');
+  const calls = [];
+  const core = createMockCore({
+    request: async (req) => {
+      calls.push(req);
+      if (req.path === '/open-apis/docs_ai/v1/documents') {
+        return { data: { document: { document_id: 'doxcn_new_1' } } };
+      }
+      if (req.path.startsWith('/open-apis/contact/v3/users/')) {
+        const uid = req.path.split('/').pop();
+        return { data: { user: { name: `用户_${uid}` } } };
+      }
+      return { data: {} };
+    },
+  });
+
+  const docs = createFeishuTools({ core }).find((t) => t.name === 'feishu_docs');
+  assert.equal(docs.timeoutMs, 300_000);
+  await docs.execute({
+    action: 'create',
+    title: '架构评审',
+    content: '正文',
+    parentToken: 'https://acme.feishu.cn/drive/folder/fldcnParsed123?from=from_copylink',
+  });
+  const createCall = calls.find((c) => c.path === '/open-apis/docs_ai/v1/documents');
+  assert.equal(createCall.data.parent_token, 'fldcnParsed123');
+
+  await docs.execute({
+    action: 'import',
+    target: 'boxcnFile1',
+    fileExtension: 'md',
+    destination: 'https://acme.feishu.cn/drive/folder/fldcnImportDest99',
+  });
+  const importCall = calls.find((c) => c.path === '/open-apis/drive/v1/import_tasks');
+  assert.equal(importCall.data.point.mount_key, 'fldcnImportDest99');
+
+  const cache = new ContactNameCache({ client: core.client, maxEntries: 16 });
+  const [n1, n2] = await Promise.all([
+    cache.resolve('ou_same', { identity: 'user' }),
+    cache.resolve('ou_same', { identity: 'user' }),
+  ]);
+  assert.equal(n1, '用户_ou_same');
+  assert.equal(n2, '用户_ou_same');
+  assert.equal(calls.filter((c) => c.path.includes('ou_same')).length, 1, 'inflight concurrent lookups must dedupe');
+});

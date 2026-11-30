@@ -34,7 +34,8 @@ function normalizeBindingsDoc(raw) {
     for (const [chatId, entry] of Object.entries(src.chats)) {
       if (!chatId || !entry || typeof entry !== 'object') continue;
       const worker = normalizeWorkerOverride(entry.worker);
-      const nextWorkspace = cleanStr(entry.nextWorkspace) ?? worker?.workspace ?? null;
+      // Read-only migration from legacy `nextWorkspace` field into canonical `worker.workspace`.
+      const legacyWorkspace = cleanStr(entry.nextWorkspace);
       const updatedAt = typeof entry.updatedAt === 'string' ? entry.updatedAt : null;
       const lastActiveAt = Number.isFinite(Number(entry.lastActiveAt)) && Number(entry.lastActiveAt) > 0
         ? Number(entry.lastActiveAt)
@@ -44,9 +45,8 @@ function normalizeBindingsDoc(raw) {
         sessionId: typeof entry.sessionId === 'string' && entry.sessionId ? entry.sessionId : null,
         chatType: entry.chatType === 'group' ? 'group' : 'p2p',
         title: typeof entry.title === 'string' ? entry.title : '',
-        nextWorkspace,
         busyMode: entry.busyMode === BUSY_MODES.QUEUE || entry.busyMode === BUSY_MODES.STEER ? entry.busyMode : null,
-        worker: worker ?? (nextWorkspace ? normalizeWorkerOverride({ workspace: nextWorkspace }) : null),
+        worker: worker ?? (legacyWorkspace ? normalizeWorkerOverride({ workspace: legacyWorkspace }) : null),
         updatedAt,
         lastActiveAt,
       });
@@ -111,7 +111,6 @@ export class SessionRouter {
         sessionId,
         chatType: chatType || existing?.chatType || 'p2p',
         title: title || existing?.title || '',
-        nextWorkspace: existing?.nextWorkspace ?? null,
         busyMode: existing?.busyMode ?? null,
         worker: existing?.worker ?? null,
         updatedAt: nowIso,
@@ -136,25 +135,6 @@ export class SessionRouter {
     return this.getBinding(chatId);
   }
 
-  async setNextWorkspace(chatId, workspace) {
-    const existing = this.getBinding(chatId) ?? { chatId, sessionId: null, chatType: 'p2p', title: '' };
-    const cleanWs = cleanStr(workspace);
-    const mergedWorker = normalizeWorkerOverride({ ...(existing.worker ?? {}), workspace: cleanWs });
-    await this.#store.update((prev) => ({
-      version: 1,
-      chats: {
-        ...prev.chats,
-        [chatId]: {
-          ...(prev.chats[chatId] ?? existing),
-          nextWorkspace: cleanWs,
-          worker: mergedWorker,
-          updatedAt: new Date().toISOString(),
-        },
-      },
-    }));
-    return this.getBinding(chatId);
-  }
-
   async setChatWorker(chatId, workerPatch, { busyMode } = {}) {
     const existing = this.getBinding(chatId) ?? { chatId, sessionId: null, chatType: 'p2p', title: '' };
     const nextWorker = workerPatch === null ? null : normalizeWorkerOverride(workerPatch);
@@ -166,7 +146,6 @@ export class SessionRouter {
           ...(prev.chats[chatId] ?? existing),
           worker: nextWorker,
           ...(busyMode === undefined ? {} : { busyMode }),
-          nextWorkspace: nextWorker?.workspace ?? null,
           updatedAt: new Date().toISOString(),
         },
       },
@@ -221,11 +200,11 @@ export class SessionRouter {
    * Ensure a live (non-archived) DSH Session exists for `chatId`, creating and
    * configuring a new one if needed.
    */
-  async ensureSession({ chatId, chatType = 'p2p', title = '', senderName = '' }) {
+  async ensureSession({ chatId, chatType = 'p2p', title = '', senderName = '', forceNew = false }) {
     const existing = this.getBinding(chatId);
     const resolvedName = cleanDisplayTitle(title) || cleanDisplayTitle(senderName);
 
-    if (existing?.sessionId && !this.#harness.isSessionArchived(existing.sessionId)) {
+    if (!forceNew && existing?.sessionId && !this.#harness.isSessionArchived(existing.sessionId)) {
       if (resolvedName && isPlaceholderTitle(existing.title)) {
         await this.updateTitle(chatId, resolvedName);
         await this.#harness.renameSession(existing.sessionId, resolvedName).catch(() => undefined);
@@ -234,9 +213,12 @@ export class SessionRouter {
       return existing.sessionId;
     }
 
+    if (forceNew && existing?.sessionId) {
+      this.#lastSourceBySession.delete(existing.sessionId);
+    }
+
     const worker = resolveEffectiveWorker(
       existing?.worker,
-      existing?.nextWorkspace ? { workspace: existing.nextWorkspace } : null,
       this.#configStore.app,
     );
     const existingClean = cleanDisplayTitle(existing?.title);

@@ -462,7 +462,7 @@ test('avatar: explicit feishu_im send records self message so poller does NOT tr
   }
 });
 
-test('avatar: graceful 3-min owner takeover never cancels active turn, mutes new messages during cooldown, extends on owner reply, and resumes after expiry or resume_chat', async () => {
+test('avatar: 2-min owner takeover holds post-owner messages until window expires, clears them if owner replies again, and dispatches after expiry or resume_chat', async () => {
   let clock = 1_700_000_000_000;
   const selectModelCalls = [];
   const cancelCalls = [];
@@ -491,9 +491,9 @@ test('avatar: graceful 3-min owner takeover never cancels active turn, mutes new
   env.harness.cancel = async (sid) => { cancelCalls.push(sid); };
 
   try {
-    assert.equal(AVATAR_DEFAULT_OWNER_COOLDOWN_MS, 180_000);
+    assert.equal(AVATAR_DEFAULT_OWNER_COOLDOWN_MS, 120_000);
     await env.poller.updateConfig({ enabled: true, directEnabled: true, excludeMuted: false });
-    assert.equal(env.poller.status().ownerCooldownMs, 180_000);
+    assert.equal(env.poller.status().ownerCooldownMs, 120_000);
 
     // 1. P2P discovery skips app/bot chats, does NOT persist quiet 0-msg P2P chats, extracts Card 2.0 text, and prunes stale P2P
     await env.store.updateChatState('oc_p2p_stale', () => ({
@@ -529,9 +529,10 @@ test('avatar: graceful 3-min owner takeover never cancels active turn, mutes new
     await env.poller.updateConfig({ worker: { reasoningEffort: 'high' } });
     assert.equal(selectModelCalls.length, 1);
     assert.deepEqual(selectModelCalls[0], { sid: liveSid, sel: { reasoningEffort: 'high' } });
+    assert.equal(env.prompts.length, 1);
 
-    // 2. Owner manually replies at t=+10s -> MUST NOT cancel active turn; starts 3-min (180s) cooldown until t=+190s!
-    //    Colleague follow-up at t=+30s (within 3-min window) advances cursor but is NOT queued.
+    // 2. Owner manually replies at t=+10s -> starts 2-min (120s) hold window until t=+130s!
+    //    Colleague follow-up at t=+30s IS buffered in `pending`, NOT dropped, and scheduled for t=+130s.
     clock += 35_000;
     liveMessages = [
       {
@@ -546,49 +547,59 @@ test('avatar: graceful 3-min owner takeover never cancels active turn, mutes new
         create_time: String(1_700_000_030_000),
         msg_type: 'text',
         sender: { id: 'ou_col', sender_type: 'user', sender_name: '活跃同事' },
-        body: { content: JSON.stringify({ text: '太好了，我马上验证' }) },
+        body: { content: JSON.stringify({ text: '太好了，那测试环境几点发？' }) },
       },
     ];
     const duringCooldown = await env.poller.pollOnce({ forceAll: true });
-    assert.equal(cancelCalls.length, 0, 'owner takeover must NOT abort already running replies');
-    assert.equal(duringCooldown.queuedMessages, 0, 'new colleague message inside 3-min window must be ignored');
+    assert.equal(cancelCalls.length, 0);
+    assert.equal(duringCooldown.queuedMessages, 1, 'post-owner follow-up must be held in pending');
+    assert.equal(env.store.state.chats.oc_p2p_live.pending.length, 1);
     assert.equal(env.store.state.chats.oc_p2p_live.cursorMs, 1_700_000_030_000);
     const liveRow = env.poller.status().chats.find((c) => c.chatId === 'oc_p2p_live');
-    assert.equal(liveRow.ownerTakeoverUntil, 1_700_000_190_000);
+    assert.equal(liveRow.ownerTakeoverUntil, 1_700_000_130_000);
+    assert.equal(liveRow.scheduledAt, 1_700_000_130_000, 'timer must wait until takeover window expires');
 
-    // 3. Owner speaks again at t=+120s -> extends cooldown to t=+300s!
-    clock = 1_700_000_200_000;
+    // Non-forced flush during window keeps message held & deferred (does NOT drop or dispatch early)
+    const deferred = await env.dispatcher.flush('oc_p2p_live');
+    assert.equal(deferred.dispatched, 0);
+    assert.equal(deferred.deferredUntil, 1_700_000_130_000);
+    assert.equal(env.store.state.chats.oc_p2p_live.pending.length, 1);
+    assert.equal(env.prompts.length, 1);
+
+    // 3. Owner speaks again at t=+80s -> clears previously held `om_col_during_cooldown`, extends window to t=+200s!
+    //    Colleague then asks a new question at t=+100s -> held in pending for t=+200s.
+    clock = 1_700_000_110_000;
     liveMessages = [
       {
         message_id: 'om_owner_2',
-        create_time: String(1_700_000_120_000),
+        create_time: String(1_700_000_080_000),
         msg_type: 'text',
         sender: { id: 'ou_owner', sender_type: 'user', sender_name: '张明' },
-        body: { content: JSON.stringify({ text: '验证完告诉我' }) },
+        body: { content: JSON.stringify({ text: '下午三点发' }) },
       },
       {
-        message_id: 'om_col_still_muted',
-        create_time: String(1_700_000_200_000),
+        message_id: 'om_col_held_2',
+        create_time: String(1_700_000_100_000),
         msg_type: 'text',
         sender: { id: 'ou_col', sender_type: 'user', sender_name: '活跃同事' },
-        body: { content: JSON.stringify({ text: '正在测' }) },
+        body: { content: JSON.stringify({ text: '好，那接口文档地址发我下？' }) },
       },
     ];
-    const extended = await env.poller.pollOnce({ forceAll: true });
-    assert.equal(extended.queuedMessages, 0, 'extended cooldown still suppresses messages at t=+200s');
-    assert.equal(env.poller.status().chats.find((c) => c.chatId === 'oc_p2p_live').ownerTakeoverUntil, 1_700_000_300_000);
+    await env.poller.pollOnce({ forceAll: true });
+    assert.deepEqual(
+      env.store.state.chats.oc_p2p_live.pending.map((m) => m.messageId),
+      ['om_col_held_2'],
+      'owner second reply must clear earlier held message while buffering the newer follow-up',
+    );
+    assert.equal(env.poller.status().chats.find((c) => c.chatId === 'oc_p2p_live').ownerTakeoverUntil, 1_700_000_200_000);
 
-    // 4. After cooldown expires (t=+305s) -> colleague message IS queued again!
-    clock = 1_700_000_305_000;
-    liveMessages = [{
-      message_id: 'om_col_after_cooldown',
-      create_time: String(1_700_000_305_000),
-      msg_type: 'text',
-      sender: { id: 'ou_col', sender_type: 'user', sender_name: '活跃同事' },
-      body: { content: JSON.stringify({ text: '又有个新问题想请教' }) },
-    }];
-    const afterExpiry = await env.poller.pollOnce({ forceAll: true });
-    assert.equal(afterExpiry.queuedMessages, 1);
+    // 4. Owner goes away for >2 min (t=+205s) -> scheduled flush dispatches the held follow-up automatically!
+    clock = 1_700_000_205_000;
+    liveMessages = [];
+    const afterExpiry = await env.dispatcher.flush('oc_p2p_live');
+    assert.equal(afterExpiry.dispatched, 1, 'held follow-up must be dispatched automatically once 2-min window expires');
+    assert.equal(env.prompts.length, 2);
+    assert.ok(env.prompts[1].parts[0].text.includes('接口文档地址发我下'));
     assert.equal(env.poller.status().chats.find((c) => c.chatId === 'oc_p2p_live').ownerTakeoverUntil, null);
 
     // 5. Turning directEnabled=false clears P2P pending and resume() must NOT re-schedule P2P
@@ -669,6 +680,510 @@ test('avatar: quoted parentId automatically resolves CardKit 2.0 raw_card_conten
     assert.ok(promptText.includes('阶段 1：接口联调'));
     assert.ok(promptText.includes('[图片 image_key=img_quoted_card_1]'));
     assert.ok(promptText.includes('这是什么？'));
+  } finally {
+    await env.cleanup();
+  }
+});
+
+test('avatar: pre-flight check aborts debounce dispatch when Owner replied in the blind window & persists cooldown across reload', async () => {
+  let clock = 1_700_000_000_000;
+  let liveMessages = [];
+  const env = await setupAvatarEnv({
+    nowFn: () => clock,
+    requestImpl: async (req) => {
+      if (req.path === '/open-apis/im/v1/messages' && req.params?.container_id === 'oc_blind_win') {
+        return { data: { items: liveMessages } };
+      }
+      return { data: { items: [] } };
+    },
+  });
+
+  try {
+    await env.poller.addGroup({ chatId: 'oc_blind_win', title: '盲区群', mode: 'all' });
+    await env.poller.updateConfig({ enabled: true, excludeMuted: false, debounceMs: 20_000 });
+
+    // T=1s: Poller sees colleague message -> queues pending with 20s debounce
+    liveMessages = [{
+      message_id: 'om_col_1',
+      create_time: String(clock + 1_000),
+      msg_type: 'text',
+      sender: { id: 'ou_col', sender_type: 'user', sender_name: '同事' },
+      body: { content: JSON.stringify({ text: '上线了吗？' }) },
+    }];
+    await env.poller.pollOnce({ forceAll: true });
+    assert.equal(env.store.state.chats.oc_blind_win.pending.length, 1);
+
+    // T=5s: Owner manually replies BEFORE next periodic poll; debounce fires at T=20s
+    clock += 20_000;
+    liveMessages = [
+      ...liveMessages,
+      {
+        message_id: 'om_owner_manual',
+        create_time: String(1_700_000_005_000),
+        msg_type: 'text',
+        sender: { id: 'ou_owner', sender_type: 'user', sender_name: '张明' },
+        body: { content: JSON.stringify({ text: '刚上了' }) },
+      },
+    ];
+
+    // Scheduled flush (force=false) runs pre-flight -> detects Owner reply -> aborts dispatch!
+    const flushRes = await env.dispatcher.flush('oc_blind_win');
+    assert.equal(flushRes.dispatched, 0);
+    assert.equal(env.prompts.length, 0);
+    assert.equal(env.store.state.chats.oc_blind_win.pending.length, 0);
+    const expectedUntil = 1_700_000_005_000 + AVATAR_DEFAULT_OWNER_COOLDOWN_MS;
+    assert.equal(env.store.state.chats.oc_blind_win.ownerTakeoverUntil, expectedUntil);
+
+    // Persisted across restart/reload
+    const reloaded = await new AvatarStore({
+      configPath: join(env.dir, 'avatar-config.json'),
+      statePath: join(env.dir, 'avatar-state.json'),
+    }).load();
+    assert.equal(reloaded.state.chats.oc_blind_win.ownerTakeoverUntil, expectedUntil);
+
+    // Explicit resumeChat clears persisted takeover cooldown
+    await env.poller.resumeChat('oc_blind_win');
+    assert.equal(env.store.state.chats.oc_blind_win.ownerTakeoverUntil, null);
+  } finally {
+    await env.cleanup();
+  }
+});
+
+test('avatar: last-second send guard directly blocks feishu_im(send) when Owner replied while Worker was thinking', async () => {
+  let clock = 1_700_000_000_000;
+  let liveMessages = [];
+  let sendApiCalls = 0;
+  const env = await setupAvatarEnv({
+    nowFn: () => clock,
+    requestImpl: async (req) => {
+      if (req.path === '/open-apis/im/v1/messages' && req.params?.container_id === 'oc_think_guard') {
+        return { data: { items: liveMessages } };
+      }
+      return { data: { items: [] } };
+    },
+    callImpl: async (op, opts) => op({
+      im: {
+        v1: {
+          message: {
+            create: async () => {
+              sendApiCalls += 1;
+              return { code: 0, data: { message_id: 'om_should_not_send', chat_id: 'oc_think_guard' } };
+            },
+          },
+        },
+      },
+    }, opts),
+  });
+  env.core.client.resolveIdentity = (req) => (req === 'bot' ? 'bot' : 'user');
+
+  try {
+    await env.poller.addGroup({ chatId: 'oc_think_guard', title: '思考期护栏群', mode: 'all' });
+    await env.poller.updateConfig({ enabled: true, excludeMuted: false });
+    await env.store.updateChatState('oc_think_guard', () => ({
+      pending: [{
+        messageId: 'om_q_think',
+        createTimeMs: clock + 1_000,
+        senderId: 'ou_col',
+        senderName: '同事',
+        senderType: 'user',
+        msgType: 'text',
+        text: '测试环境好了吗？',
+        imageKeys: [],
+      }],
+      firstPendingAt: clock + 1_000,
+    }));
+
+    // 1. Batch dispatched at T=2s; Worker starts thinking
+    clock += 2_000;
+    const disp = await env.dispatcher.flush('oc_think_guard');
+    assert.equal(disp.dispatched, 1);
+    const sid = disp.sessionId;
+
+    // 2. At T=8s (while Worker is still thinking), Owner manually replies in Feishu
+    clock += 6_000;
+    liveMessages = [{
+      message_id: 'om_owner_mid_think',
+      create_time: String(clock),
+      msg_type: 'text',
+      sender: { id: 'ou_owner', sender_type: 'user', sender_name: '张明' },
+      body: { content: JSON.stringify({ text: '好了，直接测吧' }) },
+    }];
+
+    // 3. At T=12s, Worker finishes thinking and tries to call feishu_im(send, identity="user")
+    clock += 4_000;
+    const imTool = createFeishuTools({
+      core: env.core,
+      harness: env.harness,
+      avatarSendTracker: env.dispatcher,
+    }).find((t) => t.name === 'feishu_im');
+
+    const res = await imTool.execute(
+      { action: 'send', identity: 'user', chatId: 'oc_think_guard', content: '正在部署中稍等' },
+      { agent: { session: { id: sid } } },
+    );
+
+    assert.equal(sendApiCalls, 0, 'feishu_im must NOT call Feishu send API when Owner already replied');
+    assert.equal(res.ok, false);
+    assert.equal(res.blocked, true);
+    assert.equal(res.reason, 'owner_takeover');
+  } finally {
+    await env.cleanup();
+  }
+});
+
+test('avatar: auto-recovers deleted DSH sessions and schedules exponential backoff retry on transient dispatch failure', async () => {
+  let clock = 1_700_000_000_000;
+  const scheduledDelays = [];
+  const env = await setupAvatarEnv({ nowFn: () => clock });
+  const dispatcher = new AvatarDispatcher({
+    core: env.core,
+    store: env.store,
+    harness: env.harness,
+    now: () => clock,
+    setTimeout: (fn, delay) => {
+      scheduledDelays.push({ fn, delay });
+      return { unref() {} };
+    },
+    clearTimeout: () => {},
+  });
+
+  try {
+    await env.poller.addGroup({ chatId: 'oc_recover', title: '恢复群', mode: 'all' });
+    await env.poller.updateConfig({ enabled: true, excludeMuted: false });
+    await env.store.updateChatState('oc_recover', () => ({
+      sessionId: 'deleted_sess_old',
+      pending: [{
+        messageId: 'om_r1',
+        createTimeMs: clock + 1_000,
+        senderId: 'ou_col',
+        senderName: '同事',
+        senderType: 'user',
+        msgType: 'text',
+        text: '查一下状态',
+        imageKeys: [],
+      }],
+      firstPendingAt: clock + 1_000,
+    }));
+
+    // 1. Deleted session (session/not-found) -> auto-recreates session & succeeds in one shot
+    let firstMissing = true;
+    env.harness.prompt = async (sid, parts, opts) => {
+      if (firstMissing && sid === 'deleted_sess_old') {
+        firstMissing = false;
+        throw Object.assign(new Error('Session not found'), { code: 'session/not-found' });
+      }
+      env.prompts.push({ sessionId: sid, parts, opts });
+    };
+    const r1 = await dispatcher.flush('oc_recover');
+    assert.equal(r1.dispatched, 1);
+    assert.equal(r1.sessionId, 'avatar_sess_1');
+    assert.equal(env.store.state.chats.oc_recover.sessionId, 'avatar_sess_1');
+    assert.equal(env.prompts.length, 1);
+
+    // 2. Transient prompt error -> pending is preserved & exponential backoff retry scheduled (5000ms)
+    await env.store.updateChatState('oc_recover', () => ({
+      pending: [{
+        messageId: 'om_r2',
+        createTimeMs: clock + 2_000,
+        senderId: 'ou_col',
+        senderName: '同事',
+        senderType: 'user',
+        msgType: 'text',
+        text: '第二条消息',
+        imageKeys: [],
+      }],
+      firstPendingAt: clock + 2_000,
+    }));
+    let failOnce = true;
+    env.harness.prompt = async (sid, parts, opts) => {
+      if (failOnce) {
+        failOnce = false;
+        throw new Error('gateway timeout');
+      }
+      env.prompts.push({ sessionId: sid, parts, opts });
+    };
+    const r2 = await dispatcher.flush('oc_recover');
+    assert.equal(r2.dispatched, 0);
+    assert.equal(dispatcher.status('oc_recover').retryCount, 1);
+    assert.equal(dispatcher.status('oc_recover').lastError, 'gateway timeout');
+    assert.equal(scheduledDelays.length, 1);
+    assert.equal(scheduledDelays[0].delay, 5_000);
+    assert.equal(env.store.state.chats.oc_recover.pending.length, 1);
+
+    // Executing scheduled retry succeeds and clears error & retryCount
+    await dispatcher.flush('oc_recover');
+    assert.equal(dispatcher.status('oc_recover').retryCount, 0);
+    assert.equal(dispatcher.status('oc_recover').lastError, null);
+    assert.equal(env.store.state.chats.oc_recover.pending.length, 0);
+    assert.equal(env.prompts.length, 2);
+  } finally {
+    dispatcher.dispose();
+    await env.cleanup();
+  }
+});
+
+test('avatar: Rank-Diff polls newly bumped cold P2P immediately and filters leaked app/bot P2P chats', async () => {
+  let clock = 1_700_000_000_000;
+  let p2pOrder = [
+    { chat_id: 'oc_p0', name: '甲' },
+    { chat_id: 'oc_p1', name: '乙' },
+    { chat_id: 'oc_p2', name: '丙' },
+    { chat_id: 'oc_p3_cold', name: '丁' },
+    { chat_id: 'oc_bot_leak', name: 'AnimalFeiShuPlus' }, // omits p2p_target_type!
+  ];
+  const polledInCycle = [];
+  let coldNewMsg = false;
+
+  const env = await setupAvatarEnv({
+    nowFn: () => clock,
+    requestImpl: async (req) => {
+      if (req.path === '/open-apis/im/v1/chats' && req.params?.types === 'p2p') {
+        return { data: { items: p2pOrder } };
+      }
+      if (req.path === '/open-apis/im/v1/messages') {
+        const cid = req.params.container_id;
+        polledInCycle.push(cid);
+        if (cid === 'oc_bot_leak') {
+          return {
+            data: {
+              items: [{
+                message_id: 'om_app_1',
+                create_time: String(clock + 500),
+                msg_type: 'text',
+                sender: { id: 'cli_other_bot', sender_type: 'app' },
+                body: { content: JSON.stringify({ text: '机器人推送' }) },
+              }],
+            },
+          };
+        }
+        if (cid === 'oc_p3_cold' && coldNewMsg) {
+          return {
+            data: {
+              items: [{
+                message_id: 'om_cold_wake',
+                create_time: String(clock + 1_000),
+                msg_type: 'text',
+                sender: { id: 'ou_ding', sender_type: 'user', sender_name: '丁' },
+                body: { content: JSON.stringify({ text: '刚发的新消息' }) },
+              }],
+            },
+          };
+        }
+        return { data: { items: [] } };
+      }
+      return { data: { items: [] } };
+    },
+  });
+
+  try {
+    await env.poller.updateConfig({ enabled: true, directEnabled: true, excludeMuted: false });
+
+    // Cycle 1: startup polls all 5; oc_bot_leak is detected as app P2P and NOT persisted
+    await env.poller.pollOnce();
+    assert.equal(env.store.state.chats.oc_bot_leak, undefined, 'leaked bot P2P must not be persisted');
+
+    // Cycle 2: 20 min later (cold!), oc_p3_cold jumps from rank 3 -> rank 0 in ByActiveTimeDesc!
+    clock += 20 * 60_000;
+    polledInCycle.length = 0;
+    coldNewMsg = true;
+    p2pOrder = [
+      { chat_id: 'oc_p3_cold', name: '丁' },
+      { chat_id: 'oc_p0', name: '甲' },
+      { chat_id: 'oc_p1', name: '乙' },
+      { chat_id: 'oc_p2', name: '丙' },
+      { chat_id: 'oc_bot_leak', name: 'AnimalFeiShuPlus' },
+    ];
+    const r2 = await env.poller.pollOnce();
+    assert.equal(r2.queuedMessages, 1, 'rank-bumped cold P2P must be polled immediately with 0 stride skip');
+    assert.ok(polledInCycle.includes('oc_p3_cold'));
+    assert.equal(polledInCycle.includes('oc_bot_leak'), false, 'detected bot P2P must be skipped on later cycles');
+  } finally {
+    await env.cleanup();
+  }
+});
+
+test('avatar: ambiguous timeout during feishu_im(send) does NOT misclassify delivered self-message as Owner takeover', async () => {
+  let clock = 1_700_000_000_000;
+  let liveMessages = [];
+  const env = await setupAvatarEnv({
+    nowFn: () => clock,
+    requestImpl: async (req) => {
+      if (req.path === '/open-apis/im/v1/messages' && req.params?.container_id === 'oc_timeout_chat') {
+        return { data: { items: liveMessages } };
+      }
+      return { data: { items: [] } };
+    },
+    callImpl: async (op, opts) => op({
+      im: {
+        v1: {
+          message: {
+            create: async () => {
+              throw new Error('network timeout after delivery');
+            },
+          },
+        },
+      },
+    }, opts),
+  });
+  env.core.client.resolveIdentity = (req) => (req === 'bot' ? 'bot' : 'user');
+
+  try {
+    await env.poller.addGroup({ chatId: 'oc_timeout_chat', title: '超时群', mode: 'all' });
+    await env.poller.updateConfig({ enabled: true, excludeMuted: false });
+    await env.store.updateChatState('oc_timeout_chat', () => ({
+      pending: [{
+        messageId: 'om_t_in',
+        createTimeMs: clock + 1_000,
+        senderId: 'ou_col',
+        senderName: '同事',
+        senderType: 'user',
+        msgType: 'text',
+        text: '同步下结论',
+        imageKeys: [],
+      }],
+      firstPendingAt: clock + 1_000,
+    }));
+
+    const disp = await env.dispatcher.flush('oc_timeout_chat');
+    const imTool = createFeishuTools({
+      core: env.core,
+      harness: env.harness,
+      avatarSendTracker: env.dispatcher,
+    }).find((t) => t.name === 'feishu_im');
+
+    // 1. Send times out locally after Feishu actually delivered the message
+    clock += 2_000;
+    await assert.rejects(
+      () => imTool.execute(
+        { action: 'send', identity: 'user', chatId: 'oc_timeout_chat', content: '结论已同步到文档，稍后发链接。' },
+        { agent: { session: { id: disp.sessionId } } },
+      ),
+      /network timeout/,
+    );
+
+    // 2. Next poll observes that delivered self-message + colleague follow-up -> NO false takeover!
+    clock += 3_000;
+    liveMessages = [
+      {
+        message_id: 'om_delivered_without_id',
+        create_time: String(clock - 2_000),
+        msg_type: 'interactive',
+        sender: { id: 'ou_owner', sender_type: 'user', sender_name: '张明' },
+        body: {
+          content: JSON.stringify({
+            schema: '2.0',
+            body: { elements: [{ tag: 'markdown', content: '结论已同步到文档，稍后发链接。' }] },
+          }),
+        },
+      },
+      {
+        message_id: 'om_col_next',
+        create_time: String(clock),
+        msg_type: 'text',
+        sender: { id: 'ou_col', sender_type: 'user', sender_name: '同事' },
+        body: { content: JSON.stringify({ text: '收到，链接发一下' }) },
+      },
+    ];
+    const p1 = await env.poller.pollOnce({ forceAll: true });
+    assert.equal(p1.queuedMessages, 1, 'colleague follow-up must still be queued');
+    assert.equal(env.store.state.chats.oc_timeout_chat.ownerTakeoverUntil, null);
+
+    // 3. A genuinely different manual Owner message STILL triggers takeover as expected
+    clock += 2_000;
+    liveMessages = [{
+      message_id: 'om_real_owner',
+      create_time: String(clock),
+      msg_type: 'text',
+      sender: { id: 'ou_owner', sender_type: 'user', sender_name: '张明' },
+      body: { content: JSON.stringify({ text: '我亲自发你吧' }) },
+    }];
+    await env.poller.pollOnce({ forceAll: true });
+    assert.ok(env.store.state.chats.oc_timeout_chat.ownerTakeoverUntil > clock);
+    assert.equal(env.store.state.chats.oc_timeout_chat.pending.length, 0);
+  } finally {
+    await env.cleanup();
+  }
+});
+
+test('avatar: checkSendAllowed schedules newly discovered messages, honors forced flush, and ignores local/server clock skew', async () => {
+  let clock = 1_700_000_000_000;
+  let liveMessages = [];
+  let sendCount = 0;
+  const env = await setupAvatarEnv({
+    nowFn: () => clock,
+    requestImpl: async (req) => {
+      if (req.path === '/open-apis/im/v1/messages' && req.params?.container_id === 'oc_edge_chat') {
+        return { data: { items: liveMessages } };
+      }
+      return { data: { items: [] } };
+    },
+    callImpl: async (op, opts) => op({
+      im: {
+        v1: {
+          message: {
+            create: async (p) => {
+              sendCount += 1;
+              return { code: 0, data: { message_id: `om_s_${sendCount}`, chat_id: p.data.receive_id } };
+            },
+          },
+        },
+      },
+    }, opts),
+  });
+  env.core.client.resolveIdentity = (req) => (req === 'bot' ? 'bot' : 'user');
+
+  try {
+    await env.poller.addGroup({ chatId: 'oc_edge_chat', title: '边界群', mode: 'all' });
+    await env.poller.updateConfig({ enabled: true, excludeMuted: false, debounceMs: 5_000 });
+
+    // Seed an active takeover window + a server ownerSpokeAt 5s AHEAD of local clock (clock skew!)
+    await env.store.updateChatState('oc_edge_chat', () => ({
+      ownerSpokeAt: clock + 5_000,
+      ownerTakeoverUntil: clock + 120_000,
+      pending: [{
+        messageId: 'om_e1',
+        createTimeMs: clock + 1_000,
+        senderId: 'ou_col',
+        senderName: '同事',
+        senderType: 'user',
+        msgType: 'text',
+        text: '第一个问题',
+        imageKeys: [],
+      }],
+      firstPendingAt: clock + 1_000,
+    }));
+
+    // 1. User clicks manual "处理" (force=true) during takeover window -> releases takeover & dispatches
+    const forced = await env.poller.flush('oc_edge_chat');
+    assert.equal(forced.dispatched, 1);
+    assert.equal(env.store.state.chats.oc_edge_chat.ownerTakeoverUntil, null);
+
+    // 2. While Worker is thinking, colleague sends a second message `om_e2` (Owner did NOT speak again)
+    liveMessages = [{
+      message_id: 'om_e2',
+      create_time: String(clock + 2_000),
+      msg_type: 'text',
+      sender: { id: 'ou_col', sender_type: 'user', sender_name: '同事' },
+      body: { content: JSON.stringify({ text: '补充一下第二个问题' }) },
+    }];
+
+    // 3. Worker calls feishu_im(send):
+    //    - Must NOT be blocked by clock skew (old ownerSpokeAt === watermark) or old forced-over takeover
+    //    - Must automatically schedule `om_e2` discovered during checkSendAllowed preflight!
+    const imTool = createFeishuTools({
+      core: env.core,
+      harness: env.harness,
+      avatarSendTracker: env.dispatcher,
+    }).find((t) => t.name === 'feishu_im');
+    const sendRes = await imTool.execute(
+      { action: 'send', identity: 'user', chatId: 'oc_edge_chat', content: '第一个问题的答复' },
+      { agent: { session: { id: forced.sessionId } } },
+    );
+    assert.equal(sendRes.ok, true);
+    assert.equal(sendCount, 1);
+    assert.equal(env.store.state.chats.oc_edge_chat.pending.length, 1);
+    assert.equal(env.store.state.chats.oc_edge_chat.pending[0].messageId, 'om_e2');
+    assert.ok(env.dispatcher.status('oc_edge_chat').scheduledAt > 0, 'message discovered during checkSendAllowed must be scheduled');
   } finally {
     await env.cleanup();
   }

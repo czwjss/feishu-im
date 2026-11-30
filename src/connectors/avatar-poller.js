@@ -4,14 +4,15 @@
  * Architecture highlights:
  * - Zero-write-storm persistence: `lastPollAt`, `lastError`, and mute cache stay in memory;
  *   `avatar-state.json` is written ONLY when durable state (`cursorMs`, `pending`, `recentIds`,
- *   `sessionId`, `title`) actually changes.
- * - Strict P2P filtering (`p2p_target_type === 'user'`, excluding self Bot) + lazy P2P state
- *   creation so quiet historical contacts never clutter state or UI.
- * - Hot/warm tiered polling with recursive `setTimeout` scheduling (prevents slow-cycle overlap).
- * - Graceful Owner takeover: manual owner reply does NOT interrupt any in-flight reply;
- *   instead it clears un-dispatched pending messages and pauses NEW avatar triggers in that
- *   chat for `ownerCooldownMs` (default 3 min, auto-extended while owner keeps chatting).
- * - Correct 429 global backoff matching `FeishuError` (`type === 'rate_limit'` / `subtype === 'throttled'`).
+ *   `sessionId`, `title`, `ownerTakeoverUntil`, `ownerSpokeAt`) actually changes.
+ * - Per-chat serialization (`store.withChatLock`) + Delta atomic state merge so `#pollChat`,
+ *   `preflightChat`, `#dispatchOnce`, and `recordSelfMessage` never clobber each other.
+ * - Rank-Diff + Top-3 hot P2P polling: detects `ByActiveTimeDesc` rank jumps immediately (0 skip)
+ *   while backing off dormant P2P chats to every 6 cycles; filters out leaked app/bot P2P chats.
+ * - Persisted Owner takeover (`ownerTakeoverUntil` + `ownerSpokeAt`): survives restarts,
+ *   auto-extends while owner keeps chatting, and feeds both pre-dispatch and pre-send guards.
+ * - Bot WebSocket wakeup hook (`notifyGroupActivity`) for sub-second group pickup & takeover
+ *   detection when the Bot is also in a monitored group.
  */
 import { extractMessageContent } from '../core/message-codec.js';
 import {
@@ -26,9 +27,12 @@ const MAX_POLL_PAGES = 3;
 const MUTE_BATCH_SIZE = 100;
 const MUTE_CACHE_TTL_MS = 3 * 60_000;
 const HOT_CHAT_WINDOW_MS = 10 * 60_000;
-const WARM_POLL_STRIDE = 3;
+const TOP_HOT_P2P_COUNT = 3;
+const COLD_P2P_STRIDE = 6;
+const WARM_GROUP_STRIDE = 2;
 const MAX_PARENT_CACHE = 200;
-const MAX_STREAM_CARD_DEFERS = 2;
+const MAX_BOT_P2P_CACHE = 200;
+const GROUP_WAKE_COALESCE_MS = 300;
 const P2P_STATE_RETENTION_MS = 7 * 24 * 60 * 60 * 1000;
 const MAX_P2P_STATE_ENTRIES = 100;
 
@@ -58,6 +62,19 @@ function matchesKeywords(text, keywords) {
   return keywords.some((kw) => kw && lower.includes(kw.toLowerCase()));
 }
 
+function mergePendingUnique(existing, added) {
+  if (!added.length) return existing;
+  const seen = new Set(existing.map((m) => m.messageId));
+  const merged = [...existing];
+  for (const item of added) {
+    if (!seen.has(item.messageId)) {
+      seen.add(item.messageId);
+      merged.push(item);
+    }
+  }
+  return merged.slice(-AVATAR_MAX_PENDING_PER_CHAT);
+}
+
 export class UserAvatarPoller {
   #core;
   #store;
@@ -72,11 +89,12 @@ export class UserAvatarPoller {
   #backoffUntil = 0;
   #lastCycleAt = null;
   #lastCycleError = null;
-  #telemetry = new Map();             // chatId -> { lastPollAt, lastError, lastActivityAt }
-  #ownerTakeoverUntil = new Map();    // chatId -> epochMs (in-memory cooldown while owner is active)
-  #muteCache = { muted: new Set(), expiresAt: 0, warning: null };
-  #parentSenderCache = new Map();     // messageId -> senderOpenId
-  #deferredStreamCounts = new Map();  // messageId -> defer count
+  #telemetry = new Map();         // chatId -> { lastPollAt, lastError, lastActivityAt }
+  #prevP2pRanks = new Map();      // chatId -> previous ByActiveTimeDesc index
+  #botP2pCache = new Set();       // chatIds detected as app/bot P2P chats
+  #groupWakeTimers = new Map();   // chatId -> coalesced wakeup timer
+  #muteCache = { muted: new Set(), checkedIds: new Set(), expiresAt: 0, warning: null };
+  #parentSenderCache = new Map(); // messageId -> senderOpenId
   #disposed = false;
 
   constructor({
@@ -95,6 +113,10 @@ export class UserAvatarPoller {
     this.#now = now;
     this.#setTimeout = setTimeoutImpl;
     this.#clearTimeout = clearTimeoutImpl;
+
+    // Automatically wire pre-flight check into the dispatcher so both pre-dispatch
+    // and last-second send guards share the exact same per-chat locked poll logic.
+    this.#dispatcher?.setPreflightHook?.((chatId) => this.preflightChat(chatId));
   }
 
   get store() { return this.#store; }
@@ -113,6 +135,8 @@ export class UserAvatarPoller {
   stop() {
     this.#dispatcher.pause();
     this.#clearTimer();
+    for (const t of this.#groupWakeTimers.values()) this.#clearTimeout(t);
+    this.#groupWakeTimers.clear();
   }
 
   #clearTimer() {
@@ -145,6 +169,15 @@ export class UserAvatarPoller {
     this.#telemetry.set(chatId, { ...prev, ...patch });
   }
 
+  #markBotP2p(chatId) {
+    if (!chatId) return;
+    this.#botP2pCache.add(chatId);
+    if (this.#botP2pCache.size > MAX_BOT_P2P_CACHE) {
+      const oldest = this.#botP2pCache.values().next().value;
+      if (oldest !== undefined) this.#botP2pCache.delete(oldest);
+    }
+  }
+
   async #ensureOwnerAligned() {
     const auth = this.#core.userAuth.status();
     const ownerOpenId = auth?.authorized ? (auth.user?.openId ?? '') : '';
@@ -154,8 +187,9 @@ export class UserAvatarPoller {
     if (storedOwner && storedOwner !== ownerOpenId) {
       this.#dispatcher.pause();
       this.#telemetry.clear();
-      this.#ownerTakeoverUntil.clear();
-      this.#muteCache = { muted: new Set(), expiresAt: 0, warning: null };
+      this.#prevP2pRanks.clear();
+      this.#botP2pCache.clear();
+      this.#muteCache = { muted: new Set(), checkedIds: new Set(), expiresAt: 0, warning: null };
       await this.#store.resetForOwner(ownerOpenId);
       if (this.#store.config.enabled) this.#dispatcher.resume();
     } else if (!storedOwner) {
@@ -183,33 +217,46 @@ export class UserAvatarPoller {
       return new Set();
     }
     const now = this.#now();
-    if (!forceRefresh && now < this.#muteCache.expiresAt) {
+    const cacheValid = !forceRefresh && now < this.#muteCache.expiresAt;
+    const toFetch = cacheValid
+      ? chatIds.filter((id) => !this.#muteCache.checkedIds.has(id))
+      : chatIds;
+
+    if (cacheValid && toFetch.length === 0) {
       return this.#muteCache.muted;
     }
-    const muted = new Set();
-    let warning = null;
-    for (let i = 0; i < chatIds.length; i += MUTE_BATCH_SIZE) {
+
+    const muted = cacheValid ? new Set(this.#muteCache.muted) : new Set();
+    const checkedIds = cacheValid ? new Set(this.#muteCache.checkedIds) : new Set();
+    let warning = cacheValid ? this.#muteCache.warning : null;
+
+    for (let i = 0; i < toFetch.length; i += MUTE_BATCH_SIZE) {
+      const slice = toFetch.slice(i, i + MUTE_BATCH_SIZE);
       try {
         const res = await this.#core.client.request({
           method: 'POST',
           path: '/open-apis/im/v1/chat_user_setting/batch_get_mute_status',
-          data: { chat_ids: chatIds.slice(i, i + MUTE_BATCH_SIZE) },
+          data: { chat_ids: slice },
           identity: 'user',
         });
+        for (const id of slice) checkedIds.add(id);
         const items = res?.data?.items ?? res?.data?.mute_statuses ?? [];
         for (const item of items) {
           const id = item?.chat_id;
           const isMuted = item?.is_muted === true || item?.mute === true || item?.muted === true;
           if (id && isMuted) muted.add(id);
         }
+        warning = null;
       } catch (err) {
         warning = `免打扰查询不可用（${err?.message || '可能缺少 im:chat.user_setting:read'}）`;
         break;
       }
     }
+
     this.#muteCache = {
       muted,
-      expiresAt: now + MUTE_CACHE_TTL_MS,
+      checkedIds,
+      expiresAt: cacheValid ? this.#muteCache.expiresAt : now + MUTE_CACHE_TTL_MS,
       warning,
     };
     return muted;
@@ -249,20 +296,56 @@ export class UserAvatarPoller {
       },
       identity: 'user',
     });
-    return (res?.data?.items ?? [])
-      .filter((c) => {
-        if (!c?.chat_id) return false;
-        if (c.chat_status && c.chat_status !== 'normal') return false;
-        // Skip app/bot P2P conversations (including our own Bot DM)
-        if (c.p2p_target_type && c.p2p_target_type !== 'user') return false;
-        if (botOpenId && c.p2p_target_id === botOpenId) return false;
-        return true;
-      })
-      .map((c) => ({
+    const list = [];
+    for (const c of (res?.data?.items ?? [])) {
+      if (!c?.chat_id) continue;
+      if (c.chat_status && c.chat_status !== 'normal') continue;
+      if (c.p2p_target_type && c.p2p_target_type !== 'user') {
+        this.#markBotP2p(c.chat_id);
+        continue;
+      }
+      if (botOpenId && c.p2p_target_id === botOpenId) {
+        this.#markBotP2p(c.chat_id);
+        continue;
+      }
+      if (this.#botP2pCache.has(c.chat_id)) continue;
+      list.push({
         chatId: c.chat_id,
         chatType: 'p2p',
         title: c.name ?? '',
-      }));
+      });
+    }
+    return list;
+  }
+
+  #buildTargetForChatId(chatId) {
+    const cfg = this.#store.config;
+    const now = this.#now();
+    const group = cfg.groups[chatId];
+    if (group) {
+      return {
+        chatId: group.chatId,
+        chatType: 'group',
+        title: group.title,
+        mode: group.mode,
+        keywords: group.keywords,
+        replyToBots: group.replyToBots,
+        floorMs: group.addedAt,
+      };
+    }
+    const st = this.#store.state.chats[chatId];
+    if (st && st.chatType === 'p2p' && cfg.directEnabled) {
+      return {
+        chatId,
+        chatType: 'p2p',
+        title: st.title,
+        mode: 'all',
+        keywords: [],
+        replyToBots: false,
+        floorMs: cfg.directStartedAt ?? st.cursorMs ?? now,
+      };
+    }
+    return null;
   }
 
   #shouldPollTarget(target, now, forceAll) {
@@ -271,10 +354,70 @@ export class UserAvatarPoller {
     if (!tel?.lastPollAt) return true; // always poll once after startup
     const st = this.#store.state.chats[target.chatId];
     if (st?.pending?.length > 0) return true;
+    if (st?.ownerTakeoverUntil && st.ownerTakeoverUntil > now) return true;
+
+    // P2P Rank-Diff hot detection: top-3 most recent chats and any chat that moved up in
+    // `ByActiveTimeDesc` are polled immediately with 0 stride skip.
+    if (target.chatType === 'p2p') {
+      if (target.rankMovedUp || (typeof target.rank === 'number' && target.rank < TOP_HOT_P2P_COUNT)) {
+        return true;
+      }
+    }
+
     const lastActivity = Math.max(st?.lastDispatchAt || 0, st?.cursorMs || 0, tel.lastActivityAt || 0);
     if (lastActivity > 0 && now - lastActivity <= HOT_CHAT_WINDOW_MS) return true;
-    // Warm/quiet chats poll every WARM_POLL_STRIDE cycles
-    return (this.#cycleSeq % WARM_POLL_STRIDE) === 0;
+
+    const stride = target.chatType === 'group' ? WARM_GROUP_STRIDE : COLD_P2P_STRIDE;
+    return (this.#cycleSeq % stride) === 0;
+  }
+
+  /**
+   * Lightweight single-chat freshness check used by AvatarDispatcher right before prompting
+   * (eliminates debounce blind window) and right before `feishu_im(send)` (blocks replies if
+   * the Owner already took over while the Worker was thinking).
+   */
+  async preflightChat(chatId) {
+    if (this.#disposed || !chatId) return { skipped: true };
+    const now = this.#now();
+    if (now < this.#backoffUntil) return { skipped: true, reason: 'backoff' };
+    const ownerOpenId = await this.#ensureOwnerAligned();
+    if (!ownerOpenId) return { skipped: true, reason: 'user_not_authorized' };
+    const target = this.#buildTargetForChatId(chatId);
+    if (!target) return { skipped: true, reason: 'not_monitored' };
+    return this.#pollChat(target, ownerOpenId, { skipSchedule: true });
+  }
+
+  /**
+   * Bot WebSocket wakeup hook: when the Bot observes any message in a monitored group,
+   * coalesce briefly and poll that group immediately for sub-second response & takeover detection.
+   */
+  notifyGroupActivity(chatId) {
+    if (this.#disposed || !chatId || !this.#store.config.enabled) return;
+    if (!this.#store.config.groups[chatId]) return;
+    const existing = this.#groupWakeTimers.get(chatId);
+    if (existing) this.#clearTimeout(existing);
+    const timer = this.#setTimeout(async () => {
+      this.#groupWakeTimers.delete(chatId);
+      if (this.#disposed || !this.#store.config.enabled) return;
+      const now = this.#now();
+      if (now < this.#backoffUntil) return;
+      const ownerOpenId = await this.#ensureOwnerAligned().catch(() => null);
+      if (!ownerOpenId) return;
+      const target = this.#buildTargetForChatId(chatId);
+      if (!target) return;
+      try {
+        const muted = await this.#fetchMutedChatIds([chatId]);
+        if (muted.has(chatId)) return;
+        await this.#pollChat(target, ownerOpenId);
+      } catch (err) {
+        if (isRateLimitError(err)) {
+          this.#backoffUntil = this.#now() + ((err.retryAfterSeconds ?? 30) * 1000);
+          this.#lastCycleError = err.message;
+        }
+      }
+    }, GROUP_WAKE_COALESCE_MS);
+    timer?.unref?.();
+    this.#groupWakeTimers.set(chatId, timer);
   }
 
   async pollOnce({ forceAll = false } = {}) {
@@ -301,13 +444,18 @@ export class UserAvatarPoller {
       const cfg = this.#store.config;
       const targets = [];
 
-      // 1. Active human P2P chats (single sorted request)
+      // 1. Active human P2P chats (single sorted request + Rank-Diff hot detection)
       let activeP2pIds = null;
       if (cfg.directEnabled) {
         try {
           const p2p = await this.#discoverActiveP2P();
           activeP2pIds = new Set(p2p.map((item) => item.chatId));
-          for (const item of p2p) {
+          const hadPrevRanks = this.#prevP2pRanks.size > 0;
+          const nextRanks = new Map();
+          p2p.forEach((item, rank) => {
+            nextRanks.set(item.chatId, rank);
+            const prevRank = this.#prevP2pRanks.get(item.chatId);
+            const rankMovedUp = hadPrevRanks && (prevRank === undefined || rank < prevRank);
             targets.push({
               chatId: item.chatId,
               chatType: 'p2p',
@@ -316,8 +464,11 @@ export class UserAvatarPoller {
               keywords: [],
               replyToBots: false,
               floorMs: cfg.directStartedAt ?? now,
+              rank,
+              rankMovedUp,
             });
-          }
+          });
+          this.#prevP2pRanks = nextRanks;
         } catch (err) {
           if (isRateLimitError(err)) {
             this.#backoffUntil = this.#now() + ((err.retryAfterSeconds ?? 30) * 1000);
@@ -346,7 +497,7 @@ export class UserAvatarPoller {
         return { polledChats: 0, queuedMessages: 0 };
       }
 
-      // 3. Cached batch mute filter (100/req, 3m TTL)
+      // 3. Cached batch mute filter (100/req, 3m TTL, fetches newly-seen chatIds immediately)
       const mutedSet = await this.#fetchMutedChatIds(targets.map((t) => t.chatId), { forceRefresh: forceAll });
 
       // 4. Tiered sequential per-chat incremental polling
@@ -356,9 +507,9 @@ export class UserAvatarPoller {
         if (!this.#shouldPollTarget(target, now, forceAll)) continue;
 
         try {
-          const added = await this.#pollChat(target, ownerOpenId);
+          const res = await this.#pollChat(target, ownerOpenId);
           polledChats += 1;
-          queuedMessages += added;
+          queuedMessages += res.addedCount;
         } catch (err) {
           if (isRateLimitError(err)) {
             this.#backoffUntil = this.#now() + ((err.retryAfterSeconds ?? 30) * 1000);
@@ -394,8 +545,8 @@ export class UserAvatarPoller {
     const toDelete = new Set();
     for (const st of p2pEntries) {
       if (st.pending.length > 0 || cfg.chatWorkers?.[st.chatId]) continue;
-      // Clean up legacy empty P2P placeholders (e.g. app/bot or never-messaged rows from earlier versions)
-      if (!st.sessionId && st.recentIds.length === 0 && !st.lastDispatchAt) {
+      // Clean up detected app/bot P2P rows or legacy empty P2P placeholders
+      if (!st.sessionId && (this.#botP2pCache.has(st.chatId) || (st.recentIds.length === 0 && !st.lastDispatchAt))) {
         toDelete.add(st.chatId);
         continue;
       }
@@ -457,156 +608,199 @@ export class UserAvatarPoller {
     return all.sort((a, b) => parseCreateTimeMs(a?.create_time) - parseCreateTimeMs(b?.create_time));
   }
 
-  async #pollChat(target, ownerOpenId) {
-    const now = this.#now();
-    const existing = this.#store.state.chats[target.chatId];
-    const effectiveCursor = Math.max(existing?.cursorMs ?? 0, target.floorMs ?? 0);
-    const startSec = String(Math.floor(Math.max(0, effectiveCursor - 1000) / 1000));
+  async #pollChat(target, ownerOpenId, { skipSchedule = false } = {}) {
+    return this.#store.withChatLock(target.chatId, async () => {
+      const now = this.#now();
+      const existing = this.#store.state.chats[target.chatId];
+      const effectiveCursor = Math.max(existing?.cursorMs ?? 0, target.floorMs ?? 0);
+      const startSec = String(Math.floor(Math.max(0, effectiveCursor - 1000) / 1000));
 
-    const rawItems = await this.#fetchChatMessagesSince(target.chatId, startSec);
+      const rawItems = await this.#fetchChatMessagesSince(target.chatId, startSec);
 
-    const seenSet = new Set(existing?.recentIds ?? []);
-    const recentIds = [...(existing?.recentIds ?? [])];
-    let nextCursorMs = effectiveCursor;
-    let pending = [...(existing?.pending ?? [])];
-    let firstPendingAt = existing?.firstPendingAt ?? null;
-    let ownerSpoke = false;
-    let addedCount = 0;
-    let stateMutated = false;
+      // Re-read live state after network I/O so concurrent `recordSelfMessage` / dispatch writes are preserved.
+      const live = this.#store.state.chats[target.chatId];
+      const seenSet = new Set(live?.recentIds ?? []);
+      const newRecentIds = [];
+      let nextCursorMs = Math.max(effectiveCursor, live?.cursorMs ?? 0);
+      let addedPending = [];
+      let ownerCleared = false;
+      let maxOwnerSpokeAt = live?.ownerSpokeAt ?? 0;
+      let nextTakeoverUntil = live?.ownerTakeoverUntil ?? 0;
+      let clearExpiredTakeover = false;
+      let stateMutated = false;
+      let sawAppMessage = false;
+      let sawHumanMessage = false;
 
-    const cooldownMs = this.#store.config.ownerCooldownMs ?? AVATAR_DEFAULT_OWNER_COOLDOWN_MS;
+      const cooldownMs = this.#store.config.ownerCooldownMs ?? AVATAR_DEFAULT_OWNER_COOLDOWN_MS;
 
-    for (const msg of rawItems) {
-      const msgId = msg?.message_id;
-      if (!msgId || msg?.deleted || msg?.msg_type === 'system') continue;
-      const createMs = parseCreateTimeMs(msg?.create_time);
-      if (createMs && createMs < target.floorMs) continue;
-      if (seenSet.has(msgId) || this.#dispatcher.isSelfMessage?.(target.chatId, msgId)) continue;
+      for (const msg of rawItems) {
+        const msgId = msg?.message_id;
+        if (!msgId || msg?.deleted || msg?.msg_type === 'system') continue;
+        const createMs = parseCreateTimeMs(msg?.create_time);
+        if (createMs && createMs < target.floorMs) continue;
+        if (seenSet.has(msgId) || this.#dispatcher.isSelfMessage?.(target.chatId, msgId)) continue;
 
-      const senderId = msg?.sender?.id ?? '';
-      const senderType = msg?.sender?.sender_type ?? 'user';
-      const senderName = msg?.sender?.sender_name ?? msg?.sender?.name ?? '';
-      const msgAt = createMs || now;
+        const senderId = msg?.sender?.id ?? '';
+        const senderType = msg?.sender?.sender_type ?? 'user';
+        const senderName = msg?.sender?.sender_name ?? msg?.sender?.name ?? '';
+        const msgAt = createMs || now;
 
-      // Graceful Owner takeover: if owner spoke manually, defer only while Avatar's own send is in flight;
-      // otherwise clear un-dispatched pending messages and enter/extend the owner cooldown window
-      // (without interrupting any in-flight reply).
-      if (senderId && senderId === ownerOpenId) {
-        if (this.#dispatcher.isSendingTo?.(target.chatId)) {
-          break;
-        }
-        seenSet.add(msgId);
-        recentIds.push(msgId);
-        if (createMs > nextCursorMs) nextCursorMs = createMs;
-        ownerSpoke = true;
-        stateMutated = true;
-        if (pending.length > 0) {
-          pending = [];
-          firstPendingAt = null;
-        }
-        if (cooldownMs > 0) {
-          const nextUntil = msgAt + cooldownMs;
-          const prevUntil = this.#ownerTakeoverUntil.get(target.chatId) ?? 0;
-          if (nextUntil > prevUntil) this.#ownerTakeoverUntil.set(target.chatId, nextUntil);
-        }
-        continue;
-      }
-
-      if (senderType === 'app' && !target.replyToBots) {
-        seenSet.add(msgId);
-        recentIds.push(msgId);
-        if (createMs > nextCursorMs) nextCursorMs = createMs;
-        stateMutated = true;
-        continue;
-      }
-
-      const { text, imageKeys, streamingCard } = extractMessageContent(msg, { includeKeys: true });
-
-      // Lightweight 1-2 poll deferral for bot streaming cards
-      if (streamingCard && senderType === 'app') {
-        const count = (this.#deferredStreamCounts.get(msgId) ?? 0) + 1;
-        if (count <= MAX_STREAM_CARD_DEFERS) {
-          this.#deferredStreamCounts.set(msgId, count);
-          break;
-        }
-        this.#deferredStreamCounts.delete(msgId);
-      }
-
-      seenSet.add(msgId);
-      recentIds.push(msgId);
-      if (createMs > nextCursorMs) nextCursorMs = createMs;
-      stateMutated = true;
-
-      // While owner is actively handling this chat, advance cursor normally but do NOT trigger avatar on new messages.
-      const takeoverUntil = this.#ownerTakeoverUntil.get(target.chatId) ?? 0;
-      if (takeoverUntil > 0) {
-        if (msgAt < takeoverUntil) {
+        // Owner takeover: defer only while Avatar's own send is in flight; otherwise record ownerSpokeAt,
+        // clear un-dispatched pending messages, and enter/extend the persisted cooldown window.
+        if (senderId && senderId === ownerOpenId) {
+          if (this.#dispatcher.isSendingTo?.(target.chatId)) {
+            break;
+          }
+          // If a previous Avatar send timed out ambiguously and this message matches its
+          // timestamp + text fingerprint, treat it as self-sent rather than Owner takeover.
+          const { text: ownerMsgText } = extractMessageContent(msg);
+          if (this.#dispatcher.consumeAmbiguousSelfSend?.(target.chatId, { createTimeMs: msgAt, text: ownerMsgText })) {
+            seenSet.add(msgId);
+            newRecentIds.push(msgId);
+            if (createMs > nextCursorMs) nextCursorMs = createMs;
+            stateMutated = true;
+            continue;
+          }
+          seenSet.add(msgId);
+          newRecentIds.push(msgId);
+          if (createMs > nextCursorMs) nextCursorMs = createMs;
+          ownerCleared = true;
+          addedPending = [];
+          if (msgAt > maxOwnerSpokeAt) maxOwnerSpokeAt = msgAt;
+          stateMutated = true;
+          if (cooldownMs > 0) {
+            const candidateUntil = msgAt + cooldownMs;
+            if (candidateUntil > nextTakeoverUntil) nextTakeoverUntil = candidateUntil;
+          }
+          clearExpiredTakeover = false;
           continue;
         }
-        this.#ownerTakeoverUntil.delete(target.chatId);
-      }
 
-      let triggered = target.mode === 'all';
-      if (!triggered && (target.mode === 'mention' || target.mode === 'keyword')) {
-        if (target.mode === 'keyword' && matchesKeywords(text, target.keywords)) {
-          triggered = true;
-        } else if (isMentioningOwner(msg, ownerOpenId)) {
-          triggered = true;
-        } else if (msg?.parent_id && await this.#isReplyToOwner(msg.parent_id, ownerOpenId)) {
-          triggered = true;
+        if (senderType === 'app' && !target.replyToBots) {
+          sawAppMessage = true;
+          if (target.chatType === 'group' || live?.sessionId) {
+            seenSet.add(msgId);
+            newRecentIds.push(msgId);
+            if (createMs > nextCursorMs) nextCursorMs = createMs;
+            stateMutated = true;
+          }
+          continue;
+        }
+
+        sawHumanMessage = true;
+        if (senderId && senderName) {
+          this.#core.contactCache?.prime?.(senderId, senderName);
+        }
+
+        const { text, imageKeys } = extractMessageContent(msg, { includeKeys: true });
+
+        seenSet.add(msgId);
+        newRecentIds.push(msgId);
+        if (createMs > nextCursorMs) nextCursorMs = createMs;
+        stateMutated = true;
+
+        // Expire stale takeover window once current time has passed it; while inside the
+        // hold window, still buffer new triggered messages into `pending` so the dispatcher
+        // can automatically pick them up if the Owner does not reply before the window ends.
+        if (nextTakeoverUntil > 0 && now >= nextTakeoverUntil) {
+          nextTakeoverUntil = 0;
+          clearExpiredTakeover = true;
+        }
+
+        let triggered = target.mode === 'all';
+        if (!triggered && (target.mode === 'mention' || target.mode === 'keyword')) {
+          if (target.mode === 'keyword' && matchesKeywords(text, target.keywords)) {
+            triggered = true;
+          } else if (isMentioningOwner(msg, ownerOpenId)) {
+            triggered = true;
+          } else if (msg?.parent_id && await this.#isReplyToOwner(msg.parent_id, ownerOpenId)) {
+            triggered = true;
+          }
+        }
+
+        if (triggered) {
+          addedPending.push({
+            messageId: msgId,
+            createTimeMs: msgAt,
+            senderId,
+            senderName,
+            senderType,
+            msgType: msg?.msg_type ?? 'text',
+            text,
+            imageKeys,
+            parentId: msg?.parent_id ?? null,
+          });
         }
       }
 
-      if (triggered) {
-        if (pending.length === 0) firstPendingAt = now;
-        pending.push({
-          messageId: msgId,
-          createTimeMs: createMs || now,
-          senderId,
-          senderName,
-          senderType,
-          msgType: msg?.msg_type ?? 'text',
-          text,
-          imageKeys,
-          parentId: msg?.parent_id ?? null,
+      // Detect and suppress leaked app/bot P2P chats so they never persist or waste future polls.
+      if (target.chatType === 'p2p' && !target.replyToBots && sawAppMessage && !sawHumanMessage && !live?.sessionId) {
+        this.#markBotP2p(target.chatId);
+        this.#setTelemetry(target.chatId, { lastPollAt: now, lastError: null });
+        return { addedCount: 0, ownerSpoke: false, takeoverUntil: null };
+      }
+
+      this.#setTelemetry(target.chatId, {
+        lastPollAt: now,
+        lastError: null,
+        ...(stateMutated ? { lastActivityAt: Math.max(nextCursorMs, now) } : {}),
+      });
+
+      const titleChanged = Boolean(target.title && live && live.title !== target.title);
+      const shouldPersist = stateMutated || titleChanged;
+      if (shouldPersist) {
+        await this.#store.updateChatState(target.chatId, (cur) => {
+          const mergedRecent = [...new Set([...cur.recentIds, ...newRecentIds])].slice(-AVATAR_MAX_RECENT_IDS);
+          const mergedPending = ownerCleared
+            ? addedPending.slice(-AVATAR_MAX_PENDING_PER_CHAT)
+            : mergePendingUnique(cur.pending, addedPending);
+          const mergedTakeoverUntil = clearExpiredTakeover
+            ? null
+            : (nextTakeoverUntil > 0 ? Math.max(cur.ownerTakeoverUntil || 0, nextTakeoverUntil) : cur.ownerTakeoverUntil);
+          const mergedOwnerSpokeAt = maxOwnerSpokeAt > 0
+            ? Math.max(cur.ownerSpokeAt || 0, maxOwnerSpokeAt)
+            : cur.ownerSpokeAt;
+
+          return {
+            chatType: target.chatType,
+            title: target.title || cur.title || '',
+            cursorMs: Math.max(cur.cursorMs || 0, nextCursorMs),
+            recentIds: mergedRecent,
+            pending: mergedPending,
+            firstPendingAt: mergedPending.length > 0
+              ? (ownerCleared ? now : (cur.firstPendingAt ?? now))
+              : null,
+            ownerSpokeAt: mergedOwnerSpokeAt || null,
+            ownerTakeoverUntil: mergedTakeoverUntil && mergedTakeoverUntil > 0 ? mergedTakeoverUntil : null,
+          };
         });
-        if (pending.length > AVATAR_MAX_PENDING_PER_CHAT) {
-          pending = pending.slice(-AVATAR_MAX_PENDING_PER_CHAT);
-        }
-        addedCount += 1;
       }
-    }
 
-    // Update volatile telemetry in memory (never forces a disk rewrite)
-    this.#setTelemetry(target.chatId, {
-      lastPollAt: now,
-      lastError: null,
-      ...(stateMutated ? { lastActivityAt: Math.max(nextCursorMs, now) } : {}),
+      const addedCount = addedPending.length;
+      const afterPending = this.#store.state.chats[target.chatId]?.pending?.length ?? 0;
+      if (!skipSchedule) {
+        if (ownerCleared && afterPending === 0) {
+          this.#dispatcher.cancel(target.chatId);
+        } else if (
+          addedCount > 0
+          || (
+            afterPending > 0
+            && !this.#dispatcher.isScheduledOrActive?.(target.chatId)
+            && !this.#dispatcher.hasExhaustedRetries?.(target.chatId)
+          )
+        ) {
+          this.#dispatcher.schedule(target.chatId);
+        }
+      } else if (ownerCleared && afterPending === 0) {
+        this.#dispatcher.cancel(target.chatId);
+      }
+
+      return {
+        addedCount,
+        ownerSpoke: ownerCleared,
+        takeoverUntil: nextTakeoverUntil > now ? nextTakeoverUntil : null,
+      };
     });
-
-    const titleChanged = Boolean(target.title && existing && existing.title !== target.title);
-    // Lazy P2P persistence: only persist a P2P chat when it actually receives messages,
-    // already exists in state, or has a title update on an existing record.
-    const shouldPersist = stateMutated || titleChanged;
-    if (shouldPersist) {
-      await this.#store.updateChatState(target.chatId, () => ({
-        chatType: target.chatType,
-        title: target.title || existing?.title || '',
-        cursorMs: nextCursorMs,
-        recentIds: recentIds.slice(-AVATAR_MAX_RECENT_IDS),
-        pending,
-        firstPendingAt,
-      }));
-    }
-
-    if (ownerSpoke && pending.length === 0) {
-      // Clear pending debounce timer only — never interrupt an already running reply.
-      this.#dispatcher.cancel(target.chatId);
-    } else if (addedCount > 0) {
-      this.#dispatcher.schedule(target.chatId);
-    }
-
-    return addedCount;
   }
 
   // ==================== MANAGEMENT OPERATIONS ====================
@@ -623,9 +817,8 @@ export class UserAvatarPoller {
       tel?.lastActivityAt || 0,
     ) || null;
     const now = this.#now();
-    const rawTakeoverUntil = this.#ownerTakeoverUntil.get(chatId) ?? 0;
+    const rawTakeoverUntil = st?.ownerTakeoverUntil ?? 0;
     const ownerTakeoverUntil = rawTakeoverUntil > now ? rawTakeoverUntil : null;
-    if (rawTakeoverUntil && !ownerTakeoverUntil) this.#ownerTakeoverUntil.delete(chatId);
     return {
       chatId,
       chatType: meta.chatType,
@@ -640,6 +833,7 @@ export class UserAvatarPoller {
       lastDispatchAt: st?.lastDispatchAt ?? null,
       lastActivityAt,
       lastError: disp.lastError || tel?.lastError || null,
+      retryCount: disp.retryCount ?? 0,
       dispatching: disp.dispatching,
       scheduledAt: disp.scheduledAt,
       ownerTakeoverUntil,
@@ -710,6 +904,7 @@ export class UserAvatarPoller {
       if (typeof patch.excludeMuted === 'boolean') {
         next.excludeMuted = patch.excludeMuted;
         this.#muteCache.expiresAt = 0;
+        this.#muteCache.checkedIds.clear();
       }
       if (patch.pollIntervalMs !== undefined) next.pollIntervalMs = patch.pollIntervalMs;
       if (patch.debounceMs !== undefined) next.debounceMs = patch.debounceMs;
@@ -792,7 +987,7 @@ export class UserAvatarPoller {
       title: title || cur.title || '',
       cursorMs: cur.cursorMs || now,
     }));
-    this.#muteCache.expiresAt = 0;
+    this.#muteCache.checkedIds.delete(cleanId);
     return this.status();
   }
 
@@ -828,9 +1023,20 @@ export class UserAvatarPoller {
     return this.status();
   }
 
-  resumeChat(chatId) {
+  async resumeChat(chatId) {
     const cleanId = typeof chatId === 'string' ? chatId.trim() : '';
-    if (cleanId) this.#ownerTakeoverUntil.delete(cleanId);
+    if (cleanId) {
+      this.#dispatcher.clearTurnWatermark?.(cleanId);
+      if (this.#store.state.chats[cleanId]) {
+        await this.#store.updateChatState(cleanId, () => ({
+          ownerTakeoverUntil: null,
+          ownerSpokeAt: null,
+        }));
+        if ((this.#store.state.chats[cleanId]?.pending?.length ?? 0) > 0) {
+          this.#dispatcher.schedule(cleanId);
+        }
+      }
+    }
     return this.status();
   }
 
@@ -838,7 +1044,12 @@ export class UserAvatarPoller {
     const cleanId = typeof chatId === 'string' ? chatId.trim() : '';
     if (!cleanId) return this.status();
     this.#dispatcher.cancel(cleanId);
-    this.#ownerTakeoverUntil.delete(cleanId);
+    this.#dispatcher.clearTurnWatermark?.(cleanId);
+    const wake = this.#groupWakeTimers.get(cleanId);
+    if (wake) {
+      this.#clearTimeout(wake);
+      this.#groupWakeTimers.delete(cleanId);
+    }
     await this.#store.updateConfig((prev) => {
       const groups = { ...prev.groups };
       delete groups[cleanId];
@@ -848,7 +1059,9 @@ export class UserAvatarPoller {
     });
     if (this.#store.state.chats[cleanId]) {
       await this.#store.updateChatState(cleanId, (cur) => (
-        cur.sessionId ? { pending: [], firstPendingAt: null } : null
+        cur.sessionId
+          ? { pending: [], firstPendingAt: null, ownerTakeoverUntil: null, ownerSpokeAt: null }
+          : null
       ));
     }
     this.#telemetry.delete(cleanId);
@@ -907,9 +1120,9 @@ export class UserAvatarPoller {
     this.#disposed = true;
     this.stop();
     this.#telemetry.clear();
-    this.#ownerTakeoverUntil.clear();
+    this.#prevP2pRanks.clear();
+    this.#botP2pCache.clear();
     this.#parentSenderCache.clear();
-    this.#deferredStreamCounts.clear();
     this.#dispatcher.dispose();
   }
 }

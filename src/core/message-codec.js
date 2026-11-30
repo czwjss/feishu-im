@@ -49,7 +49,7 @@ export async function readStreamToBuffer(streamOrBuf, maxBytes = 10 * 1024 * 102
   return Buffer.concat(chunks);
 }
 
-export function buildPostMarkdownObject(markdown, title = '') {
+function buildPostMarkdownObject(markdown, title = '') {
   const normalized = normalizeMentions(String(markdown ?? ''));
   return {
     zh_cn: {
@@ -204,7 +204,7 @@ function extractCardTitle(card) {
   return '';
 }
 
-export function extractInteractiveCardText(parsed, raw = '', maxChars = 1200, { imageKeys = null, includeKeys = false } = {}) {
+function extractInteractiveCardText(parsed, raw = '', maxChars = 1200, { imageKeys = null, includeKeys = false } = {}) {
   if (!parsed || typeof parsed !== 'object') return String(raw).slice(0, 800);
   const card = unwrapCardPayload(parsed);
   const title = extractCardTitle(card);

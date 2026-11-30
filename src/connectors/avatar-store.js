@@ -3,10 +3,11 @@
  *
  * Keeps two small 0600 JSON stores:
  *   - `avatar-config.json`: switches, polling/debounce cadence, worker overrides, monitored groups
- *   - `avatar-state.json`:  durable per-chat cursors, recent dedup IDs (<=100), worker sessionId, pending batch
+ *   - `avatar-state.json`:  durable per-chat cursors, recent dedup IDs (<=100), worker sessionId,
+ *                           pending batch, and persisted owner takeover timestamps
  *
- * Volatile runtime telemetry (`lastPollAt`, `lastError`) lives in memory inside the
- * poller/dispatcher so quiet poll cycles cause ZERO disk writes.
+ * Also provides `withChatLock(chatId, fn)` to serialize per-chat poll / preflight / dispatch
+ * critical sections so concurrent operations never clobber each other's state.
  */
 import { JsonStore } from '../core/store.js';
 import { normalizeWorkerDefaults, normalizeWorkerOverride } from './worker-session.js';
@@ -16,7 +17,7 @@ export const AVATAR_MIN_POLL_MS = 5_000;
 export const AVATAR_MAX_POLL_MS = 120_000;
 export const AVATAR_DEFAULT_DEBOUNCE_MS = 5_000;
 export const AVATAR_DEFAULT_MAX_WAIT_MS = 60_000;
-export const AVATAR_DEFAULT_OWNER_COOLDOWN_MS = 180_000;
+export const AVATAR_DEFAULT_OWNER_COOLDOWN_MS = 120_000;
 export const AVATAR_MAX_BATCH_SIZE = 10;
 export const AVATAR_MAX_GROUPS = 20;
 export const AVATAR_MAX_RECENT_IDS = 100;
@@ -34,6 +35,11 @@ function clampInt(v, fallback, min, max) {
   return Math.min(max, Math.max(min, Math.round(n)));
 }
 
+function cleanEpochMs(v) {
+  const n = Number(v);
+  return Number.isFinite(n) && n > 0 ? n : null;
+}
+
 function cleanKeywords(list) {
   if (!Array.isArray(list)) return [];
   return [...new Set(list.map(cleanStr).filter(Boolean))].slice(0, 30);
@@ -47,7 +53,7 @@ function normalizeGroup(chatId, raw) {
     mode: VALID_MODES.has(s.mode) ? s.mode : 'mention',
     keywords: Object.freeze(cleanKeywords(s.keywords)),
     replyToBots: s.replyToBots === true,
-    addedAt: Number.isFinite(Number(s.addedAt)) && Number(s.addedAt) > 0 ? Number(s.addedAt) : Date.now(),
+    addedAt: cleanEpochMs(s.addedAt) ?? Date.now(),
   });
 }
 
@@ -74,7 +80,7 @@ function normalizeConfig(raw) {
     version: 1,
     enabled: s.enabled === true,
     directEnabled: s.directEnabled === true,
-    directStartedAt: Number.isFinite(Number(s.directStartedAt)) && Number(s.directStartedAt) > 0 ? Number(s.directStartedAt) : null,
+    directStartedAt: cleanEpochMs(s.directStartedAt),
     directOwnerOpenId: cleanStr(s.directOwnerOpenId),
     excludeMuted: s.excludeMuted !== false,
     pollIntervalMs: clampInt(s.pollIntervalMs, AVATAR_DEFAULT_POLL_MS, AVATAR_MIN_POLL_MS, AVATAR_MAX_POLL_MS),
@@ -116,14 +122,16 @@ function normalizeChatState(chatId, raw) {
     chatId,
     chatType: s.chatType === 'group' ? 'group' : 'p2p',
     title: cleanStr(s.title),
-    cursorMs: Number.isFinite(Number(s.cursorMs)) && Number(s.cursorMs) > 0 ? Number(s.cursorMs) : 0,
+    cursorMs: cleanEpochMs(s.cursorMs) ?? 0,
     recentIds: Object.freeze(recentIds),
     sessionId: cleanStr(s.sessionId) || null,
-    lastDispatchAt: Number.isFinite(Number(s.lastDispatchAt)) && Number(s.lastDispatchAt) > 0 ? Number(s.lastDispatchAt) : null,
+    lastDispatchAt: cleanEpochMs(s.lastDispatchAt),
+    ownerSpokeAt: cleanEpochMs(s.ownerSpokeAt),
+    ownerTakeoverUntil: cleanEpochMs(s.ownerTakeoverUntil),
     pending: Object.freeze(pending),
-    firstPendingAt: pending.length > 0 && Number.isFinite(Number(s.firstPendingAt)) && Number(s.firstPendingAt) > 0
-      ? Number(s.firstPendingAt)
-      : (pending.length > 0 ? Date.now() : null),
+    firstPendingAt: pending.length > 0
+      ? (cleanEpochMs(s.firstPendingAt) ?? Date.now())
+      : null,
   });
 }
 
@@ -147,6 +155,7 @@ function normalizeState(raw) {
 export class AvatarStore {
   #configStore;
   #stateStore;
+  #chatLocks = new Map(); // chatId -> tail Promise
 
   constructor({ configPath, statePath }) {
     this.#configStore = new JsonStore(configPath, normalizeConfig);
@@ -159,6 +168,18 @@ export class AvatarStore {
   async load() {
     await Promise.all([this.#configStore.load(), this.#stateStore.load()]);
     return this;
+  }
+
+  /** Serialize async critical sections per `chatId` (prevents poll vs dispatch races). */
+  withChatLock(chatId, fn) {
+    if (!chatId) return Promise.resolve().then(fn);
+    const prev = this.#chatLocks.get(chatId) ?? Promise.resolve();
+    const run = prev.then(fn);
+    const tail = run.catch(() => undefined).finally(() => {
+      if (this.#chatLocks.get(chatId) === tail) this.#chatLocks.delete(chatId);
+    });
+    this.#chatLocks.set(chatId, tail);
+    return run;
   }
 
   /** Whether `chatId` is currently eligible for avatar scheduling/dispatch. */

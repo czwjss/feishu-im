@@ -59,7 +59,7 @@ export function SkillsView({ connection, snapshot, onRefresh, onNotify }) {
     const { skill } = await callRpc(connection, 'skill.manage', { action: 'read', name, prefer });
     const nextFiles = Object.fromEntries([
       ['SKILL.md', skill.content],
-      ...(skill.files ?? skill.references ?? []).map(({ file, content }) => [file, content]),
+      ...(skill.files ?? []).map(({ file, content }) => [file, content]),
     ]);
     setNewFilePath('');
     setFileToDelete(null);

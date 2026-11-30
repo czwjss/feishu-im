@@ -145,7 +145,7 @@ export function BotView({ connection, snapshot, openSession, onRefresh, onNotify
     setWorkerDrafts((prev) => ({
       ...prev,
       [binding.chatId]: {
-        ...workerToDraft(binding.worker ?? (binding.nextWorkspace ? { workspace: binding.nextWorkspace } : null)),
+        ...workerToDraft(binding.worker ?? null),
         busyMode: binding.busyMode ?? '',
       },
     }));

@@ -405,7 +405,6 @@ export class FeishuSkillManager {
       path: skill.path,
       content: await readFile(skill.path, 'utf8'),
       files,
-      references: files.filter(({ file, content }) => file.startsWith('references/') && file.toLowerCase().endsWith('.md') && content !== null),
     };
   }
 

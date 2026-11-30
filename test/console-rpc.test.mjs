@@ -286,14 +286,6 @@ test('console RPC handles binding.list/set and skill.manage CRUD + bindings', as
     assert.equal(b1.ok, true);
     assert.equal(b1.value.binding.sessionId, 'sess_1');
 
-    const bWs = await env.handler(RPC_METHODS.BINDING_SET, {
-      action: 'workspace',
-      chatId: 'oc_chat_1',
-      workspace: '/tmp/ws-a',
-    });
-    assert.equal(bWs.ok, true);
-    assert.equal(bWs.value.binding.nextWorkspace, '/tmp/ws-a');
-
     // Per-chat 5-knob Worker override (workspace/model/reasoningEffort/permissionPreset/agentPreset)
     const bWorker = await env.handler(RPC_METHODS.BINDING_SET, {
       action: 'worker',
@@ -308,6 +300,7 @@ test('console RPC handles binding.list/set and skill.manage CRUD + bindings', as
       },
     });
     assert.equal(bWorker.ok, true);
+    assert.equal(bWorker.value.binding.worker.workspace, '/tmp/ws-a');
     assert.equal(bWorker.value.binding.worker.reasoningEffort, 'high');
     assert.equal(bWorker.value.binding.worker.agentPreset, 'coder');
     assert.equal(bWorker.value.binding.worker.permissionPreset, 'auto');
@@ -350,7 +343,7 @@ test('console RPC handles binding.list/set and skill.manage CRUD + bindings', as
     });
     assert.equal(readBundled.ok, true);
     assert.equal(readBundled.value.skill.source, 'bundled');
-    assert.ok(readBundled.value.skill.references.some((entry) => entry.file === 'references/template-progress-summary.md'));
+    assert.ok(readBundled.value.skill.files.some((entry) => entry.file === 'references/template-progress-summary.md'));
 
     const savedSkill = await env.handler(RPC_METHODS.SKILL_MANAGE, {
       action: 'save',

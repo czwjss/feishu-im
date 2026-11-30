@@ -40,6 +40,7 @@ export async function createBotConnectors({
   }).load();
 
   let bot = null;
+  let avatar = null;
   const interactions = new InteractionController({
     sendCard: (target, card) => bot.sendCard(target, card),
     updateCard: (messageId, card) => bot.updateCard(messageId, card),
@@ -53,6 +54,7 @@ export async function createBotConnectors({
     router,
     interactions,
     avatarStore,
+    onGroupActivity: (chatId) => avatar?.notifyGroupActivity?.(chatId),
     ...(channelFactory ? { channelFactory } : {}),
     logger,
   });
@@ -64,7 +66,7 @@ export async function createBotConnectors({
     logger,
   });
 
-  const avatar = new UserAvatarPoller({
+  avatar = new UserAvatarPoller({
     core,
     store: avatarStore,
     dispatcher: avatarDispatcher,

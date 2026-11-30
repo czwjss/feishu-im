@@ -286,7 +286,7 @@ export function Select({
   );
 }
 
-export function buildWorkspaceOptions(workspaces = [], currentValue = '', defaultLabel = '跟随 DSH 默认') {
+function buildWorkspaceOptions(workspaces = [], currentValue = '', defaultLabel = '跟随 DSH 默认') {
   const seen = new Set();
   const list = [{ value: '', label: defaultLabel }];
   for (const w of workspaces ?? []) {
@@ -531,7 +531,7 @@ const DEFAULT_EFFORT_OPTIONS = [
   { value: 'max', label: '最高 (max)' },
 ];
 
-export function buildReasoningEffortOptions({ modelKey, catalogs = {}, fallbackModel = null, defaultLabel = '跟随默认' }) {
+function buildReasoningEffortOptions({ modelKey, catalogs = {}, fallbackModel = null, defaultLabel = '跟随默认' }) {
   const models = catalogs.models ?? [];
   let targetModel = null;
   if (modelKey) {

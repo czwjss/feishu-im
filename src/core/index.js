@@ -8,6 +8,7 @@ import { AppConfigStore, resolvePaths } from './store.js';
 import { AppRegistrationService } from './app-register.js';
 import { UserAuthService, UserTokenStore } from './auth-user.js';
 import { FeishuCoreClient } from './client.js';
+import { ContactNameCache } from './contact-cache.js';
 
 export * from './store.js';
 export * from './scopes.js';
@@ -16,6 +17,7 @@ export * from './sandbox.js';
 export * from './app-register.js';
 export * from './auth-user.js';
 export * from './client.js';
+export { ContactNameCache } from './contact-cache.js';
 
 export async function createCoreRuntime({
   config = {},
@@ -45,6 +47,8 @@ export async function createCoreRuntime({
     ...(sdkFactory ? { sdkFactory } : {}),
   });
 
+  const contactCache = new ContactNameCache({ client });
+
   const registration = new AppRegistrationService({
     configStore,
     ...(registerAppImpl ? { registerAppImpl } : {}),
@@ -52,6 +56,7 @@ export async function createCoreRuntime({
     fetchImpl,
     onRegistered: async (saved, result) => {
       client.invalidate();
+      contactCache.clear();
       if (typeof onRegistered === 'function') {
         await onRegistered(saved, result);
       }
@@ -66,9 +71,11 @@ export async function createCoreRuntime({
     userAuth,
     registration,
     client,
+    contactCache,
     dispose() {
       registration.dispose();
       userAuth.dispose();
+      contactCache.clear();
       client.invalidate();
     },
   };
