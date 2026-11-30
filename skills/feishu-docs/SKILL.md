@@ -18,7 +18,7 @@ description: 查找、读取、创建或编辑飞书云文档，上传、下载�
 
 ## 基础操作
 
-| 要做的事 | `feishu_docs` 动作 | 读取引用 |
+| 要做的事 | `feishu_docs` 动作 | 操作指引 |
 | --- | --- | --- |
 | 读取在线正文或选区 | `fetch` | [读取文档](references/read-doc.md) |
 | 创建新的在线文档 | `create` | [创建文档](references/create-doc.md) |
@@ -29,5 +29,4 @@ description: 查找、读取、创建或编辑飞书云文档，上传、下载�
 | 将已上传的文件导入为在线文档 | `import` | [导入在线文档](references/import-doc.md) |
 | 将已有云盘资源迁入指定 Wiki 位置 | `move` | [迁入 Wiki](references/move-to-wiki.md) |
 | 将已有 Wiki 节点移出到指定云盘位置 | `move` | [移出 Wiki](references/move-out-of-wiki.md) |
-
-删除云盘资源时，先确认目标标题和链接，获得用户确认后调用 `delete` 并传入 `confirm: true`。
+| 删除云盘资源 | `delete` | 核对目标标题和链接，得到用户确认后传入 `confirm: true`。 |
