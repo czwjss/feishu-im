@@ -8,6 +8,12 @@
 - [妙记 & 会议（Minutes / VC v1）](meetings.md)
 - [邮箱（Mail v1）](mail.md)
 
+## 通用调用
+
+- 查询参数放在 `params`，请求体放在 `body`。
+- 个人日程、待办、邮箱和妙记优先用 `identity="user"`。
+- 接口按 `page_token` 分页且返回 `data.items` 和 `data.has_more` 时，可用 `pageAll: true`。其余按接口字段翻页。
+
 ## 删除操作
 
 用户确认删除目标后，用 `feishu_api` 调用对应接口，传入 `method="DELETE"` 和 `confirm: true`。
