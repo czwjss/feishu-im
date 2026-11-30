@@ -18,12 +18,8 @@ description: 用于回复飞书消息，按当前请求和引用理解上下文�
 
 ## 送达
 
-| 场景 | 做法 |
-| --- | --- |
-| 当前机器人会话 | 直接用 Markdown 作答，插件以 CardKit 流式卡片送达。 |
-| 当前分身会话 | 按 `feishu-avatar` 决定是否回复及如何送达。 |
-| 用户要求把答复另发 | 核对目标后，以 `identity="bot"` 调用 `feishu_im(action="send")`。 |
-
-- 用 `feishu_im(action="send")` 发送文字答复时，将 Markdown 放入 `content`，工具默认发 Card 2.0。需要分栏或交互组件时，见[自定义卡片](references/card-2.0.md)。
+- **当前机器人会话。** 直接用 Markdown 作答，插件以 CardKit 流式卡片送达。
+- **分身回复或按用户要求另发。** 调用 `feishu_im(action="send")`，将 Markdown 放入 `content`，默认以 Card 2.0 送达。分身按 `feishu-avatar` 判断是否回复。另发时核对目标，使用机器人身份。
+- 需要分栏或交互组件时，见[自定义卡片](references/card-2.0.md)。
 - 撤回消息或发送 `@all` 前，先向用户确认。
 - 应用缺权限（`99991672`）时，将工具返回的 `consoleUrl` 提供给管理员。用户授权缺权限（`99991679`）时，引导授权用户在中控台增量授权。
