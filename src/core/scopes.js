@@ -43,6 +43,13 @@ export const PLUGIN_EXTRA_USER_SCOPES = Object.freeze([
   'offline_access',
 ]);
 
+// Feishu VC user permissions supported by the platform but missing from the lark-cli catalog.
+const VC_USER_SCOPE_ADDITIONS = Object.freeze([
+  'vc:meeting',
+  'vc:record',
+  'vc:room:readonly',
+]);
+
 /** Scope withheld from default batch user-grant when tenant review avoidance is desired. */
 export const SENSITIVE_USER_SCOPE = 'im:message.send_as_user';
 
@@ -95,7 +102,7 @@ export function normalizeCatalog(raw) {
       zh: typeof entry.zh === 'string' ? entry.zh : (entry.i18n_name?.zh_cn ?? key),
       desc: typeof entry.desc === 'string' ? entry.desc : (entry.i18n_desc?.zh_cn ?? ''),
       t: Object.freeze([...new Set(tenant)].sort()),
-      u: Object.freeze([...new Set(user)].sort()),
+      u: Object.freeze([...new Set(key === 'vc' ? [...user, ...VC_USER_SCOPE_ADDITIONS] : user)].sort()),
     });
   }
   if (Object.keys(domains).length === 0) throw new Error('Scopes catalog is empty');
