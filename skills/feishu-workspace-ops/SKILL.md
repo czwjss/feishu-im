@@ -7,7 +7,7 @@ description: 用于处理飞书日程、待办、表格数据、审批、会议�
 
 ## 怎么使用
 
-1. **选入口。** 按用户目标选基础操作或任务级工作流。办公接口用 `feishu_api`，通讯录、消息和云文档分别用 `feishu_contact`、`feishu_im`、`feishu_docs`。
+1. **选入口。** 按用户目标选基础操作或任务级工作流。办公接口用 `feishu_api`。
 2. **定位资源。** 按引用取得资源 ID。个人日程、待办、邮箱和妙记优先用 `identity="user"`。
 3. **执行操作。** 先读本地引用。接口或参数未覆盖时，再查引用末尾的补充参考或[场景索引](references/domains.md)。查询参数放 `params`，请求体放 `body`。删除或不可逆变更前确认目标并取得用户确认，调用 `DELETE` 时传入 `confirm: true`。
 4. **核对结果。** 返回 `data.items`、`has_more` 和 `page_token` 的接口可用 `pageAll: true`，其余按接口字段翻页。权限错误按工具给出的原因和补权入口处理。
