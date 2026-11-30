@@ -5,6 +5,7 @@
 | 查看某天有哪些安排 | 取得日历 ID，再查询该时段的日程实例 |
 | 查看某人何时忙 | 用参与人的 Open ID 和时间范围查忙闲 |
 | 创建日程 | 确定目标日历、标题和起止时间 |
+| 添加参会人 | 取得日历 ID、日程 ID 和参会人 Open ID |
 
 ## 查看日程
 
@@ -36,13 +37,17 @@
 {"identity":"user","method":"POST","path":"calendar/v4/calendars/<calendar_id>/events","body":{"summary":"产品评审","start_time":{"timestamp":"<开始秒级时间戳>"},"end_time":{"timestamp":"<结束秒级时间戳>"}}}
 ```
 
-从 `data.event` 核对 `event_id`、标题和时间，返回日程信息。用户要求邀请参会人时，使用该 `event_id` 和参与人的 Open ID。
+从 `data.event` 核对 `event_id`、标题和时间。用户要邀请参会人时，用返回的 `event_id` 继续[添加参会人](#添加参会人)。
+
+## 添加参会人
+
+已有日程时，确认其 `calendar_id` 和 `event_id`。用参会人的 Open ID 添加参与方。
 
 ```json
 {"identity":"user","method":"POST","path":"calendar/v4/calendars/<calendar_id>/events/<event_id>/attendees","params":{"user_id_type":"open_id"},"body":{"attendees":[{"type":"user","user_id":"<open_id>"}]}}
 ```
 
-分别核对日程创建与参会人添加结果。添加失败时，保留已创建日程的 ID，从添加步骤继续。
+核对 `data.attendees` 中的目标参会人。添加失败时保留日程 ID，后续在同一日程上继续。
 
 ## 补充参考
 

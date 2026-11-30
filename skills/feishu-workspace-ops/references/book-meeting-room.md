@@ -28,7 +28,11 @@
 {"identity":"user","method":"POST","path":"calendar/v4/calendars/<calendar_id>/events/<event_id>/attendees","body":{"attendees":[{"type":"resource","room_id":"<room_id>"}]}}
 ```
 
-会议室要求审批时，使用已知的申请原因填 `attendees[].approval_reason`。要求填写预订表单时，依据会议室配置填写 `resource_customization`。
+会议室要求审批时，使用已知的申请原因填 `attendees[].approval_reason`。
+
+### 会议室要求填写预订表单
+
+以该会议室的预订表单为准，核对必填项、字段 ID（`index_key`）和选项 ID（`option_key`）。拿到配置后，用 `attendees[].resource_customization` 提交答案，文本填 `input_content`，选项填 `options[].option_key`。当前步骤拿不到完整配置时，可引导用户在飞书日程中选中该会议室并填写表单，交付时说明仍待完成预订。
 
 ## 4. 核对结果
 

@@ -8,9 +8,7 @@
 
 上传成功后保留 `fileToken`、`identity` 和工具返回的文件链接。
 
-- 只要原文件时，交付上传结果。
-- 要把原文件放到 Wiki 时，用 `fileToken` 继续[迁入 Wiki](move-to-wiki.md)。
-- 要在线编辑时，用 `fileToken` 继续[导入在线文档](import-doc.md)。
+需要把本地文件放进 Wiki 时，按[放入 Wiki 工作流](local-file-to-wiki.md)继续。
 
 ## 补充参考
 

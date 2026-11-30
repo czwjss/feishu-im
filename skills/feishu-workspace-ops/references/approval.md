@@ -22,4 +22,8 @@
 {"identity":"user","method":"GET","path":"approval/v4/instances/<instance_code>"}
 ```
 
-按请求返回表单摘要、审批状态或当前节点。按审批定义列实例 ID 时，用 `GET approval/v4/instances`，传 `approval_code` 与毫秒级 `start_time`、`end_time`，从 `data.instance_code_list` 取实例编号。
+按请求返回表单摘要、审批状态或当前节点。
+
+## 按审批定义列实例 ID
+
+使用 `GET approval/v4/instances`，传 `approval_code` 与毫秒级 `start_time`、`end_time`，从 `data.instance_code_list` 取实例编号。

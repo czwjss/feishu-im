@@ -12,7 +12,7 @@
 
 ## 3. 按交付形式迁入
 
-保留原格式时，直接用 `fileToken` [迁入 Wiki](move-to-wiki.md)。需要在线编辑时，先用 `fileToken` [导入在线文档](import-doc.md)，再用导入结果里的文档链接或 token 迁入。
+保留原格式时，直接用 `fileToken` [迁入 Wiki](move-to-wiki.md)。需要在线编辑时，先用 `fileToken` [导入在线文档](import-doc.md)，再用 `result.url` 或 `docx:<result.token>` 作为待迁入资源（`target`）。
 
 ## 4. 核对并交付
 

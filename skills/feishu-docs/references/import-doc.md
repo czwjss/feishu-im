@@ -14,7 +14,7 @@
 
 查询示例中的 `user` 换成导入返回的 `identity`。状态看 `result.job_status`。
 
-- `0` 表示已完成。返回 `result.url`，同时说明 `result.extra` 中的截断提示（如有）。后续要迁入 Wiki 时，使用新文档链接，或将 `result.token` 作为 `docx:<token>` 交给[迁入 Wiki](move-to-wiki.md)。
+- `0` 表示已完成。返回 `result.url`，同时说明 `result.extra` 中的截断提示（如有）。需要继续操作正文时，保留 `result.token`。
 - `1` 或 `2` 表示处理中，保留 `ticket` 并查询同一任务。
 - 查询返回失败状态时，按 `result.job_error_msg` 报告原因。
 
