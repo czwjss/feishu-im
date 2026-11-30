@@ -16,6 +16,7 @@ description: 用于回复飞书消息，按当前请求和引用理解上下文�
 - 手机上优先用短段和列表。需要表格时控制在三列以内，多字段对比按对象分组。
 - 用户明确要求 @ 某人，或群聊中需要特定成员确认、补充信息或跟进时，核对对方的 `openId`，在正文写入 `<at user_id="ou_...">姓名</at>`。
 - 汇报、排查、方案对比和交付清单可按需选用[回复模板](references/templates.md)。
+- 需要分栏或交互组件时，见[自定义卡片](references/card-2.0.md)。
 
 ## 发送答复
 
@@ -26,7 +27,6 @@ description: 用于回复飞书消息，按当前请求和引用理解上下文�
 | 用户要求另发 | 核对目标后，以分身身份调用 `feishu_im(action="send", identity="user")`。 |
 
 - 调用 `feishu_im(action="send")` 时，将 Markdown 放入 `content`。工具默认以 Card 2.0 发送。
-- 需要分栏或交互组件时，见[自定义卡片](references/card-2.0.md)。
 
 ## 撤回消息
 
