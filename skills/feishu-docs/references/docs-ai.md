@@ -1,18 +1,21 @@
-# `docs_ai/v1` 原子编辑速查表
+# 编辑在线文档
 
-`feishu_docs({ action: "update", doc, command, ... })` 对应飞书 `PUT /open-apis/docs_ai/v1/documents/:document_id`：
+先[读取目标范围](read-doc.md)，确定需要改的文字或块。调用 `feishu_docs(action="update")` 时，`doc` 传文档链接或 token。
 
-| `command` | 必填参数 | 适用场景 |
+| 要做的改动 | `command` | 参数 |
 | --- | --- | --- |
-| `str_replace` | `pattern`、`content`（可选 `replaceAll`） | 精准文本替换，不破坏周围块样式（最安全首选） |
-| `append` | `content`、`format`（`markdown` \| `xml`） | 追加内容到文档末尾（自动映射 `block_insert_after` + `"-1"`） |
-| `block_insert_after` | `blockId`（`"0"` 文档头，`"-1"` 文档尾）、`content` | 在指定块后插入新内容 |
-| `block_replace` | `blockId` 或 `startBlockId`+`endBlockId`、`content` | 替换单个块或连续块范围 |
-| `block_delete` | `blockId` 或 `startBlockId`+`endBlockId` | 删除目标块（勿传 `content`） |
-| `block_move_after` | `blockId`、`srcBlockIds` | 移动已有块到目标块后 |
-| `block_copy_insert_after` | `blockId`、`srcBlockIds` | 复制已有块到目标块后 |
-| `overwrite` | `content`、`format` | 覆盖整篇正文（高风险，须用户明确同意） |
+| 替换一处明确的行内文字 | `str_replace` | `pattern`、`content` |
+| 追加到文末 | `append` | `content` |
+| 插入到指定块后 | `block_insert_after` | `blockId`、`content` |
+| 重写一个块或同级连续块 | `block_replace` | `blockId` 或起止块 ID，以及 `content` |
+| 删除指定块 | `block_delete` | `blockId` 或起止块 ID |
+| 移动或复制块到指定块后 | `block_move_after` / `block_copy_insert_after` | `blockId`、`srcBlockIds` |
+| 按用户确认的范围替换全文 | `overwrite` | `content` |
 
-## 实操提示
-- 块级命令（`block_*`）执行前先用 `fetch(detail="with-ids")` 获取最新 `blockId` 与 `revisionId`，避免并发编辑冲突。
-- 带 `#share-xxxx` 的飞书选区链接可直接传给 `fetch`，工具会自动切换为 `range` 模式仅返回选中段落。
+```json
+{"action":"update","doc":"<文档链接>","command":"str_replace","pattern":"旧文字","content":"新文字"}
+```
+
+相同文字出现多次时，定位目标块后操作。用户要替换全部匹配项时，传 `replaceAll: true`。块级操作用当前读取结果里的块 ID，起止块参数是 `startBlockId` 和 `endBlockId`。结构调整后重新读取再使用块 ID。
+
+`format` 默认是 `markdown`，写 XML 时显式传 `xml`。读取结果提供版本号时，可传入 `revisionId`。更新后读取目标范围，确认改动符合请求。
