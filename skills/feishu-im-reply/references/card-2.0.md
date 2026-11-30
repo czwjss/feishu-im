@@ -12,7 +12,7 @@
 
 ## 组装与发送
 
-1. 在 `card` 对象中设 `schema: "2.0"`，将组件放进 `body.elements`。
+1. 在 `card` 对象中设 `schema: "2.0"`，将组件放进 `body.elements`。复杂卡片设置 `config.wide_screen_mode: true`，使用飞书客户端允许的全宽布局。
 2. 用 `header.title` 放短标题，用 `markdown` 组件放结论、状态和链接。需要分栏时，把各列放入 `column_set.columns`，每列用 `elements` 装内容。
 3. 按发送场景选择身份。确认目标后，群或会话用 `chatId`，私聊可用 `openId`，引用回复用 `replyToMessageId`。
 4. 在 `card` 中传完整对象。需要富文本备用正文时，同时传 Markdown `content`，供工具在符合降级条件时使用。
@@ -27,6 +27,7 @@
   "content": "评审已通过。文档已更新，发布时间待确认。",
   "card": {
     "schema": "2.0",
+    "config": { "wide_screen_mode": true },
     "header": {
       "template": "blue",
       "title": { "tag": "plain_text", "content": "评审结果" }

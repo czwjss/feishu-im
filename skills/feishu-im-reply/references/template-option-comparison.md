@@ -20,6 +20,7 @@
 ```json
 {
   "schema": "2.0",
+  "config": { "wide_screen_mode": true },
   "header": {"template": "blue", "title": {"tag": "plain_text", "content": "方案对比"}},
   "body": {
     "elements": [
