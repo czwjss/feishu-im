@@ -85,6 +85,15 @@ async function resolveDocToken(core, docInput, { identity, signal }) {
     if (!node?.obj_token) {
       throw new FeishuError({ type: 'api', subtype: 'wiki_node_not_found', message: `无法解析知识库节点: ${ref.token}` });
     }
+    if (node.obj_type === 'file') {
+      throw new FeishuError({
+        type: 'validation',
+        subtype: 'unsupported_doc_type',
+        message: `该知识库节点挂载的是普通文件（obj_type="file"，file_token=${node.obj_token}），不支持在线文档接口；请改用 feishu_docs(action="download", target="${node.obj_token}", targetType="file", localPath="...") 下载后查看。`,
+        retryable: false,
+        hint: `Call feishu_docs(action="download", target="${node.obj_token}", targetType="file", localPath="...") instead.`,
+      });
+    }
     return { token: node.obj_token, shareBlockId: ref.shareBlockId, wikiNode: node };
   }
   return { token: ref.token, shareBlockId: ref.shareBlockId, wikiNode: null };

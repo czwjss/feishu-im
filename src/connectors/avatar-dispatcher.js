@@ -40,20 +40,37 @@ function formatClock(ms) {
     : `${pad(d.getMonth() + 1)}-${pad(d.getDate())} ${hhmmss}`;
 }
 
-export function renderAvatarBatchText(messages, imageNotes = new Map(), quotedMap = new Map()) {
+function stripAttachedImagePlaceholders(rawText, attachedKeys, allKeys = []) {
+  let out = String(rawText ?? '');
+  if (!attachedKeys?.size) return out.trim();
+  for (const key of attachedKeys) {
+    out = out
+      .replaceAll(`[图片 image_key=${key}]`, '')
+      .replaceAll(`[图片:${key}]`, '');
+  }
+  if (allKeys.length > 0 && allKeys.every((k) => attachedKeys.has(k))) {
+    out = out.replace(/\[图片\]/g, '');
+  }
+  return out.replace(/\n{3,}/g, '\n\n').trim();
+}
+
+export function renderAvatarBatchText(messages, imageNotes = new Map(), quotedMap = new Map(), attachedKeysByMsg = new Map()) {
   return messages.map((m) => {
     const who = m.senderName || m.senderId || '未知';
     const ts = formatClock(m.createTimeMs);
     const notes = imageNotes.get(m.messageId) ?? [];
+    const attached = attachedKeysByMsg.get(m.messageId);
     const quote = m.parentId ? quotedMap.get(m.parentId) : null;
     const formattedQuote = formatQuotedMessage(quote);
     const header = `[${ts ? `${ts} ` : ''}${who} · ${m.messageId}]`;
+    const cleanedText = stripAttachedImagePlaceholders(m.text, attached, m.imageKeys ?? []);
+    const mainText = cleanedText || (attached?.size || notes.length ? '' : `[${m.msgType}]`);
     const body = [
       formattedQuote,
-      m.text?.trim() || `[${m.msgType}]`,
+      mainText,
       ...notes,
     ].filter(Boolean).join('\n');
-    return `${header}\n${body}`;
+    return body ? `${header}\n${body}` : header;
   }).join('\n\n');
 }
 
@@ -71,6 +88,7 @@ export class AvatarDispatcher {
   #sendingChats = new Map();  // chatId -> in-flight avatar user-send count
   #recentSelfIds = new Map(); // chatId -> Set<messageId>
   #lastErrors = new Map();    // chatId -> latest dispatch error string
+  #userNameCache = new Map(); // openId -> { name, expiresAt }
   #paused = false;
   #disposed = false;
 
@@ -268,31 +286,67 @@ export class AvatarDispatcher {
     return sessionId;
   }
 
+  async #resolveQuotedSenderName(senderId, senderType, batch) {
+    if (!senderId) return '';
+    const app = this.#core.configStore?.app;
+    if (senderType === 'app' || (app?.botOpenId && senderId === app.botOpenId)) {
+      return app?.botName || '机器人';
+    }
+    const ownerInfo = this.#core.userAuth?.status?.()?.user;
+    const ownerOpenId = this.#store.state.ownerOpenId || ownerInfo?.openId || '';
+    if (ownerOpenId && senderId === ownerOpenId) {
+      return ownerInfo?.name || '我';
+    }
+    const fromBatch = batch.find((m) => m.senderId === senderId && m.senderName)?.senderName;
+    if (fromBatch) return fromBatch;
+    const cached = this.#userNameCache.get(senderId);
+    if (cached && this.#now() < cached.expiresAt) return cached.name;
+    let name = '';
+    try {
+      const res = await this.#core.client.request({
+        method: 'GET',
+        path: `/open-apis/contact/v3/users/${encodeURIComponent(senderId)}`,
+        params: { user_id_type: 'open_id' },
+        identity: 'user',
+      });
+      name = String(res?.data?.user?.name ?? res?.data?.user?.en_name ?? '').trim();
+    } catch {}
+    this.#userNameCache.set(senderId, { name, expiresAt: this.#now() + (name ? 10 * 60_000 : 60_000) });
+    return name;
+  }
+
   async #loadBatchQuotes(messages) {
     const quotedMap = new Map();
     const ids = [...new Set(messages.map((m) => m.parentId).filter(Boolean))].slice(0, MAX_QUOTES_PER_BATCH);
     if (!ids.length) return quotedMap;
     await Promise.all(ids.map(async (id) => {
-      const quote = await fetchQuotedMessageSummary(this.#core.client, id, { identity: 'user' });
+      const quote = await fetchQuotedMessageSummary(this.#core.client, id, {
+        identity: 'user',
+        resolveSenderName: (sid, stype) => this.#resolveQuotedSenderName(sid, stype, messages),
+      });
       if (quote) quotedMap.set(id, quote);
     }));
     return quotedMap;
   }
 
-  async #loadBatchImages(messages, quotedMap = new Map()) {
+  async #loadBatchImages(messages) {
     const imageParts = [];
     const imageNotes = new Map();
+    const attachedKeysByMsg = new Map();
     let count = 0;
 
     for (const msg of messages) {
+      const keys = msg.imageKeys ?? [];
+      if (!keys.length) continue;
       const notes = [];
-      const attach = async (messageId, key, labelPrefix = '图片') => {
+      const attached = new Set();
+      for (const key of keys) {
         if (count >= MAX_IMAGES_PER_BATCH) {
-          notes.push(`[${labelPrefix} ${key} 未附带：超过单批图片上限]`);
-          return;
+          notes.push(`[图片 image_key=${key} 未附带：超过单批图片上限]`);
+          continue;
         }
         const img = await fetchMessageImagePart(this.#core.client, {
-          messageId,
+          messageId: msg.messageId,
           imageKey: key,
           identity: 'user',
           harness: this.#harness,
@@ -300,24 +354,17 @@ export class AvatarDispatcher {
           namePrefix: 'feishu-avatar',
         });
         if (!img) {
-          notes.push(`[${labelPrefix} ${key} 未附带：拉取失败或格式不支持]`);
-          return;
+          notes.push(`[图片 image_key=${key} 未附带：拉取失败或格式不支持]`);
+          continue;
         }
         count += 1;
+        attached.add(key);
         imageParts.push(img);
-        notes.push(`[${labelPrefix}已附带为第 ${count} 张图]`);
-      };
-
-      const quote = msg.parentId ? quotedMap.get(msg.parentId) : null;
-      for (const qKey of quote?.imageKeys ?? []) {
-        await attach(quote.messageId, qKey, '引用图片');
       }
-      for (const key of msg.imageKeys ?? []) {
-        await attach(msg.messageId, key, '图片');
-      }
+      if (attached.size) attachedKeysByMsg.set(msg.messageId, attached);
       if (notes.length) imageNotes.set(msg.messageId, notes);
     }
-    return { imageParts, imageNotes };
+    return { imageParts, imageNotes, attachedKeysByMsg };
   }
 
   async #dispatchOnce(chatId) {
@@ -330,9 +377,11 @@ export class AvatarDispatcher {
 
     try {
       const sessionId = await this.#ensureWorkerSession(entry);
-      const quotedMap = await this.#loadBatchQuotes(batch);
-      const { imageParts, imageNotes } = await this.#loadBatchImages(batch, quotedMap);
-      const text = renderAvatarBatchText(batch, imageNotes, quotedMap);
+      const [{ imageParts, imageNotes, attachedKeysByMsg }, quotedMap] = await Promise.all([
+        this.#loadBatchImages(batch),
+        this.#loadBatchQuotes(batch),
+      ]);
+      const text = renderAvatarBatchText(batch, imageNotes, quotedMap, attachedKeysByMsg);
       const parts = [{ type: 'text', text }, ...imageParts];
       const digest = createHash('sha256').update(`${chatId}:${batchIds.join(',')}`).digest('hex').slice(0, 16);
       const requestId = `feishu-avatar-${digest}`;
@@ -387,7 +436,7 @@ export class AvatarDispatcher {
         ['chat', channelLabel],
         ['owner', ownerOpenId],
       ],
-      delivery: `Plain text stays internal; call \`feishu_im(action="send", identity="user", chatId="${entry.chatId}")\` to reply, or finish without calling it to stay silent (use \`identity="bot"\` only to notify Owner).`,
+      delivery: `Plain text stays internal; call \`feishu_im(action="send", identity="user", chatId="${entry.chatId}", content=...)\` to send one final Card 2.0 reply, or finish without calling it to stay silent (use \`identity="bot"\` only to notify Owner).`,
       prioritySkills: uniqueSkills,
     });
   }

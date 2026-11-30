@@ -182,6 +182,9 @@ test('avatar: active P2P polling skips muted chats, batches messages + images, a
     assert.ok(promptText.includes('发版时间定了吗'));
     assert.equal(promptText.includes('[飞书分身新消息批次]'), false);
     assert.equal(promptText.includes('feishu_im('), false);
+    // Attached direct image should NOT emit redundant "[图片]" or "[图片已附带为第 1 张图]" noise
+    assert.equal(promptText.includes('[图片已附带'), false);
+    assert.equal(promptText.includes('[图片]'), false);
     assert.equal(env.prompts[0].parts[1].type, 'image');
     assert.equal(env.prompts[0].parts[1].mediaType, 'image/png');
 
@@ -409,7 +412,8 @@ test('avatar: explicit feishu_im send records self message so poller does NOT tr
     const sid = res.sessionId;
     assert.equal(env.dispatcher.isAvatarSession(sid), true);
     const ctxText = env.dispatcher.contextForSession(sid);
-    assert.ok(ctxText.includes('feishu_im(action="send", identity="user", chatId="oc_g_tool")'));
+    assert.ok(ctxText.includes('feishu_im(action="send", identity="user", chatId="oc_g_tool", content=...)'));
+    assert.ok(ctxText.includes('Card 2.0'));
     assert.equal(ctxText.includes('[NO_REPLY]'), false);
     assert.equal(ctxText.includes('[REPLY]'), false);
 
@@ -609,6 +613,9 @@ test('avatar: quoted parentId automatically resolves CardKit 2.0 raw_card_conten
           property: {
             elements: [{ tag: 'plain_text', property: { content: '阶段 1：接口联调；阶段 2：灰度放量' } }],
           },
+        }, {
+          tag: 'img',
+          img_key: 'img_quoted_card_1',
         }],
       },
     },
@@ -624,7 +631,8 @@ test('avatar: quoted parentId automatically resolves CardKit 2.0 raw_card_conten
             items: [{
               message_id: 'om_quoted_card',
               msg_type: 'interactive',
-              sender: { id: 'cli_bot', sender_name: '小金刚' },
+              // Real Feishu GET /im/v1/messages/:id omits sender_name; owner id resolves to Owner's name
+              sender: { id: 'ou_owner', sender_type: 'user' },
               body: { content: JSON.stringify({ json_card: JSON.stringify(innerCard) }) },
             }],
           },
@@ -653,10 +661,13 @@ test('avatar: quoted parentId automatically resolves CardKit 2.0 raw_card_conten
     const res = await env.dispatcher.flush(chatId, { force: true });
     assert.equal(res.dispatched, 1);
     assert.equal(env.prompts.length, 1);
+    // Option A: quoted image stays on-demand via message_id + image_key (NOT mixed into parts)
+    assert.equal(env.prompts[0].parts.length, 1);
     const promptText = env.prompts[0].parts[0].text;
-    assert.ok(promptText.includes('> 引用 小金刚：'));
+    assert.ok(promptText.includes('> 引用 张明 (om_quoted_card)：'));
     assert.ok(promptText.includes('流式卡片演示 · 04 / 任务拆解与交付清单'));
     assert.ok(promptText.includes('阶段 1：接口联调'));
+    assert.ok(promptText.includes('[图片 image_key=img_quoted_card_1]'));
     assert.ok(promptText.includes('这是什么？'));
   } finally {
     await env.cleanup();

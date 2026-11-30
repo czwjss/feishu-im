@@ -520,7 +520,7 @@ export class UserAvatarPoller {
         continue;
       }
 
-      const { text, imageKeys, streamingCard } = extractMessageContent(msg);
+      const { text, imageKeys, streamingCard } = extractMessageContent(msg, { includeKeys: true });
 
       // Lightweight 1-2 poll deferral for bot streaming cards
       if (streamingCard && senderType === 'app') {

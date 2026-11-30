@@ -267,10 +267,12 @@ test('tools: feishu_im handles send/reply, search, P2P history, meta_data chats 
     assert.ok(lastCreate.data.content.includes('<at user_id=\\"ou_9\\">'));
     assert.equal(parseEnvelope(r1).messageId, 'om_1');
 
-    // Explicit format="markdown" must send natural post bubble, and format="text" must send plain text
-    await im.execute({ action: 'send', chatId: 'oc_1', format: 'markdown', content: '自然气泡 **加粗**' }, ctx);
-    assert.equal(lastCreate.data.msg_type, 'post');
-    assert.ok(lastCreate.data.content.includes('自然气泡 **加粗**'));
+    // format="markdown" is intentionally absent so Markdown content always defaults to Card 2.0;
+    // explicit format="text" still sends plain text.
+    await assertToolError(
+      im.execute({ action: 'send', chatId: 'oc_1', format: 'markdown', content: '自然气泡 **加粗**' }, ctx),
+      'invalid_enum',
+    );
 
     await im.execute({ action: 'send', chatId: 'oc_1', format: 'text', content: '/status' }, ctx);
     assert.equal(lastCreate.data.msg_type, 'text');
@@ -348,7 +350,12 @@ test('tools: feishu_docs combines docs_ai/v1, wiki my_library, and drive with de
   const core = createMockCore({
     request: async (req) => {
       seen.push(req);
-      if (req.path === '/open-apis/wiki/v2/spaces/get_node') return { data: { node: { obj_token: 'doxcn_real', space_id: 'sp_1' } } };
+      if (req.path === '/open-apis/wiki/v2/spaces/get_node') {
+        if (req.params?.token === 'wik_file_1') {
+          return { data: { node: { obj_token: 'box_html_1', obj_type: 'file', space_id: 'sp_1' } } };
+        }
+        return { data: { node: { obj_token: 'doxcn_real', obj_type: 'docx', space_id: 'sp_1' } } };
+      }
       if (req.path === '/open-apis/docs_ai/v1/documents/doxcn_real/fetch') return { data: { document: { document_id: 'doxcn_real', content: '# Section' } } };
       if (req.path === '/open-apis/docs_ai/v1/documents' && req.method === 'POST') return { data: { document: { document_id: 'doxcn_new' } } };
       if (req.path === '/open-apis/wiki/v2/spaces/my_library') return { data: { space_id: 'sp_my_lib' } };
@@ -374,6 +381,7 @@ test('tools: feishu_docs combines docs_ai/v1, wiki my_library, and drive with de
   const myLib = await docs.execute({ action: 'list', target: 'my_library' });
   assert.equal(parseEnvelope(myLib).spaceId, 'sp_my_lib');
 
+  await assertToolError(docs.execute({ action: 'fetch', doc: 'https://x.feishu.cn/wiki/wik_file_1' }), 'unsupported_doc_type');
   await assertToolError(docs.execute({ action: 'delete', target: 'file:box_1' }), 'confirmation_required');
 });
 

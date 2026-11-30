@@ -667,7 +667,8 @@ test('bot-channel: quoted reply auto-fetches original CardKit 2.0 raw_card_conte
               items: [{
                 message_id: 'om_card_04',
                 msg_type: 'interactive',
-                sender: { id: 'ou_bot_q', sender_name: '小金刚' },
+                // Real Feishu GET /im/v1/messages/:id omits sender_name; resolveSenderName must resolve bot name
+                sender: { id: 'ou_bot_q', sender_type: 'app' },
                 body: { content: JSON.stringify({ json_card: JSON.stringify(innerCard) }) },
               }],
             },
@@ -737,16 +738,14 @@ test('bot-channel: quoted reply auto-fetches original CardKit 2.0 raw_card_conte
     });
 
     assert.equal(prompts.length, 1);
-    // User prompt bubble stays 100% clean (no [引用消息] prefix baked into user message),
-    // while quoted card image is automatically attached as a multimodal image part.
+    // Option A: user prompt bubble stays 100% clean (no [引用消息] text and no quoted images mixed into parts).
+    // Quoted images remain accessible on demand via message_id + image_key in <quoted_message>.
+    assert.equal(prompts[0].parts.length, 1);
     assert.equal(prompts[0].parts[0].text, '这是什么');
-    assert.equal(prompts[0].parts.length, 2);
-    assert.equal(prompts[0].parts[1].type, 'image');
-    assert.equal(prompts[0].parts[1].mediaType, 'image/png');
-    assert.ok(fetchedQuotes.some((r) => r.kind === 'resource' && r.path?.message_id === 'om_card_04' && r.path?.file_key === 'img_card_1'));
+    assert.equal(fetchedQuotes.some((r) => r.kind === 'resource'), false);
     assert.ok(fetchedQuotes.some((r) => r.path === '/open-apis/im/v1/messages/om_card_04' && r.params?.card_msg_content_type === 'raw_card_content'));
 
-    // Quoted CardKit 2.0 content is injected cleanly into a concise <quoted_message> block (no duplicate reply_to or P2P name)
+    // Quoted CardKit 2.0 content is injected cleanly into <quoted_message> with resolved sender name & image_key
     const ctxText = activeContexts[0];
     assert.ok(ctxText.includes('<quoted_message from="小金刚" message_id="om_card_04">'));
     assert.ok(ctxText.includes('流式卡片演示 · 04 / 任务拆解与交付清单'));

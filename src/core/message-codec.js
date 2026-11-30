@@ -297,7 +297,11 @@ export function extractMessageContent(msg, { includeKeys = false } = {}) {
  * so CardKit 2.0 `json_card` bodies are returned and unwrapped cleanly.
  * Returns `null` on any fetch/parse failure so callers degrade gracefully.
  */
-export async function fetchQuotedMessageSummary(client, messageId, { identity = 'bot', maxChars = 1200 } = {}) {
+export async function fetchQuotedMessageSummary(client, messageId, {
+  identity = 'bot',
+  maxChars = 1200,
+  resolveSenderName = null,
+} = {}) {
   const id = typeof messageId === 'string' ? messageId.trim() : '';
   if (!id || typeof client?.request !== 'function') return null;
   try {
@@ -312,11 +316,19 @@ export async function fetchQuotedMessageSummary(client, messageId, { identity = 
     const { text, imageKeys } = extractMessageContent(item, { includeKeys: true });
     const cleanText = text ? text.slice(0, maxChars) : '';
     if (!cleanText) return null;
+    const senderId = item.sender?.id ?? '';
+    const senderType = item.sender?.sender_type ?? '';
+    let senderName = item.sender?.sender_name ?? item.sender?.name ?? '';
+    if (!senderName && senderId && typeof resolveSenderName === 'function') {
+      try {
+        senderName = String(await resolveSenderName(senderId, senderType) ?? '').trim();
+      } catch {}
+    }
     return {
       messageId: id,
       msgType: item.msg_type ?? 'unknown',
-      senderId: item.sender?.id ?? '',
-      senderName: item.sender?.sender_name ?? item.sender?.name ?? '',
+      senderId,
+      senderName,
       text: cleanText,
       imageKeys,
     };
@@ -419,8 +431,11 @@ export function renderFeishuSystemContext({
 
 export function formatQuotedMessage(quote) {
   if (!quote?.text) return '';
+  const hasMedia = Boolean(quote.imageKeys?.length)
+    || quote.msgType === 'file' || quote.msgType === 'audio' || quote.msgType === 'media';
   const who = quote.senderName ? ` ${quote.senderName}` : '';
+  const idTag = hasMedia && quote.messageId ? ` (${quote.messageId})` : '';
   const lines = quote.text.split(/\r?\n/);
-  if (lines.length === 1) return `> 引用${who}：${lines[0]}`;
-  return [`> 引用${who}：`, ...lines.map((line) => `> ${line}`)].join('\n');
+  if (lines.length === 1) return `> 引用${who}${idTag}：${lines[0]}`;
+  return [`> 引用${who}${idTag}：`, ...lines.map((line) => `> ${line}`)].join('\n');
 }

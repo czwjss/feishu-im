@@ -10,7 +10,6 @@ import { mkdir, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { ACCESS_MODES, BRANDS } from '../core/store.js';
 import {
-  fetchMessageImagePart,
   fetchQuotedMessageSummary,
   sanitizeCardMarkdown,
   sniffImageMediaType,
@@ -20,7 +19,6 @@ import { isPlaceholderTitle } from './session-router.js';
 import { TurnStreamManager } from './turn-stream.js';
 
 const MAX_INBOUND_IMAGE_BYTES = 10 * 1024 * 1024;
-const MAX_QUOTED_IMAGES = 4;
 const STREAM_CHUNK_FALLBACK_LIMIT = 3_500;
 const POSITIVE_TITLE_CACHE_MS = 10 * 60_000;
 const NEGATIVE_TITLE_CACHE_MS = 2 * 60_000;
@@ -87,6 +85,7 @@ export class BotConnector {
   #submitChains = new Map(); // chatId -> Promise (serializes prompt submission only, not turn completion)
   #resetTimes = new Map(); // chatId -> creation time of its latest /new
   #titleCache = new Map();   // chatId -> { title, expiresAt }
+  #userNameCache = new Map(); // openId -> { name, expiresAt }
 
   constructor({
     core,
@@ -448,7 +447,7 @@ export class BotConnector {
             }
           }
         } catch {}
-        textLines.push(`[图片: ${res.fileKey}]`);
+        textLines.push(`[图片 image_key=${res.fileKey}]`);
       } else if (res.type === 'file') {
         try {
           const buf = await this.#channel.downloadResource(res.fileKey, 'file');
@@ -466,6 +465,26 @@ export class BotConnector {
     const joined = textLines.join('\n').trim();
     if (joined) parts.unshift({ type: 'text', text: joined });
     return parts.length ? parts : [{ type: 'text', text: '(空消息)' }];
+  }
+
+  async #resolveSenderName(senderId, senderType, { botOpenId = '', botName = '', knownSenderId = '', knownSenderName = '' } = {}) {
+    if (!senderId) return '';
+    if (senderType === 'app' || (botOpenId && senderId === botOpenId)) return botName || '机器人';
+    if (knownSenderId && senderId === knownSenderId && knownSenderName) return knownSenderName;
+    const cached = this.#userNameCache.get(senderId);
+    if (cached && Date.now() < cached.expiresAt) return cached.name;
+    let name = '';
+    try {
+      const res = await this.#core.client.request({
+        method: 'GET',
+        path: `/open-apis/contact/v3/users/${encodeURIComponent(senderId)}`,
+        params: { user_id_type: 'open_id' },
+        identity: 'bot',
+      });
+      name = String(res?.data?.user?.name ?? res?.data?.user?.en_name ?? '').trim();
+    } catch {}
+    this.#userNameCache.set(senderId, { name, expiresAt: Date.now() + (name ? 10 * 60_000 : 60_000) });
+    return name;
   }
 
   #enqueueSubmit(chatId, fn) {
@@ -524,34 +543,28 @@ export class BotConnector {
       });
 
       const replyToId = msg.replyToMessageId || msg.raw?.message?.parent_id || '';
+      const senderDisplayName = msg.senderName || (msg.chatType === 'p2p' ? resolvedTitle : '');
+      const botName = this.#channel?.botIdentity?.name ?? app?.botName ?? '';
       const [parts, quoted] = await Promise.all([
         this.#prepareInboundParts(msg),
-        replyToId ? fetchQuotedMessageSummary(this.#core?.client, replyToId, { identity: 'bot' }) : Promise.resolve(null),
-      ]);
-
-      // Auto-attach quoted message images (≤4, ≤10MB) so the model sees referenced screenshots
-      // immediately without an extra tool turn; failures degrade gracefully to read_image fallback.
-      if (quoted?.imageKeys?.length) {
-        const quotedImages = await Promise.all(
-          quoted.imageKeys.slice(0, MAX_QUOTED_IMAGES).map((imageKey) => fetchMessageImagePart(this.#core?.client, {
-            messageId: quoted.messageId,
-            imageKey,
+        replyToId
+          ? fetchQuotedMessageSummary(this.#core?.client, replyToId, {
             identity: 'bot',
-            harness: this.#harness,
-            maxBytes: MAX_INBOUND_IMAGE_BYTES,
-            namePrefix: 'feishu-quote',
-          })),
-        );
-        for (const img of quotedImages) {
-          if (img) parts.push(img);
-        }
-      }
+            resolveSenderName: (sid, stype) => this.#resolveSenderName(sid, stype, {
+              botOpenId,
+              botName,
+              knownSenderId: msg.senderId,
+              knownSenderName: senderDisplayName,
+            }),
+          })
+          : Promise.resolve(null),
+      ]);
 
       const sourceMeta = {
         chatId: msg.chatId,
         chatType: msg.chatType,
         senderId: msg.senderId,
-        senderName: msg.senderName || (msg.chatType === 'p2p' ? resolvedTitle : ''),
+        senderName: senderDisplayName,
         messageId: msg.messageId,
         replyToMessageId: replyToId,
         threadId: msg.threadId,

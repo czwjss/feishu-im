@@ -233,9 +233,9 @@ export function createImTool({ core, harness = null, avatarSendTracker = null })
         replyToMessageId: { type: 'string', description: '回复目标消息 message_id（send 时使用）。' },
         replyInThread: { type: 'boolean', description: 'send 时是否以话题形式回复。' },
         // Send options
-        format: { type: 'string', enum: ['card', 'markdown', 'text', 'image', 'file'], default: 'card', description: 'send 格式，默认 card（Card 2.0 卡片，飞书拒绝时自动降级为 post 富文本）；显式传 markdown 发自然气泡、text 发纯文本、image/file 发附件。' },
-        content: { type: 'string', description: 'send 消息文本/Markdown 内容。' },
-        title: { type: 'string', description: '可选消息标题（markdown/card）。' },
+        format: { type: 'string', enum: ['card', 'text', 'image', 'file'], default: 'card', description: 'send 格式，默认 card（Card 2.0 卡片，content 直接支持 Markdown 渲染，飞书拒绝时自动降级为 post 富文本）；仅在特殊需要纯文本或附件时传 text / image / file。' },
+        content: { type: 'string', description: 'send 消息文本/Markdown 内容（format=card 时自动渲染为卡片 Markdown）。' },
+        title: { type: 'string', description: '可选卡片标题（format=card 时使用）。' },
         card: { type: 'object', additionalProperties: true, description: '可选完整 Card 2.0 JSON 对象（format=card 时优先使用）。' },
         cardColor: { type: 'string', description: '快捷卡片头部配色（blue/green/orange/red/grey）。' },
         filePath: { type: 'string', description: '本地图片/文件路径（send 且 format=image/file 时必填）。' },
@@ -313,13 +313,6 @@ export function createImTool({ core, harness = null, avatarSendTracker = null })
           }
           msgType = 'text';
           payloadContent = JSON.stringify({ text: normalizeMentions(text) });
-        } else if (format === 'markdown') {
-          if (!text.trim()) throw new FeishuError({ type: 'validation', subtype: 'missing_param', message: '消息内容不能为空' });
-          if (text.length > MAX_SEND_TEXT_LENGTH) {
-            throw new FeishuError({ type: 'validation', subtype: 'text_too_long', message: `消息超过 ${MAX_SEND_TEXT_LENGTH} 字符上限` });
-          }
-          msgType = 'post';
-          payloadContent = buildPostMarkdownContent(text, args.title);
         } else {
           const card = args.card;
           if (!card && !text.trim()) {
