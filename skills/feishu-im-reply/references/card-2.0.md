@@ -58,6 +58,7 @@
 
 ## 布局与组件
 
+- 用加粗区分正文小节。状态可用 `<font color='green'>已完成</font>`、`<font color='red'>阻塞</font>` 或 `<font color='grey'>待确认</font>` 标记。
 - 短信息用分栏，长内容用纵向分组。
 - 将 `table` 放在 `body.elements` 根层级。需要表单时，将 `form` 放在折叠面板之外。
 - 材料入口用 Markdown 链接，业务操作用已接入回调的交互组件。
@@ -73,6 +74,7 @@
 
 ## 补充参考
 
+- [飞书 Card 2.0 富文本规范](https://open.feishu.cn/document/feishu-cards/card-json-v2-components/content-components/rich-text)
 - [卡片组件总览](https://open.feishu.cn/document/uAjLw4CM/ukzMukzMukzM/feishu-cards/card-json-v2-components/component-json-v2-overview)
 - [卡片顶栏](https://open.feishu.cn/document/uAjLw4CM/ukzMukzMukzM/feishu-cards/card-json-v2-components/content-components/title)
 - [普通文本](https://open.feishu.cn/document/uAjLw4CM/ukzMukzMukzM/feishu-cards/card-json-v2-components/content-components/plain-text)

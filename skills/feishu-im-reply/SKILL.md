@@ -13,9 +13,8 @@ description: 用于回复飞书消息，按当前请求和引用理解上下文�
 ## 组织答复
 
 - 首句给结论、当前状态或所需确认。简单问答用一到三句，复杂内容按要点分组。
-- 手机上优先用短段和列表。需要表格时控制在三列以内，多字段对比按对象分组。
+- 手机上优先用短段和列表，用加粗区分小节。需要表格时控制在三列以内，多字段对比按对象分组。
 - 用户明确要求 @ 某人，或群聊中需要特定成员确认、补充信息或跟进时，核对对方的 `openId`，在正文写入 `<at user_id="ou_...">姓名</at>`。
-- 汇报、排查、方案对比和交付清单可按需选用[回复模板](references/templates.md)。
 - 需要分栏或交互组件时，见[自定义卡片](references/card-2.0.md)。
 
 ## 发送答复
@@ -25,6 +24,15 @@ description: 用于回复飞书消息，按当前请求和引用理解上下文�
 | 当前机器人会话 | 直接输出 Markdown，由插件以 CardKit 流式卡片送达。 |
 | 当前分身会话 | 参照 `feishu-avatar` 技能，决定回复、静默或转交授权本人。 |
 | 用户要求另发 | 核对目标后，将 Markdown 放入 `content`，以分身身份调用 `feishu_im(action="send", identity="user")`。工具默认以 Card 2.0 发送。 |
+
+## 回复模板
+
+| 场景 | 模板 |
+| --- | --- |
+| 汇报进度、总结会议或文档 | [进展与总结](references/template-progress-summary.md) |
+| 说明故障影响、处理进度或核验结果 | [故障排查](references/template-troubleshooting.md) |
+| 比较方案并给出建议或待确认项 | [方案对比](references/template-option-comparison.md) |
+| 说明交付结果、产物和待办事项 | [交付清单](references/template-delivery-checklist.md) |
 
 ## 处理权限不足
 
