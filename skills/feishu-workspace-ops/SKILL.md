@@ -23,6 +23,7 @@ description: 用于处理飞书日程、待办、表格数据、审批、会议�
 | 审批 | 查待审批事项、实例 ID 和单据详情 | [审批](references/approval.md) |
 | 会议与妙记 | 按会议号查记录、获取妙记信息或逐字稿 | [会议与妙记](references/meetings.md) |
 | 邮件 | 列邮件、读取邮件详情 | [邮件](references/mail.md) |
+| 资源管理 | 删除办公资源 | 用户确认后，用 `feishu_api` 调用对应的 `DELETE` 接口并传入 `confirm: true`。 |
 
 ## 任务级工作流
 
