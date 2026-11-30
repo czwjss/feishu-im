@@ -17,3 +17,7 @@
 ```
 
 将查询示例的 `user` 换成迁入操作返回的 `identity`。查询结果的 `task.move_result` 给出迁入状态。状态为 `0` 时，使用该项的 `node.node_token` 定位迁入后的节点。失败时按 `status_msg` 报告原因。上传完成后保留原文件 token，后续从迁入或任务查询继续。
+
+## 补充参考
+
+[飞书迁入 Wiki 接口及错误码](https://open.feishu.cn/document/ukTMukTMukTM/uUDN04SN0QjL1QDN/wiki-v2/space-node/move_docs_to_wiki.md)

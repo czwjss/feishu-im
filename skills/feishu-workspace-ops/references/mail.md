@@ -20,4 +20,6 @@
 
 从 `data.message` 读取主题、发件人和正文。总结时优先用返回的纯文本正文。若只有元信息，说明正文当前不可用，并根据工具返回的错误或提示处理。
 
+## 补充参考
+
 [飞书邮件详情](https://open.feishu.cn/document/uAjLw4CM/ukTMukTMukTM/reference/mail-v1/user_mailbox-message/get.md)

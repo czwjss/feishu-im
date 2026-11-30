@@ -7,3 +7,7 @@
 - [审批（Approval v4）](approval.md)
 - [妙记 & 会议（Minutes / VC v1）](meetings.md)
 - [邮箱（Mail v1）](mail.md)
+
+## 补充参考
+
+场景引用未覆盖所需接口或参数时，从[飞书开放平台文档索引](https://open.feishu.cn/llms.txt)定位对应接口，再核对调用身份、参数和返回字段。

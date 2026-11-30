@@ -17,3 +17,7 @@
 - `0` 表示已完成。返回 `result.url`，同时说明 `result.extra` 中的截断提示（如有）。后续要迁入 Wiki 时，使用新文档链接，或将 `result.token` 作为 `docx:<token>` 交给[迁入 Wiki](move-to-wiki.md)。
 - `1` 或 `2` 表示处理中，保留 `ticket` 并查询同一任务。
 - 查询返回失败状态时，按 `result.job_error_msg` 报告原因。
+
+## 补充参考
+
+[飞书导入支持的格式及限制](https://open.feishu.cn/document/uAjLw4CM/ukTMukTMukTM/reference/drive-v1/import_task/import-user-guide.md) · [导入任务状态](https://open.feishu.cn/document/server-docs/docs/drive-v1/import_task/get.md)

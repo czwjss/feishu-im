@@ -10,7 +10,7 @@
 {"identity":"user","method":"POST","path":"vc/v1/rooms/search","body":{"keyword":"<会议室或地点关键词>","search_level_name":true}}
 ```
 
-从 `data.rooms` 取名称、容量和 `room_id`。已知 `room_id` 时直接查忙闲。搜索有下一页时，把返回的 `page_token` 放进下一次请求的 `body.page_token`。[搜索会议室](https://open.feishu.cn/document/uAjLw4CM/ukTMukTMukTM/reference/vc-v1/room/search.md)
+从 `data.rooms` 取名称、容量和 `room_id`。已知 `room_id` 时直接查忙闲。搜索有下一页时，把返回的 `page_token` 放进下一次请求的 `body.page_token`。
 
 ## 2. 查目标时段的忙闲
 
@@ -18,7 +18,7 @@
 {"identity":"user","method":"POST","path":"calendar/v4/freebusy/list","body":{"room_id":"<room_id>","time_min":"<带时区的开始时间>","time_max":"<带时区的结束时间>"}}
 ```
 
-查询成功后，检查忙碌区间是否与目标时段重叠。有多个符合条件的会议室时，按用户给出的偏好筛选。仍无法唯一确定时，列出候选及其差异。没有空闲会议室时，给出已查到的可用候选时段或如实反馈无可用结果。[查询会议室忙闲](https://open.feishu.cn/document/quickly-build-a-feishu-calendar-schedule/step-4-view-user-or-conference-room-schedule-freebusy)
+查询成功后，检查忙碌区间是否与目标时段重叠。有多个符合条件的会议室时，按用户给出的偏好筛选。仍无法唯一确定时，列出候选及其差异。没有空闲会议室时，给出已查到的可用候选时段或如实反馈无可用结果。
 
 ## 3. 把会议室加入日程
 
@@ -28,7 +28,7 @@
 {"identity":"user","method":"POST","path":"calendar/v4/calendars/<calendar_id>/events/<event_id>/attendees","body":{"attendees":[{"type":"resource","room_id":"<room_id>"}]}}
 ```
 
-会议室要求审批时，使用已知的申请原因填 `attendees[].approval_reason`。要求填写预订表单时，依据会议室配置填写 `resource_customization`。[添加会议室资源](https://open.feishu.cn/document/uAjLw4CM/ukTMukTMukTM/reference/calendar-v4/calendar-event-attendee/create.md)
+会议室要求审批时，使用已知的申请原因填 `attendees[].approval_reason`。要求填写预订表单时，依据会议室配置填写 `resource_customization`。
 
 ## 4. 核对结果
 
@@ -40,4 +40,9 @@
 | `needs_action` | 报告预订处理中，有明确审批信息时说明待审批 |
 | `decline` 或接口报错 | 报告预订失败及原因。日程已创建时保留原 `event_id`，后续在该日程上继续 |
 
-[参与方查询与状态](https://open.feishu.cn/document/server-docs/calendar-v4/calendar-event-attendee/list.md)
+## 补充参考
+
+- [搜索会议室](https://open.feishu.cn/document/uAjLw4CM/ukTMukTMukTM/reference/vc-v1/room/search.md)
+- [查询会议室忙闲](https://open.feishu.cn/document/quickly-build-a-feishu-calendar-schedule/step-4-view-user-or-conference-room-schedule-freebusy)
+- [添加会议室资源](https://open.feishu.cn/document/uAjLw4CM/ukTMukTMukTM/reference/calendar-v4/calendar-event-attendee/create.md)
+- [参与方查询与状态](https://open.feishu.cn/document/server-docs/calendar-v4/calendar-event-attendee/list.md)

@@ -44,4 +44,6 @@
 
 分别核对日程创建与参会人添加结果。添加失败时，保留已创建日程的 ID，从添加步骤继续。
 
+## 补充参考
+
 [飞书忙闲查询](https://open.feishu.cn/document/uAjLw4CM/ukTMukTMukTM/reference/calendar-v4/freebusy/list.md)
