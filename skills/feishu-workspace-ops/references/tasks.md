@@ -1,15 +1,33 @@
-# 任务（Task v2）
+# 待办任务
 
-- 列我的任务：`GET /open-apis/task/v2/tasks`（`params: { completed: false, user_id_type: "open_id" }`）
-- 创建任务：`POST /open-apis/task/v2/tasks`
-  - `body`：`{ summary, description, due: { timestamp, is_all_day }, members: [{ id, type: "user", role: "assignee" }] }`
-- 更新/完成任务：`PATCH /open-apis/task/v2/tasks/:task_guid`（`body: { task: { completed_at }, update_fields: ["completed_at"] }`）
-- 列任务清单：`GET /open-apis/task/v2/tasklists`
+## 查我的任务或任务清单
 
-## 查我的未完成待办
+查看我的未完成任务时，显式传 `completed: false`。
 
 ```json
 {"identity":"user","method":"GET","path":"task/v2/tasks","params":{"completed":false,"user_id_type":"open_id"},"pageAll":true}
 ```
 
-从返回的 `items` 读取任务。若 `hasMore=true`，沿用查询条件，把 `nextPageToken` 填到 `params.page_token` 继续。按截止时间汇总时，保留用户指定的范围，并把未设截止时间的任务单列（如果用户也要看这些任务）。任务截止时间的时间戳单位是毫秒。
+从 `items` 读取任务。若 `hasMore=true`，沿用查询条件，将 `nextPageToken` 填到 `params.page_token` 后续查。按截止时间筛选时以用户指定的日期范围为准，截止时间使用毫秒级时间戳。
+
+查清单本身用 `GET task/v2/tasklists`。按名称匹配后保存清单 GUID，后续查询清单内任务时用该 GUID。
+
+## 创建任务
+
+标题填 `summary`。有截止时间时填 `due.timestamp`，有负责人时用其 Open ID 填 `members`。
+
+```json
+{"identity":"user","method":"POST","path":"task/v2/tasks","params":{"user_id_type":"open_id"},"body":{"summary":"提交评审材料","due":{"timestamp":"<截止毫秒时间戳>","is_all_day":false},"members":[{"id":"<open_id>","type":"user","role":"assignee"}]}}
+```
+
+从 `data.task` 核对标题、负责人和截止时间，保存任务 `guid`。
+
+## 完成任务
+
+用已定位的任务 GUID 指定目标，并限定更新字段。
+
+```json
+{"identity":"user","method":"PATCH","path":"task/v2/tasks/<task_guid>","body":{"task":{"completed_at":"<完成时间的毫秒时间戳>"},"update_fields":["completed_at"]}}
+```
+
+核对返回的任务和完成时间。

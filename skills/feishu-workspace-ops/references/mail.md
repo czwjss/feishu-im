@@ -1,4 +1,23 @@
-# 邮箱（Mail v1）
+# 邮件
 
-- 查邮件列表：`GET /open-apis/mail/v1/user_mailboxes/me/messages`
-- 读邮件详情：`GET /open-apis/mail/v1/user_mailboxes/me/messages/:message_id`
+## 列出当前用户的邮件
+
+用 `identity="user"` 访问 `me` 邮箱。先取得邮件 ID，再按需读取对应详情。
+
+```json
+{"identity":"user","method":"GET","path":"mail/v1/user_mailboxes/me/messages","params":{"page_size":20}}
+```
+
+`data.items` 是邮件 ID 列表。若 `data.has_more=true`，将 `data.page_token` 放到下一次请求的 `params.page_token`。已知邮件 ID 时直接查详情。
+
+## 读取邮件详情
+
+将邮件 ID 作为路径段使用，有特殊字符时先做 URL 编码。
+
+```json
+{"identity":"user","method":"GET","path":"mail/v1/user_mailboxes/me/messages/<message_id>"}
+```
+
+从 `data.message` 读取主题、发件人和正文。总结时优先用返回的纯文本正文。若只有元信息，说明正文当前不可用，并根据工具返回的错误或提示处理。
+
+[飞书邮件详情](https://open.feishu.cn/document/uAjLw4CM/ukTMukTMukTM/reference/mail-v1/user_mailbox-message/get.md)
