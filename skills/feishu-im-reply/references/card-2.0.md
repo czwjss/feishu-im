@@ -59,6 +59,7 @@
 
 ## 布局与组件
 
+- 顶栏和正文标签用文字。数据用关键数字或简表呈现。
 - 用加粗区分正文小节。状态可用 `<font color='green'>已完成</font>`、`<font color='red'>阻塞</font>` 或 `<font color='grey'>待确认</font>` 标记。
 - 短信息用分栏，长内容用纵向分组。
 - 将 `table` 放在 `body.elements` 根层级。需要表单时，将 `form` 放在折叠面板之外。
@@ -81,7 +82,6 @@
 - [普通文本](https://open.feishu.cn/document/uAjLw4CM/ukzMukzMukzM/feishu-cards/card-json-v2-components/content-components/plain-text)
 - [图片](https://open.feishu.cn/document/uAjLw4CM/ukzMukzMukzM/feishu-cards/card-json-v2-components/content-components/image)
 - [表格](https://open.feishu.cn/document/uAjLw4CM/ukzMukzMukzM/feishu-cards/card-json-v2-components/content-components/table)
-- [图表](https://open.feishu.cn/document/uAjLw4CM/ukzMukzMukzM/feishu-cards/card-json-v2-components/content-components/chart)
 - [分割线](https://open.feishu.cn/document/uAjLw4CM/ukzMukzMukzM/feishu-cards/card-json-v2-components/content-components/divider)
 - [分栏](https://open.feishu.cn/document/uAjLw4CM/ukzMukzMukzM/feishu-cards/card-json-v2-components/containers/column-set)
 - [折叠面板](https://open.feishu.cn/document/uAjLw4CM/ukzMukzMukzM/feishu-cards/card-json-v2-components/containers/collapsible-panel)
