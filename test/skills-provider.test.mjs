@@ -54,7 +54,8 @@ test('skills: provider discovers 4 bundled skills and supports custom override +
     assert.ok(bundledList.every((s) => s.rank === BUNDLED_RANK && s.source === 'bundled'));
 
     const imDef = await bundledEntry.provider.get(bundledList.find((s) => s.name === 'feishu-im-reply'), {});
-    assert.ok(imDef.content.includes('## 排版与模板'));
+    const imMarkdown = await readFile(imDef.path, 'utf8');
+    assert.equal(imDef.content, parseSkillMarkdown(imMarkdown).body);
     assert.equal(imDef.resourceBase.kind, 'directory');
 
     // 2. Custom skill overrides bundled `feishu-im-reply` at rank 350 and triggers invalidate()
