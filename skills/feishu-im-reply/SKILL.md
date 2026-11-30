@@ -24,7 +24,7 @@ description: 用于回复飞书消息，按当前请求和引用理解上下文�
 | 当前分身会话 | 按 `feishu-avatar` 判断是否回复 | 回复时用 Card 2.0 |
 | 用户要求另发 | 核对目标后，以机器人身份调用 `feishu_im(action="send")` | Card 2.0 |
 
-- 调用 `feishu_im(action="send")` 发送答复时，将 Markdown 放入 `content`，省略 `format` 即可。
+- 调用 `feishu_im(action="send")` 时，将 Markdown 放入 `content`。工具默认以 Card 2.0 发送。
 - 需要分栏或交互组件时，见[自定义卡片](references/card-2.0.md)。
 
 ## 提及成员与撤回消息
