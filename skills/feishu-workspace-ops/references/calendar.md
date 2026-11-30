@@ -46,4 +46,4 @@
 
 ## 补充参考
 
-[飞书忙闲查询](https://open.feishu.cn/document/uAjLw4CM/ukTMukTMukTM/reference/calendar-v4/freebusy/list.md)
+- [飞书忙闲查询](https://open.feishu.cn/document/uAjLw4CM/ukTMukTMukTM/reference/calendar-v4/freebusy/list.md)
