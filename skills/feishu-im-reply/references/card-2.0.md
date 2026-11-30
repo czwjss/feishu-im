@@ -2,22 +2,25 @@
 
 ## 选择发送参数
 
-| 需求 | 做法 |
+用 `feishu_im(action="send")` 发送。按场景选择身份，按目标填写 `chatId`（会话）、`openId`（私聊对象）或 `replyToMessageId`（引用回复）。
+
+| 需求 | 参数 |
 | --- | --- |
-| 仅需段落、列表或链接 | 将 Markdown 放入 `content`，由工具生成默认卡片。 |
-| 需要独立标题或主题色 | 在 `content` 基础上加 `title` 或 `cardColor`。 |
-| 需要分栏、表格或交互组件 | 组装完整对象放入 `card`。 |
+| Markdown 正文 | 将正文传入 `content`。 |
+| 标题或配色 | 在 `content` 基础上加 `title` 或 `cardColor`。颜色可选 `blue`、`green`、`orange`、`red`、`grey`。 |
+| 自定义布局 | 将完整 Card 2.0 对象传入 `card`。同时传 `content` 可提供富文本备用正文。 |
 
-用 `feishu_im(action="send")` 发送自定义卡片。
+## 编写布局
 
-## 组装与发送
+- 设 `schema: "2.0"`，将组件放入 `body.elements`。复杂卡片设 `config.wide_screen_mode: true`。
+- 用 `header.title` 写简短文字标题，用 `header.template` 设置配色。
+- 先写结论，再按要点分组。用加粗区分小节，用文字标明状态，可用 `<font color='green'>已完成</font>` 突出状态。
+- 短内容用分栏，设 `flex_mode: "stretch"` 让窄屏自动纵向排列。长内容用纵向分组。
+- 数据用关键数字或简表。将 `table` 放在 `body.elements` 根层级。
+- 材料用 Markdown 链接，内嵌图片用已上传的 `img_...` key。审批和提问使用插件生成的交互卡片。
+- 将卡片 JSON 控制在 30 KB 内。长材料保留结论和行动项，再附全文链接。
 
-1. 在 `card` 对象中设 `schema: "2.0"`，将组件放进 `body.elements`。复杂卡片设置 `config.wide_screen_mode: true`，使用飞书客户端允许的全宽布局。
-2. 用 `header.title` 放短标题，用 `markdown` 组件放结论、状态和链接。需要分栏时，把各列放入 `column_set.columns`，每列用 `elements` 装内容。
-3. 按发送场景选择身份。确认目标后，群或会话用 `chatId`，私聊可用 `openId`，引用回复用 `replyToMessageId`。
-4. 在 `card` 中传完整对象。需要富文本备用正文时，同时传 Markdown `content`，供工具在符合降级条件时使用。
-
-以下是另发分栏卡片的参数示例。
+## 发送示例
 
 ```json
 {
@@ -37,7 +40,7 @@
         { "tag": "markdown", "content": "**评审已通过**" },
         {
           "tag": "column_set",
-          "flex_mode": "none",
+          "flex_mode": "stretch",
           "columns": [
             {
               "tag": "column",
@@ -57,22 +60,10 @@
 }
 ```
 
-## 布局与组件
+## 核对结果
 
-- 顶栏和正文标签用文字。数据用关键数字或简表呈现。
-- 用加粗区分正文小节。状态可用 `<font color='green'>已完成</font>`、`<font color='red'>阻塞</font>` 或 `<font color='grey'>待确认</font>` 标记。
-- 短信息用分栏，长内容用纵向分组。
-- 将 `table` 放在 `body.elements` 根层级。需要表单时，将 `form` 放在折叠面板之外。
-- 材料入口用 Markdown 链接。审批和提问交互由插件生成对应卡片。
-- 内嵌图片用飞书已上传的 `img_...` key。需要把本地图片作为图片消息发送时，用 `format="image"` 并提供 `filePath`。
-- 将单张卡片 JSON 控制在 30 KB 内。长内容在卡片里放结论和行动项，并附完整材料链接。
-
-快捷 `cardColor` 可用 `blue`、`green`、`orange`、`red`、`grey`。自定义卡片可在 `header.template` 中设置顶栏颜色。
-
-## 核对发送结果
-
-- 用 `messageId` 核对消息，按 `msgType` 区分卡片（`interactive`）和富文本（`post`）。
-- 遇到超时或连接异常时，先查目标会话是否收到，再决定是否重试。
+- 用返回的 `messageId` 核对消息。`msgType` 为 `interactive` 表示卡片，为 `post` 表示富文本。
+- 遇到超时或连接异常，先查目标会话的送达情况，再决定是否重试。
 
 ## 补充参考
 
