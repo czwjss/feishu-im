@@ -16,6 +16,6 @@
 {"action":"update","doc":"<文档链接>","command":"str_replace","pattern":"旧文字","content":"新文字"}
 ```
 
-相同文字出现多次时，定位目标块后操作。用户要替换全部匹配项时，传 `replaceAll: true`。块级操作用当前读取结果里的块 ID，起止块参数是 `startBlockId` 和 `endBlockId`。结构调整后重新读取再使用块 ID。
+相同文字出现多次且只改其中一处时，读取目标块的完整内容，用该块的 ID 执行 `block_replace`，保留块内其余内容。用户要替换全部匹配项时，传 `replaceAll: true`。块级操作用当前读取结果里的块 ID，起止块参数是 `startBlockId` 和 `endBlockId`。结构调整后重新读取再使用块 ID。
 
-`format` 默认是 `markdown`，写 XML 时显式传 `xml`。读取结果提供版本号时，可传入 `revisionId`。更新后读取目标范围，确认改动符合请求。
+`format` 默认是 `markdown`，写 XML 时显式传 `xml`。读取结果提供版本号时，可传入 `revisionId`。遇到版本冲突时，重新读取目标范围，再基于最新内容修改。更新后复读改动处，确认结果符合请求。

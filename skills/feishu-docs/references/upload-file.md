@@ -6,4 +6,8 @@
 {"action":"upload","localPath":"report.html","destination":"folder:<云盘文件夹 token>"}
 ```
 
-拿到 `fileToken` 后，可返回工具给出的文件链接。需要放到指定 Wiki 页面下时，保留这个 token，继续[迁入 Wiki](move-to-wiki.md)。需要转成在线文档时，继续[导入在线文档](import-doc.md)。
+上传成功后保留 `fileToken`、`identity` 和工具返回的文件链接。
+
+- 只要原文件时，交付上传结果。
+- 要把原文件放到 Wiki 时，用 `fileToken` 继续[迁入 Wiki](move-to-wiki.md)。
+- 要在线编辑时，用 `fileToken` 继续[导入在线文档](import-doc.md)。

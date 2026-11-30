@@ -9,7 +9,11 @@
 指定云盘位置时，`destination` 传文件夹原始 token。拿到 `ticket` 后沿用同一调用身份查询。
 
 ```json
-{"action":"task","taskKind":"import","taskId":"<ticket>"}
+{"action":"task","taskKind":"import","taskId":"<ticket>","identity":"user"}
 ```
 
-`result.job_status=0` 时返回结果里的新文档链接，并说明接口返回的截断提示（如有）。状态 `1` 或 `2` 表示处理中，其余状态按返回的失败原因报告。用户要把在线文档放入 Wiki 时，把新文档链接交给[迁入 Wiki](move-to-wiki.md)。
+查询示例中的 `user` 换成导入返回的 `identity`。状态看 `result.job_status`。
+
+- `0` 表示已完成。返回 `result.url`，同时说明 `result.extra` 中的截断提示（如有）。后续要迁入 Wiki 时，使用新文档链接，或将 `result.token` 作为 `docx:<token>` 交给[迁入 Wiki](move-to-wiki.md)。
+- `1` 或 `2` 表示处理中，保留 `ticket` 并查询同一任务。
+- 查询返回失败状态时，按 `result.job_error_msg` 报告原因。

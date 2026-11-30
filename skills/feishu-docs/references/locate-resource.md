@@ -13,4 +13,4 @@
 
 有完整链接时可直接传链接。搜索和列目录收到下一页游标时，用 `pageToken` 继续查找。
 
-Wiki 的 `inspect` 返回 `node.space_id`、`node.node_token`、`node.obj_type` 和 `node.obj_token`。列子节点用前两项。确认是在线文档后，可将 Wiki 链接交给[读取文档](read-doc.md)。确认是原文件后，把 `obj_token` 交给[下载原文件](download-file.md)。有同名结果时，按所在目录或链接确认目标。
+Wiki 的 `inspect` 返回 `node.space_id`、`node.node_token`、`node.obj_type` 和 `node.obj_token`。列子节点时，将 `space_id` 填到 `spaceId`，将 `node_token` 填到 `target`（带 `wiki:` 前缀）。`obj_type=docx` 时用原 Wiki 链接[读正文](read-doc.md)。`obj_type=file` 时，用 `obj_token` [下载原文件](download-file.md)。云表格和多维表格按各自的办公流程读取内容。有同名结果时，按所在目录或链接确认目标。
