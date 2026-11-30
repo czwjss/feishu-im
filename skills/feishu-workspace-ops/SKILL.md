@@ -7,10 +7,10 @@ description: 用于处理飞书日程、待办、表格数据、审批、会议�
 
 ## 使用规则
 
-- **优先本地引用。** 接口或参数未覆盖时，再查引用末尾的补充参考或[场景索引](references/domains.md)。
-- **按接口参数调用。** 使用 `feishu_api`，查询参数放 `params`，请求体放 `body`。个人日程、待办、邮箱和妙记优先用 `identity="user"`。
-- **高风险操作先确认。** 删除或不可逆变更前核对目标并取得用户确认，调用 `DELETE` 时传入 `confirm: true`。
-- **按实际结果交付。** 返回 `data.items`、`has_more` 和 `page_token` 的接口可用 `pageAll: true`，其余按接口字段翻页。权限错误按工具给出的原因和补权入口处理。
+- **查本地引用。** 遇到未覆盖的接口或参数时，查引用末尾的补充参考或[场景索引](references/domains.md)。
+- **准备调用。** 用 `feishu_api`，查询参数放 `params`，请求体放 `body`。个人日程、待办、邮箱和妙记优先用 `identity="user"`。
+- **确认高风险操作。** 删除或不可逆变更前，核对目标并取得用户确认。调用 `DELETE` 时传入 `confirm: true`。
+- **核对结果。** 接口返回 `data.items`、`data.has_more` 和 `data.page_token` 时可用 `pageAll: true`，其余按接口字段翻页。遇到权限错误时，按工具提供的原因和补权入口处理。
 
 ## 基础操作
 
