@@ -207,3 +207,59 @@ test('auth-user: Device Flow login, local scope pre-flight, coalesced loss-proof
     await rm(dir, { recursive: true, force: true });
   }
 });
+
+test('auth-user: dense authorization links keep a browser fallback and use a short QR when available', async () => {
+  const verificationUrl = 'https://accounts.feishu.cn/verify';
+  const completeUrl = `${verificationUrl}?request=${'a'.repeat(650)}`;
+  let shortUrl = verificationUrl;
+  let qrFails = false;
+  const scanUrls = [];
+  const auth = new UserAuthService({
+    configStore: {
+      app: { appId: 'cli_example', brand: 'feishu' },
+      resolveSecret: async () => 'test-secret',
+    },
+    tokenStore: { document: null },
+    fetchImpl: async (url) => {
+      if (url.endsWith('/lark-cli/apis/scopes.json')) return { ok: false };
+      return {
+        ok: true,
+        status: 200,
+        text: async () => JSON.stringify({
+          device_code: 'test-device',
+          user_code: 'CODE',
+          verification_uri_complete: completeUrl,
+          verification_uri: shortUrl,
+        }),
+      };
+    },
+    qrCodeImpl: async (url) => {
+      scanUrls.push(url);
+      if (qrFails) throw new Error('QR failed');
+      return 'data:image/png;base64,QR';
+    },
+  });
+  try {
+    const { login } = await auth.beginLogin();
+    assert.equal(login.qrUrl, completeUrl);
+    assert.equal(login.qrDataUrl, 'data:image/png;base64,QR');
+    assert.equal(login.qrNeedsUserCode, true);
+    assert.equal(login.userCode, 'CODE');
+
+    shortUrl = '';
+    const { login: browserOnly } = await auth.beginLogin();
+    assert.equal(browserOnly.state, 'pending');
+    assert.equal(browserOnly.qrUrl, completeUrl);
+    assert.equal(browserOnly.qrDataUrl, null);
+
+    shortUrl = verificationUrl;
+    qrFails = true;
+    const { login: qrFailed } = await auth.beginLogin();
+    assert.equal(qrFailed.state, 'pending');
+    assert.equal(qrFailed.qrUrl, completeUrl);
+    assert.equal(qrFailed.qrDataUrl, null);
+    assert.deepEqual(scanUrls, [verificationUrl, verificationUrl]);
+  } finally {
+    auth.dispose();
+  }
+});

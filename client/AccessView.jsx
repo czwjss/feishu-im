@@ -496,7 +496,10 @@ export function AccessView({ connection, snapshot, onRefresh, onNotify }) {
           <div className="fim-qr">
             {userAuth.login.qrDataUrl && <img src={userAuth.login.qrDataUrl} alt="用户授权二维码" />}
             <div className="fim-stack" style={{ gap: 8 }}>
-              <strong style={{ fontSize: 13.5 }}>飞书扫码授权</strong>
+              <strong style={{ fontSize: 13.5 }}>{userAuth.login.qrDataUrl ? '飞书扫码授权' : '在浏览器完成授权'}</strong>
+              {userAuth.login.qrDataUrl && userAuth.login.qrNeedsUserCode && (
+                <span className="fim-muted">扫码后输入下方确认码。</span>
+              )}
               {userAuth.login.userCode && <span className="fim-muted">确认码：<code>{userAuth.login.userCode}</code></span>}
               <div className="fim-row">
                 {userAuth.login.qrUrl && (

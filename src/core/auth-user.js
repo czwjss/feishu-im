@@ -240,6 +240,7 @@ export class UserAuthService {
         state: this.#loginSession.state,
         qrUrl: this.#loginSession.qrUrl,
         qrDataUrl: this.#loginSession.qrDataUrl,
+        qrNeedsUserCode: this.#loginSession.qrNeedsUserCode,
         userCode: this.#loginSession.userCode,
         expireAt: this.#loginSession.expireAt,
         error: this.#loginSession.error,
@@ -422,8 +423,20 @@ export class UserAuthService {
       });
     }
 
-    const qrUrl = data.verification_uri_complete || data.verification_uri;
-    const qrDataUrl = await this.#qrCodeImpl(qrUrl);
+    const verificationUrl = cleanStr(data.verification_uri);
+    const completeUrl = cleanStr(data.verification_uri_complete);
+    const userCode = cleanStr(data.user_code);
+    const qrUrl = completeUrl || verificationUrl;
+    const qrNeedsUserCode = Boolean(verificationUrl && userCode && (!completeUrl || completeUrl.length > 600));
+    const scanUrl = qrNeedsUserCode ? verificationUrl : qrUrl;
+    let qrDataUrl = null;
+    if (scanUrl && scanUrl.length <= 600) {
+      try {
+        qrDataUrl = await this.#qrCodeImpl(scanUrl);
+      } catch {
+        // Keep the browser verification link available if QR generation fails.
+      }
+    }
     const expiresIn = Number(data.expires_in) || 240;
     const intervalSec = Math.max(2, Number(data.interval) || 5);
     const controller = new AbortController();
@@ -434,7 +447,8 @@ export class UserAuthService {
       controller,
       qrUrl,
       qrDataUrl,
-      userCode: cleanStr(data.user_code),
+      qrNeedsUserCode,
+      userCode,
       expireAt: this.#now() + expiresIn * 1000,
       error: null,
     };
