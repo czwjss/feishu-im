@@ -16,6 +16,7 @@
 - 用 `header.title` 写简短文字标题，用 `header.template` 设置配色。
 - 先写结论，再按要点分组。用加粗区分小节，用文字标明状态，可用 `<font color='green'>已完成</font>` 突出状态。
 - 短内容用分栏，设 `flex_mode: "stretch"` 让窄屏自动纵向排列。长内容用纵向分组。
+- 用 `collapsible_panel` 收起评审细节、日志摘要或备注，设 `expanded: false` 默认折叠。结论和行动项放在面板外。
 - 数据用关键数字或简表。将 `table` 放在 `body.elements` 根层级。
 - 材料用 Markdown 链接，内嵌图片用已上传的 `img_...` key。
 - 将卡片 JSON 控制在 30 KB 内。长材料保留结论和行动项，再附全文链接。
@@ -54,6 +55,16 @@
               "width": "auto",
               "elements": [{ "tag": "markdown", "content": "**待确认**\n\n发布时间。" }]
             }
+          ]
+        },
+        {
+          "tag": "collapsible_panel",
+          "expanded": false,
+          "header": {
+            "title": { "tag": "plain_text", "content": "评审细节" }
+          },
+          "elements": [
+            { "tag": "markdown", "content": "- 已核对消息发送权限。\n- 私聊和群聊各验证了一条测试消息。" }
           ]
         },
         { "tag": "hr" },
