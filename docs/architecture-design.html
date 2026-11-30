@@ -1277,7 +1277,7 @@
             <text x="195" y="196" font-family="sans-serif" font-size="11" fill="#52657a">SKILL.md + references/docs-ai.md</text>
 
             <text x="44" y="218">├─ feishu-workspace-ops/</text>
-            <text x="235" y="218" font-family="sans-serif" font-size="11" fill="#52657a">SKILL.md + domains.md</text>
+            <text x="235" y="218" font-family="sans-serif" font-size="11" fill="#52657a">SKILL.md + 场景与任务引用</text>
 
             <text x="44" y="240">└─ feishu-avatar/</text>
             <text x="195" y="240" font-family="sans-serif" font-size="11" fill="#52657a">显式调 feishu_im / 静默跳过 / 转交主人</text>
@@ -1613,9 +1613,9 @@ const SKILLS = [
     "id": "feishu-workspace-ops",
     "kind": "内置高内聚",
     "badge": "b-teal",
-    "desc": "飞书泛办公域 OpenAPI 实战指南：调用日历、任务、多维表格、电子表格、审批、会议、妙记、邮箱等其余业务域（配套 domains.md 速查表）。",
+    "desc": "按基础操作和任务工作流组织飞书日程、待办、表格数据、审批、会议记录和邮件的操作指引。",
     "when": "操作日历、多维表格、电子表格、审批、任务、邮箱、妙记、会议、OKR 时。",
-    "sample": "---\nname: feishu-workspace-ops\ndescription: 飞书泛办公域 OpenAPI 实战指南：调用日历、任务、多维表格、电子表格、审批、会议、妙记、邮箱等其余业务域。\n---\n\n## 高效调用流程\n1. 高频接口先读 `references/domains.md` 速查表；其余读 `https://open.feishu.cn/llms.txt`（文档链接加 `.md` 可拿 Markdown）。\n2. 统一通过 `feishu_api` 传入 `/open-apis/...` 相对路径调用，标准列表接口可开 `pageAll: true` 自动翻页。\n3. 个人日程/任务/邮箱/妙记优先 `identity=\"user\"`；执行 `DELETE` 或不可逆变更前先确认。"
+    "sample": "---\nname: feishu-workspace-ops\ndescription: 用于处理飞书日程、待办、表格数据、审批、会议记录和邮件等办公事项。\n---\n\n## 使用规则\n- 先查对应场景或任务的引用，未覆盖时按需查官方资料。\n- 使用 `feishu_api`，按引用确定调用身份、资源和参数。\n- 删除或不可逆变更前，核对目标和范围并取得用户确认。"
   },
   {
     "id": "feishu-avatar",
