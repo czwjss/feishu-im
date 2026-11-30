@@ -77,3 +77,7 @@
 **待补充**
 - 请测试负责人提供一条可公开的群聊样例，用于补齐验收示例。
 ```
+
+## 补充参考
+
+- [飞书 Card 2.0 富文本规范](https://open.feishu.cn/document/feishu-cards/card-json-v2-components/content-components/rich-text)
