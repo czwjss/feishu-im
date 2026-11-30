@@ -43,7 +43,13 @@ export const PLUGIN_EXTRA_USER_SCOPES = Object.freeze([
   'offline_access',
 ]);
 
-// Feishu VC user permissions supported by the platform but missing from the lark-cli catalog.
+// Feishu VC permissions supported by the platform but missing from the lark-cli catalog.
+const VC_TENANT_SCOPE_ADDITIONS = Object.freeze([
+  'vc:meeting',
+  'vc:report:readonly',
+  'vc:room:readonly',
+]);
+
 const VC_USER_SCOPE_ADDITIONS = Object.freeze([
   'vc:meeting',
   'vc:record',
@@ -98,11 +104,13 @@ export function normalizeCatalog(raw) {
     if (!isStringArray(tenant) || !isStringArray(user)) {
       throw new Error(`Invalid scope entry for domain "${key}"`);
     }
+    const tenantScopes = key === 'vc' ? [...tenant, ...VC_TENANT_SCOPE_ADDITIONS] : tenant;
+    const userScopes = key === 'vc' ? [...user, ...VC_USER_SCOPE_ADDITIONS] : user;
     domains[key] = Object.freeze({
       zh: typeof entry.zh === 'string' ? entry.zh : (entry.i18n_name?.zh_cn ?? key),
       desc: typeof entry.desc === 'string' ? entry.desc : (entry.i18n_desc?.zh_cn ?? ''),
-      t: Object.freeze([...new Set(tenant)].sort()),
-      u: Object.freeze([...new Set(key === 'vc' ? [...user, ...VC_USER_SCOPE_ADDITIONS] : user)].sort()),
+      t: Object.freeze([...new Set(tenantScopes)].sort()),
+      u: Object.freeze([...new Set(userScopes)].sort()),
     });
   }
   if (Object.keys(domains).length === 0) throw new Error('Scopes catalog is empty');
