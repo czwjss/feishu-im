@@ -22,12 +22,14 @@
 
 ## 发送示例
 
+另发评审结果时，替换目标 `chatId`、评审内容和材料链接。让备用正文 `content` 保留结论、待确认项、行动项和链接。
+
 ```json
 {
   "action": "send",
   "identity": "user",
   "chatId": "oc_example",
-  "content": "评审已通过。文档已更新，发布时间待确认。",
+  "content": "评审已通过，文档已更新，发布时间待确认。\n\n**下一步** 发布负责人确认窗口后更新发布日程。\n\n[查看评审记录](https://example.com/review-notes)",
   "card": {
     "schema": "2.0",
     "config": { "wide_screen_mode": true },
@@ -37,7 +39,7 @@
     },
     "body": {
       "elements": [
-        { "tag": "markdown", "content": "**评审已通过**" },
+        { "tag": "markdown", "content": "<font color='green'>评审已通过</font>，发布窗口待确认。" },
         {
           "tag": "column_set",
           "flex_mode": "stretch",
@@ -45,15 +47,17 @@
             {
               "tag": "column",
               "width": "auto",
-              "elements": [{ "tag": "markdown", "content": "**已完成**\n文档更新" }]
+              "elements": [{ "tag": "markdown", "content": "**已完成**\n\n评审文档已更新。" }]
             },
             {
               "tag": "column",
               "width": "auto",
-              "elements": [{ "tag": "markdown", "content": "**待确认**\n发布时间" }]
+              "elements": [{ "tag": "markdown", "content": "**待确认**\n\n发布时间。" }]
             }
           ]
-        }
+        },
+        { "tag": "hr" },
+        { "tag": "markdown", "content": "**下一步** 发布负责人确认窗口后更新发布日程。\n\n[查看评审记录](https://example.com/review-notes)" }
       ]
     }
   }
