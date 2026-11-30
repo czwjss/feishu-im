@@ -23,7 +23,6 @@
 ```json
 {
   "schema": "2.0",
-  "config": { "width_mode": "fill" },
   "header": {"template": "blue", "title": {"tag": "plain_text", "content": "交付清单"}},
   "body": {
     "elements": [

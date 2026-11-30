@@ -12,7 +12,7 @@
 
 ## 编写布局
 
-- 设 `schema: "2.0"`，将组件放入 `body.elements`。复杂卡片设 `config.width_mode: "fill"`，适配聊天区可用宽度。
+- 设 `schema: "2.0"`，将组件放入 `body.elements`。卡片默认用普通宽度。单行内容普遍较长、需要更多横向空间时，设 `config.width_mode: "fill"`。
 - 用 `header.title` 写简短文字标题，用 `header.template` 设置配色。
 - 先写结论，再按要点分组。用加粗区分小节，用文字标明状态，可用 `<font color='green'>已完成</font>` 突出状态。
 - 短内容用分栏，设 `flex_mode: "stretch"` 让窄屏自动纵向排列。长内容用纵向分组。
@@ -33,7 +33,6 @@
   "content": "评审已通过，文档已更新，发布时间待确认。\n\n**下一步** 发布负责人确认窗口后更新发布日程。\n\n[查看评审记录](https://example.com/review-notes)",
   "card": {
     "schema": "2.0",
-    "config": { "width_mode": "fill" },
     "header": {
       "template": "blue",
       "title": { "tag": "plain_text", "content": "评审结果 · 参考示例" }
