@@ -36,7 +36,7 @@
     "config": { "wide_screen_mode": true },
     "header": {
       "template": "blue",
-      "title": { "tag": "plain_text", "content": "评审结果" }
+      "title": { "tag": "plain_text", "content": "评审结果 · 参考示例" }
     },
     "body": {
       "elements": [
