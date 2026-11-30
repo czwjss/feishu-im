@@ -18,11 +18,11 @@ description: 用于回复飞书消息，按当前请求和引用理解上下文�
 
 ## 发送答复
 
-| 场景 | 做法 | 默认送达 |
-| --- | --- | --- |
-| 当前机器人会话 | 直接输出 Markdown | CardKit 流式卡片 |
-| 当前分身会话 | 按 `feishu-avatar` 判断是否回复 | 回复时用 Card 2.0 |
-| 用户要求另发 | 核对目标后，以分身身份调用 `feishu_im(action="send", identity="user")` | Card 2.0 |
+| 场景 | 做法 |
+| --- | --- |
+| 当前机器人会话 | 直接输出 Markdown，由插件以 CardKit 流式卡片送达。 |
+| 当前分身会话 | 按 `feishu-avatar` 判断是否回复。 |
+| 用户要求另发 | 核对目标后，以分身身份调用 `feishu_im(action="send", identity="user")`。 |
 
 - 调用 `feishu_im(action="send")` 时，将 Markdown 放入 `content`。工具默认以 Card 2.0 发送。
 - 需要分栏或交互组件时，见[自定义卡片](references/card-2.0.md)。
