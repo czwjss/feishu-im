@@ -22,7 +22,7 @@
 ```json
 {
   "schema": "2.0",
-  "config": { "wide_screen_mode": true },
+  "config": { "width_mode": "fill" },
   "header": {"template": "orange", "title": {"tag": "plain_text", "content": "故障排查"}},
   "body": {
     "elements": [

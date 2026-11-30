@@ -23,7 +23,7 @@
 ```json
 {
   "schema": "2.0",
-  "config": { "wide_screen_mode": true },
+  "config": { "width_mode": "fill" },
   "header": {"template": "green", "title": {"tag": "plain_text", "content": "进展与总结"}},
   "body": {
     "elements": [
