@@ -311,7 +311,9 @@ test('tools: feishu_im handles send/reply, search, P2P history, meta_data chats 
       ['interactive', 'om_parent', true, 'user'],
       ['post', 'om_parent', true, 'user'],
     ]);
-    assert.equal(parseEnvelope(fallback).msgType, 'post');
+    const fallbackResult = parseEnvelope(fallback);
+    assert.equal(fallbackResult.msgType, 'post');
+    assert.match(fallbackResult.summary, /飞书拒绝了卡片，已改用富文本（post）/);
 
     const searchRes = await im.execute({ action: 'search', query: '发布窗口', concise: true }, ctx);
     const sEnv = parseEnvelope(searchRes);

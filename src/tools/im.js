@@ -236,7 +236,7 @@ export function createImTool({ core, harness = null, avatarSendTracker = null })
         format: { type: 'string', enum: ['card', 'text', 'image', 'file'], default: 'card', description: 'send 格式，默认 card（Card 2.0 卡片，content 直接支持 Markdown 渲染，飞书拒绝时自动降级为 post 富文本）；仅在特殊需要纯文本或附件时传 text / image / file。' },
         content: { type: 'string', description: 'send 消息文本/Markdown 内容（format=card 时自动渲染为卡片 Markdown）。' },
         title: { type: 'string', description: '可选卡片标题（format=card 时使用）。' },
-        card: { type: 'object', additionalProperties: true, description: '可选完整 Card 2.0 JSON 对象（format=card 时优先使用）。' },
+        card: { type: 'object', additionalProperties: true, description: '可选完整 Card 2.0 JSON 对象（format=card 时优先使用）。按官方组件定义填写字段。默认用普通宽度，仅当默认宽度会让应保持在一行的内容换行时，才设 config.width_mode="fill"。' },
         cardColor: { type: 'string', description: '快捷卡片头部配色（blue/green/orange/red/grey）。' },
         filePath: { type: 'string', description: '本地图片/文件路径（send 且 format=image/file 时必填）。' },
         fileName: { type: 'string', description: '上传文件展示名称。' },
@@ -417,11 +417,12 @@ export function createImTool({ core, harness = null, avatarSendTracker = null })
           if (isAvatarUserSend && data.message_id && sentChatId) {
             await avatarSendTracker.recordSelfMessage?.(sentChatId, data.message_id);
           }
+          const summary = args.replyToMessageId
+            ? `已回复消息 ${args.replyToMessageId}（message_id=${data.message_id ?? 'unknown'}）`
+            : `已发送 ${msgType} 消息（message_id=${data.message_id ?? 'unknown'}）`;
           return renderToolResult(
             { ok: true, action: 'send', identity, msgType, messageId: data.message_id, chatId: data.chat_id ?? target?.receive_id, threadId: args.replyToMessageId ? data.thread_id : undefined },
-            args.replyToMessageId
-              ? `已回复消息 ${args.replyToMessageId}（message_id=${data.message_id ?? 'unknown'}）`
-              : `已发送 ${msgType} 消息（message_id=${data.message_id ?? 'unknown'}）`,
+            msgType === 'post' ? `飞书拒绝了卡片，已改用富文本（post）。${summary}` : summary,
           );
         } finally {
           if (guardChatId) avatarSendTracker.releaseSelfSend?.(guardChatId);
