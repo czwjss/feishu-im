@@ -343,7 +343,7 @@ test('console RPC handles binding.list/set and skill.manage CRUD + bindings', as
     });
     assert.equal(readBundled.ok, true);
     assert.equal(readBundled.value.skill.source, 'bundled');
-    assert.ok(readBundled.value.skill.files.some((entry) => entry.file === 'references/template-progress-summary.md'));
+    assert.ok(readBundled.value.skill.files.some((entry) => entry.file === 'references/message-context.md'));
 
     const savedSkill = await env.handler(RPC_METHODS.SKILL_MANAGE, {
       action: 'save',

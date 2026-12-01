@@ -75,7 +75,7 @@ test('skills: provider discovers 4 bundled skills and supports custom override +
     assert.equal(rawPreferred.source, 'custom');
     assert.ok(rawPreferred.content.includes('Custom body'));
 
-    const ref = 'references/template-progress-summary.md';
+    const ref = 'references/message-context.md';
     const refPath = join(customDir, 'feishu-im-reply', ref);
     const bundled = await manager.readRaw('feishu-im-reply', { prefer: 'bundled' });
     assert.equal(await readFile(refPath, 'utf8'), bundled.files.find((entry) => entry.file === ref).content);
