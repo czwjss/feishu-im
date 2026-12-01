@@ -302,6 +302,21 @@ test('tools: feishu_im handles send/reply, search, P2P history, meta_data chats 
         },
       }),
     }).find((tool) => tool.name === 'feishu_im');
+    await assertToolError(fallbackIm.execute({
+      action: 'send',
+      identity: 'user',
+      replyToMessageId: 'om_parent',
+      content: '备用正文',
+      card: { body: { schema: '2.0', elements: [{ tag: 'markdown', content: '结果' }] } },
+    }, ctx), 'invalid_card_schema');
+    await assertToolError(fallbackIm.execute({
+      action: 'send',
+      identity: 'user',
+      replyToMessageId: 'om_parent',
+      card: { schema: '2.0', elements: [{ tag: 'markdown', content: '结果' }] },
+    }, ctx), 'invalid_card_body');
+    assert.equal(attempts.length, 0);
+
     const fallback = await fallbackIm.execute({
       action: 'send', identity: 'user', replyToMessageId: 'om_parent', replyInThread: true, content: '照常回复',
     }, ctx);
