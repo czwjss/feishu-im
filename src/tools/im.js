@@ -61,24 +61,12 @@ const READ_ACTIONS = new Set(['chats', 'members', 'search', 'history', 'get', 'r
 
 function buildCardContent(content, { title = '', color = 'blue' } = {}) {
   if (content && typeof content === 'object') {
-    if (content.schema !== '2.0') {
-      throw new FeishuError({
-        type: 'validation',
-        subtype: 'invalid_card_schema',
-        message: '自定义卡片须在 card 顶层设置 schema: "2.0"，与 body 同级。',
-      });
-    }
-    if (!Array.isArray(content.body?.elements)) {
-      throw new FeishuError({
-        type: 'validation',
-        subtype: 'invalid_card_body',
-        message: '自定义卡片须将组件数组放在 card.body.elements。',
-      });
-    }
     const clone = structuredClone(content);
-    for (const el of clone.body.elements) {
-      if (el?.tag === 'markdown' && typeof el.content === 'string') {
-        el.content = sanitizeCardMarkdown(el.content);
+    if (Array.isArray(clone?.body?.elements)) {
+      for (const el of clone.body.elements) {
+        if (el?.tag === 'markdown' && typeof el.content === 'string') {
+          el.content = sanitizeCardMarkdown(el.content);
+        }
       }
     }
     return JSON.stringify(clone);
@@ -248,7 +236,7 @@ export function createImTool({ core, harness = null, avatarSendTracker = null })
         format: { type: 'string', enum: ['card', 'text', 'image', 'file'], default: 'card', description: 'send 格式，默认 card。仅传 Markdown content 时，由工具生成 Card 2.0，飞书拒绝后可降级为 post 富文本。传入自定义 card 时，飞书拒绝后直接返回错误。纯文本或附件用 text / image / file。' },
         content: { type: 'string', description: 'send 消息文本/Markdown 内容（format=card 时自动渲染为卡片 Markdown）。' },
         title: { type: 'string', description: '可选卡片标题（format=card 时使用）。' },
-        card: { type: 'object', additionalProperties: true, description: '可选完整 Card 2.0 JSON 对象（format=card 时优先使用）。顶层设置 schema="2.0"，与 body 同级，组件数组放入 body.elements。默认用普通宽度，仅当默认宽度会让应保持在一行的内容换行时，才设 config.width_mode="fill"。' },
+        card: { type: 'object', additionalProperties: true, description: '可选完整 Card 2.0 JSON 对象（format=card 时优先使用）。按官方组件定义填写字段。默认用普通宽度，仅当默认宽度会让应保持在一行的内容换行时，才设 config.width_mode="fill"。' },
         cardColor: { type: 'string', description: '快捷卡片头部配色（blue/green/orange/red/grey）。' },
         filePath: { type: 'string', description: '本地图片/文件路径（send 且 format=image/file 时必填）。' },
         fileName: { type: 'string', description: '上传文件展示名称。' },
