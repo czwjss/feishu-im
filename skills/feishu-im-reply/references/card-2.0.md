@@ -26,7 +26,7 @@
 
 ## 发送示例
 
-示例组合了顶栏、状态色、分栏、折叠面板和分割线。按实际内容选择、组合或扩展组件，并替换发送目标和材料链接。
+这张发布评审卡用顶栏标明主题，分栏展示发布范围和待确认项，表格汇总验收结果，折叠面板收纳核验细节。按实际内容组合组件，并替换发送目标和材料链接。
 
 ```json
 {
@@ -41,7 +41,7 @@
     },
     "body": {
       "elements": [
-        { "tag": "markdown", "content": "<font color='green'>评审已通过</font>，发布窗口待确认。" },
+        { "tag": "markdown", "content": "<font color='green'>评审通过</font>，可以进入试点发布。\n\n**下一步** 发布负责人周四 16:00 前确认上线窗口，再更新发布日程。" },
         {
           "tag": "column_set",
           "flex_mode": "stretch",
@@ -49,13 +49,28 @@
             {
               "tag": "column",
               "width": "auto",
-              "elements": [{ "tag": "markdown", "content": "**已完成**\n\n评审文档已更新。" }]
+              "elements": [{ "tag": "markdown", "content": "**发布范围**\n\n客服群和运营群先行试点。" }]
             },
             {
               "tag": "column",
               "width": "auto",
-              "elements": [{ "tag": "markdown", "content": "**待确认**\n\n发布时间。" }]
+              "elements": [{ "tag": "markdown", "content": "**待确认**\n\n上线窗口和当班联系人。" }]
             }
+          ]
+        },
+        { "tag": "hr" },
+        { "tag": "markdown", "content": "**验收记录**" },
+        {
+          "tag": "table",
+          "page_size": 3,
+          "columns": [
+            { "name": "check", "display_name": "核验项", "data_type": "text" },
+            { "name": "result", "display_name": "结果", "data_type": "text" }
+          ],
+          "rows": [
+            { "check": "发送权限", "result": "通过" },
+            { "check": "私聊与群聊送达", "result": "通过" },
+            { "check": "试点群回退", "result": "演练通过" }
           ]
         },
         {
@@ -65,11 +80,10 @@
             "title": { "tag": "plain_text", "content": "评审细节" }
           },
           "elements": [
-            { "tag": "markdown", "content": "- 已核对消息发送权限。\n- 私聊和群聊各验证了一条测试消息。" }
+            { "tag": "markdown", "content": "- 用试用账号验证私聊和群聊各一条，客户端均显示卡片正文。\n- 关闭测试群的试点开关后，验证新消息停止触发，其他群正常。" }
           ]
         },
-        { "tag": "hr" },
-        { "tag": "markdown", "content": "**下一步** 发布负责人确认窗口后更新发布日程。\n\n[查看评审记录](https://example.com/review-notes)" }
+        { "tag": "markdown", "content": "[查看评审记录](https://example.com/review-notes) · [查看试点回退步骤](https://example.com/pilot-rollback)" }
       ]
     }
   }
