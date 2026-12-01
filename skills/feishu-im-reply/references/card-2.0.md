@@ -12,15 +12,17 @@
 
 ## 编写布局
 
-- 在 `card` 顶层设置 `schema: "2.0"`，与 `body` 同级。将组件数组放入 `body.elements`，按官方组件文档选用字段。
-- 默认用普通宽度。短行、常规段落和列表沿用默认布局。仅当默认宽度会让应保持在一行的内容换行时，设 `config.width_mode: "fill"`。不确定时用默认宽度。
-- 用 `header.title` 写简短文字标题，用 `header.template` 设置配色。
-- 先写结论，再按要点分组。用加粗区分小节，用文字标明状态，可用 `<font color='green'>已完成</font>` 突出状态。
-- 短内容用分栏，设 `flex_mode: "stretch"` 让窄屏自动纵向排列。长内容用纵向分组。
-- 用 `collapsible_panel` 收起评审细节、日志摘要或备注，设 `expanded: false` 默认折叠。结论和行动项放在面板外。
-- 数据用关键数字或简表。将 `table` 放在 `body.elements` 根层级。
-- 材料用 Markdown 链接，内嵌图片用已上传的 `img_...` key。
-- 将卡片 JSON 控制在 30 KB 内。长材料保留结论和行动项，再附全文链接。
+| 用途 | 做法 |
+| --- | --- |
+| 卡片结构 | 在 `card` 顶层设置 `schema: "2.0"`，与 `body` 同级。将组件数组放入 `body.elements`，按官方组件文档选用字段。 |
+| 卡片宽度 | 默认用普通宽度。短行、常规段落和列表沿用默认布局。仅当默认宽度会让应保持在一行的内容换行时，设 `config.width_mode: "fill"`。不确定时用默认宽度。 |
+| 顶栏 | 用 `header.title` 写简短文字标题，用 `header.template` 设置配色。 |
+| 正文与状态 | 先写结论，再按要点分组。用加粗区分小节，用文字标明状态，可用 `<font color='green'>已完成</font>` 突出状态。 |
+| 分栏 | 短内容用分栏，设 `flex_mode: "stretch"` 让窄屏自动纵向排列。长内容用纵向分组。 |
+| 折叠面板 | 用 `collapsible_panel` 收起评审细节、日志摘要或备注，设 `expanded: false` 默认折叠。结论和行动项放在面板外。 |
+| 数据与表格 | 数据用关键数字或简表。将 `table` 放在 `body.elements` 根层级。 |
+| 链接与图片 | 材料用 Markdown 链接，内嵌图片用已上传的 `img_...` key。 |
+| 卡片大小 | 将卡片 JSON 控制在 30 KB 内。长材料保留结论和行动项，再附全文链接。 |
 
 ## 发送示例
 
