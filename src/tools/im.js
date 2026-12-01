@@ -233,7 +233,7 @@ export function createImTool({ core, harness = null, avatarSendTracker = null })
         replyToMessageId: { type: 'string', description: '回复目标消息 message_id（send 时使用）。' },
         replyInThread: { type: 'boolean', description: 'send 时是否以话题形式回复。' },
         // Send options
-        format: { type: 'string', enum: ['card', 'text', 'image', 'file'], default: 'card', description: 'send 格式，默认 card（Card 2.0 卡片，content 直接支持 Markdown 渲染，飞书拒绝时自动降级为 post 富文本）；仅在特殊需要纯文本或附件时传 text / image / file。' },
+        format: { type: 'string', enum: ['card', 'text', 'image', 'file'], default: 'card', description: 'send 格式，默认 card。仅传 Markdown content 时，由工具生成 Card 2.0，飞书拒绝后可降级为 post 富文本。传入自定义 card 时，飞书拒绝后直接返回错误。纯文本或附件用 text / image / file。' },
         content: { type: 'string', description: 'send 消息文本/Markdown 内容（format=card 时自动渲染为卡片 Markdown）。' },
         title: { type: 'string', description: '可选卡片标题（format=card 时使用）。' },
         card: { type: 'object', additionalProperties: true, description: '可选完整 Card 2.0 JSON 对象（format=card 时优先使用）。按官方组件定义填写字段。默认用普通宽度，仅当默认宽度会让应保持在一行的内容换行时，才设 config.width_mode="fill"。' },
@@ -377,13 +377,14 @@ export function createImTool({ core, harness = null, avatarSendTracker = null })
           try {
             res = await send(msgType, payloadContent);
           } catch (err) {
-            const isBusinessCardReject = msgType === 'interactive'
+            const canFallbackToPost = msgType === 'interactive'
+              && !args.card
               && Boolean(text.trim())
               && err instanceof FeishuError
               && err.type === 'api'
               && err.subtype === 'business_error'
               && (err.code > 0 || err.status === 400);
-            if (!isBusinessCardReject) {
+            if (!canFallbackToPost) {
               // On ambiguous transport/timeout failures, Feishu may have delivered the message
               // without returning `message_id`; record a short fingerprint so poller won't
               // misclassify it as manual Owner takeover.

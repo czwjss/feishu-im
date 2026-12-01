@@ -315,6 +315,16 @@ test('tools: feishu_im handles send/reply, search, P2P history, meta_data chats 
     assert.equal(fallbackResult.msgType, 'post');
     assert.match(fallbackResult.summary, /飞书拒绝了卡片，已改用富文本（post）/);
 
+    attempts.length = 0;
+    await assertToolError(fallbackIm.execute({
+      action: 'send',
+      identity: 'user',
+      replyToMessageId: 'om_parent',
+      content: '备用正文',
+      card: { schema: '2.0', body: { elements: [{ tag: 'markdown', content: '结果' }], elements_note: '' } },
+    }, ctx), 'business_error');
+    assert.deepEqual(attempts.map(({ request }) => request.data.msg_type), ['interactive']);
+
     const searchRes = await im.execute({ action: 'search', query: '发布窗口', concise: true }, ctx);
     const sEnv = parseEnvelope(searchRes);
     assert.equal(sEnv.identity, 'user');

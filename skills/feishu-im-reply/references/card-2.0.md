@@ -8,7 +8,7 @@
 | --- | --- |
 | Markdown 正文 | 将正文传入 `content`。 |
 | 标题或配色 | 在 `content` 基础上加 `title` 或 `cardColor`。颜色可选 `blue`、`green`、`orange`、`red`、`grey`。 |
-| 自定义布局 | 将完整 Card 2.0 对象传入 `card`。同时传 `content` 可提供富文本备用正文。 |
+| 自定义布局 | 将完整 Card 2.0 对象传入 `card`。飞书拒绝时返回错误。 |
 
 ## 编写布局
 
@@ -24,14 +24,13 @@
 
 ## 发送示例
 
-另发评审结果时，替换目标 `chatId`、评审内容和材料链接。让备用正文 `content` 保留结论、待确认项、行动项和链接。
+另发评审结果时，替换目标 `chatId`、评审内容和材料链接。
 
 ```json
 {
   "action": "send",
   "identity": "user",
   "chatId": "oc_example",
-  "content": "评审已通过，文档已更新，发布时间待确认。\n\n**下一步** 发布负责人确认窗口后更新发布日程。\n\n[查看评审记录](https://example.com/review-notes)",
   "card": {
     "schema": "2.0",
     "header": {
@@ -77,7 +76,7 @@
 
 ## 核对结果
 
-- 发送后核对 `msgType` 和 `messageId`。`interactive` 表示卡片已发送。`post` 表示卡片被拒，备用正文已作为富文本送达。仍需卡片时，从可用示例重建并核对字段，再按需要补发。
+- 发送后核对 `msgType` 和 `messageId`。`interactive` 表示卡片已发送。工具生成的卡片若降级为 `post`，表示富文本已送达。自定义卡片被拒时，按返回错误核对字段，再发送修正后的卡片。
 - 遇到超时或连接异常，先查目标会话的送达情况，再决定是否重试。
 
 ## 补充参考
