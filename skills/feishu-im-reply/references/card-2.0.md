@@ -10,20 +10,30 @@
 | 标题或配色 | 在 `content` 基础上加 `title` 或 `cardColor`。颜色可选 `blue`、`green`、`orange`、`red`、`grey`。 |
 | 自定义布局 | 将完整 Card 2.0 对象传入 `card`。飞书拒绝时返回错误。 |
 
-## 编写布局
+## 常用写法
+
+### 正文强调
+
+先给结论，用加粗区分要点。在 Markdown 组件中，用 `<font color='green'>…</font>` 给关键短语、状态或数字标色。保留明确的文字标签，让颜色辅助阅读。
+
+### 折叠细节
+
+结论和行动项直接展示。把核验记录、日志和备注放入 `collapsible_panel.elements`，设置 `expanded: false` 默认收起。在 `header.title` 写主题或一句摘要，供读者判断是否展开。
+
+## 按需添加组件
 
 | 用途 | 做法 |
 | --- | --- |
-| 卡片结构 | 在 `card` 顶层写 `schema: "2.0"`，与 `body` 同级。按官方组件文档填写 `body.elements`。 |
-| 卡片宽度 | 默认用普通宽度。内容必须保持一行且默认宽度放不下时，设 `config.width_mode: "fill"`。 |
 | 顶栏 | 用 `header.title` 写短标题，用 `header.template` 设配色。 |
-| 正文 | 先给结论，再用加粗标题组织要点。 |
-| 重点标色 | 在 Markdown 组件中用 `<font color='green'>…</font>` 标出关键短语、状态或数字。按含义选色，保留明确的文字标签。 |
 | 分栏 | 并列短信息用分栏，设 `flex_mode: "stretch"` 让窄屏上下排列。长内容用纵向分组。 |
-| 折叠面板 | 结论和行动项直接展示。核验记录、日志或备注放入 `collapsible_panel.elements`，设 `expanded: false` 默认收起。在 `header.title` 写明细节主题或一句摘要，供收起时浏览。 |
-| 数据与表格 | 关键数字直接写，多条记录逐项比较时用简表。将 `table` 放在 `body.elements` 根层级。 |
-| 链接与图片 | 用 Markdown 链接指向材料，用已上传的 `img_...` key 嵌入图片。 |
-| 卡片大小 | 卡片 JSON 控制在 30 KB 内。长材料提炼结论和行动项，并附全文链接。 |
+| 表格 | 多条记录需要逐项比较时用 `table`，放在 `body.elements` 根层级。 |
+| 图片 | 用已上传的 `img_...` key 嵌入图片。 |
+
+## 组装卡片
+
+- 在 `card` 顶层写 `schema: "2.0"`，组件放入 `body.elements`。
+- 默认用普通宽度。内容必须保持一行且默认宽度放不下时，设 `config.width_mode: "fill"`。
+- 卡片 JSON 控制在 30 KB 内。长材料提炼结论和行动项，用 Markdown 链接指向全文。
 
 ## 发送示例
 
