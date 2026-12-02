@@ -328,16 +328,15 @@ export function createImTool({ core, harness = null, avatarSendTracker = null })
         }
 
         const uuid = args.idempotencyKey ? String(args.idempotencyKey).slice(0, 50) : undefined;
-        const sessionId = context?.agent?.session?.id ?? null;
-        const isAvatarUserSend = identity === 'user' && Boolean(avatarSendTracker?.isAvatarSession?.(sessionId));
-        const guardChatId = isAvatarUserSend
-          ? (args.chatId || avatarSendTracker.chatIdForSession?.(sessionId) || '')
+        const session = context?.agent?.session;
+        const isAvatarUserSend = identity === 'user' && Boolean(avatarSendTracker?.isAvatarSession?.(session?.id));
+        const trackedChatId = isAvatarUserSend
+          ? (args.chatId || avatarSendTracker.chatIdForSession?.(session.id) || '')
           : '';
 
-        // Last-second Owner takeover guard: directly block the Avatar's reply if the Owner
-        // already spoke manually while the Worker was thinking.
-        if (isAvatarUserSend && guardChatId && typeof avatarSendTracker.checkSendAllowed === 'function') {
-          const check = await avatarSendTracker.checkSendAllowed(guardChatId);
+        // Takeover stops automatic replies. A direct Owner prompt may still send.
+        if (trackedChatId && !avatarSendTracker.isManualTurn?.(session) && typeof avatarSendTracker.checkSendAllowed === 'function') {
+          const check = await avatarSendTracker.checkSendAllowed(trackedChatId);
           if (check && check.allowed === false) {
             return renderToolResult(
               {
@@ -345,7 +344,7 @@ export function createImTool({ core, harness = null, avatarSendTracker = null })
                 blocked: true,
                 action: 'send',
                 reason: check.reason || 'owner_takeover',
-                chatId: guardChatId,
+                chatId: trackedChatId,
                 ...(check.ownerTakeoverUntil ? { ownerTakeoverUntil: check.ownerTakeoverUntil } : {}),
               },
               '已中止发送：检测到主人已亲自接管并回复了该会话，分身不再重复发言，请直接结束本轮。',
@@ -353,7 +352,7 @@ export function createImTool({ core, harness = null, avatarSendTracker = null })
           }
         }
 
-        if (guardChatId) avatarSendTracker.beginSelfSend?.(guardChatId);
+        if (trackedChatId) avatarSendTracker.beginSelfSend?.(trackedChatId);
         const sendStartedAt = Date.now();
 
         try {
@@ -390,8 +389,8 @@ export function createImTool({ core, harness = null, avatarSendTracker = null })
               // misclassify it as manual Owner takeover.
               const isDefinitePreDeliveryReject = err instanceof FeishuError
                 && (err.type === 'validation' || err.type === 'auth' || err.subtype === 'business_error');
-              if (isAvatarUserSend && guardChatId && !isDefinitePreDeliveryReject) {
-                avatarSendTracker.recordAmbiguousSelfSend?.(guardChatId, {
+              if (trackedChatId && !isDefinitePreDeliveryReject) {
+                avatarSendTracker.recordAmbiguousSelfSend?.(trackedChatId, {
                   elapsedMs: Date.now() - sendStartedAt,
                   text: text.trim() || args.title || '',
                 });
@@ -404,8 +403,8 @@ export function createImTool({ core, harness = null, avatarSendTracker = null })
             } catch (postErr) {
               const isDefiniteReject = postErr instanceof FeishuError
                 && (postErr.type === 'validation' || postErr.type === 'auth' || postErr.subtype === 'business_error');
-              if (isAvatarUserSend && guardChatId && !isDefiniteReject) {
-                avatarSendTracker.recordAmbiguousSelfSend?.(guardChatId, {
+              if (trackedChatId && !isDefiniteReject) {
+                avatarSendTracker.recordAmbiguousSelfSend?.(trackedChatId, {
                   elapsedMs: Date.now() - sendStartedAt,
                   text: text.trim() || args.title || '',
                 });
@@ -414,7 +413,7 @@ export function createImTool({ core, harness = null, avatarSendTracker = null })
             }
           }
           const data = res?.data ?? {};
-          const sentChatId = data.chat_id ?? (target?.receive_id_type === 'chat_id' ? target.receive_id : guardChatId);
+          const sentChatId = data.chat_id ?? (target?.receive_id_type === 'chat_id' ? target.receive_id : trackedChatId);
           if (isAvatarUserSend && data.message_id && sentChatId) {
             await avatarSendTracker.recordSelfMessage?.(sentChatId, data.message_id);
           }
@@ -426,7 +425,7 @@ export function createImTool({ core, harness = null, avatarSendTracker = null })
             msgType === 'post' ? `飞书拒绝了卡片，已改用富文本（post）。${summary}` : summary,
           );
         } finally {
-          if (guardChatId) avatarSendTracker.releaseSelfSend?.(guardChatId);
+          if (trackedChatId) avatarSendTracker.releaseSelfSend?.(trackedChatId);
         }
       }
 

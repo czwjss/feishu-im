@@ -749,7 +749,7 @@ test('avatar: pre-flight check aborts debounce dispatch when Owner replied in th
   }
 });
 
-test('avatar: last-second send guard directly blocks feishu_im(send) when Owner replied while Worker was thinking', async () => {
+test('avatar: owner takeover blocks automatic replies and allows direct DSH sends in the same Worker', async () => {
   let clock = 1_700_000_000_000;
   let liveMessages = [];
   let sendApiCalls = 0;
@@ -767,7 +767,7 @@ test('avatar: last-second send guard directly blocks feishu_im(send) when Owner 
           message: {
             create: async () => {
               sendApiCalls += 1;
-              return { code: 0, data: { message_id: 'om_should_not_send', chat_id: 'oc_think_guard' } };
+              return { code: 0, data: { message_id: 'om_manual_card', chat_id: 'oc_think_guard' } };
             },
           },
         },
@@ -797,7 +797,11 @@ test('avatar: last-second send guard directly blocks feishu_im(send) when Owner 
     clock += 2_000;
     const disp = await env.dispatcher.flush('oc_think_guard');
     assert.equal(disp.dispatched, 1);
-    const sid = disp.sessionId;
+    const session = { id: disp.sessionId };
+    const publish = (event) => env.dispatcher.dispatchSessionEvent(session, event);
+    const publishPrompt = (source) => publish({ type: 'user/message', surfaceOp: 'append', data: { source } });
+    publish({ type: 'turn/start' });
+    publishPrompt({ kind: 'user', rpcId: disp.requestId });
 
     // 2. At T=8s (while Worker is still thinking), Owner manually replies in Feishu
     clock += 6_000;
@@ -817,15 +821,38 @@ test('avatar: last-second send guard directly blocks feishu_im(send) when Owner 
       avatarSendTracker: env.dispatcher,
     }).find((t) => t.name === 'feishu_im');
 
-    const res = await imTool.execute(
-      { action: 'send', identity: 'user', chatId: 'oc_think_guard', content: '正在部署中稍等' },
-      { agent: { session: { id: sid } } },
+    const send = (content) => imTool.execute(
+      { action: 'send', identity: 'user', chatId: 'oc_think_guard', content },
+      { agent: { session } },
     );
+    const manualSource = { kind: 'user', rpcId: 'dsh-manual-prompt' };
+    publish({
+      type: 'agent/inbox/spliced',
+      data: { target: 'next-turn', start: 0, inserted: [{ source: manualSource }] },
+    });
 
+    const res = await send('正在部署中稍等');
     assert.equal(sendApiCalls, 0, 'feishu_im must NOT call Feishu send API when Owner already replied');
     assert.equal(res.ok, false);
     assert.equal(res.blocked, true);
     assert.equal(res.reason, 'owner_takeover');
+
+    const takeoverUntil = env.store.state.chats.oc_think_guard.ownerTakeoverUntil;
+    assert.ok(takeoverUntil > clock);
+    publish({ type: 'turn/end' });
+    publish({ type: 'turn/start' });
+    publishPrompt(manualSource);
+    publishPrompt({ kind: 'runtime-context' });
+
+    const sent = await send('测试环境已就绪');
+    assert.equal(sent.ok, true);
+    assert.equal(sent.msgType, 'interactive');
+    assert.equal(sendApiCalls, 1);
+    assert.equal(env.store.state.chats.oc_think_guard.ownerTakeoverUntil, takeoverUntil);
+    assert.equal(env.dispatcher.isSelfMessage('oc_think_guard', 'om_manual_card'), true);
+
+    publish({ type: 'turn/end' });
+    assert.equal(env.dispatcher.isManualTurn(session), false);
   } finally {
     await env.cleanup();
   }

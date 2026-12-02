@@ -103,6 +103,7 @@ export async function apply(ctx, config = {}) {
   }, { global: true }), 'feishu-im: assistant stream');
 
   ctx.effect(() => ctx.on('session/event', (session, event) => {
+    connectors.avatar.dispatcher.dispatchSessionEvent(session, event);
     connectors.bot.dispatchSessionEvent(session, event);
   }, { global: true }), 'feishu-im: session events');
 

@@ -7,7 +7,7 @@
  * - The Avatar Worker explicitly calls `feishu_im(action="send", identity="user", ...)`
  *   when it decides to reply (defaults to Card 2.0), or simply finishes without calling the
  *   tool to stay silent.
- * - Right before sending, `feishu_im` calls `checkSendAllowed(chatId)` to verify the Owner
+ * - Before sending an automatic reply, `feishu_im` calls `checkSendAllowed(chatId)` to verify the Owner
  *   has not taken over the conversation while the Worker was thinking; if Owner replied,
  *   the send is blocked immediately.
  */
@@ -91,6 +91,7 @@ export class AvatarDispatcher {
   #inflight = new Map();            // chatId -> dispatch Promise
   #sendingChats = new Map();        // chatId -> in-flight avatar user-send count
   #recentSelfIds = new Map();       // chatId -> Set<messageId>
+  #manualTurns = new WeakSet();     // DSH sessions running a direct Owner prompt
   #ambiguousSelfSends = new Map();  // chatId -> Array<{ startedAt, expiresAt, snippet }>
   #lastErrors = new Map();          // chatId -> latest dispatch error string
   #retryAttempts = new Map();       // chatId -> consecutive failure count
@@ -147,6 +148,31 @@ export class AvatarDispatcher {
     return this.#store.findChatBySession(sessionId)?.chatId ?? '';
   }
 
+  /** Track input as DSH admits it to the model, after it leaves the queue. */
+  dispatchSessionEvent(session, event) {
+    if (!session || !event) return;
+    if (event.type === 'turn/start' || event.type === 'turn/end') {
+      this.#manualTurns.delete(session);
+      return;
+    }
+    if (event.type !== 'user/message' || event.surfaceOp !== 'append' || !this.isAvatarSession(session.id)) return;
+    const source = event.data?.source;
+    if (source?.kind !== 'user' && source?.kind !== 'retry') return;
+
+    // DSH omits the Owner principal. Our own Bot and Avatar prompts use Feishu request IDs.
+    if (source.kind === 'user'
+      && typeof source.rpcId === 'string' && source.rpcId && !source.rpcId.startsWith('feishu-')
+      && (source.principal == null || source.principal.kind === 'owner')) {
+      this.#manualTurns.add(session);
+    } else {
+      this.#manualTurns.delete(session);
+    }
+  }
+
+  isManualTurn(session) {
+    return this.#manualTurns.has(session);
+  }
+
   /** Mark an in-flight Avatar `feishu_im(send, identity="user")` call to prevent poll race. */
   beginSelfSend(chatId) {
     if (!chatId) return;
@@ -161,7 +187,7 @@ export class AvatarDispatcher {
   }
 
   /**
-   * Last-second send guard called by `feishu_im(action="send", identity="user")` right before
+   * Automatic reply guard called by `feishu_im(action="send", identity="user")` before
    * dispatching to Feishu. Refreshes the chat once to detect manual Owner takeover that occurred
    * while the Avatar Worker was thinking, and blocks the send if the Owner already replied.
    */
