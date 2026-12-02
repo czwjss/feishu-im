@@ -5,7 +5,7 @@ DeepSeek Harness（DSH）新一代极简飞书插件，参考飞书官方 `lark-
 ## 四位一体架构
 
 - **Layer 1 · 技能层（`skills/` + `src/skills/provider.js`）**
-  - 接入 DSH 原生 `ctx.skills`，随包提供 4 个按工作流划分的高内聚技能（`feishu-im-reply`、`feishu-docs`、`feishu-workspace-ops`、`feishu-avatar`，配套 `references/` 速查手册，`rank=600`）。
+  - 接入 DSH 原生 `ctx.skills`，随包提供 3 个按工作流划分的高内聚技能（`feishu-im-reply`、`feishu-docs`、`feishu-workspace-ops`，配套 `references/` 速查手册，`rank=600`）。
   - 支持 `~/.dsh/feishu-skills/`（`rank=350`）热监听、自定义扩展与同名覆盖，对非飞书会话零常驻提示词污染。
 - **Layer 2 · 工具层（`src/tools/`）**
   - 全局注册 4 个业务域工具（`feishu_contact`、`feishu_im`、`feishu_docs`、`feishu_api`），通过 `when: () => Boolean(core.configStore.app)` 动态生效，所有未显式屏蔽全局工具的 preset 均可直接使用。
@@ -32,5 +32,5 @@ npm test               # 自动构建并运行全部 36 项单元测试（含真
 
 ## 当前状态与演进边界
 
-- **已落地并实测验证**：单应用双身份统一内核、4 个全局域工具（DSH `0.2.2-rc.5` 实测通过，`feishu_im` 默认发 Card 2.0 卡片并尊重显式格式）、4 个内置技能与自定义多文件热加载、Bot 通道（CardKit 2.0 流式、引用原消息展开、`/status`、审批与表情）、个人分身轮询与工具驱动显式回复（3 分钟本人接管退让）、10 组 RPC / 4 视图 JSX 管理中控台。
+- **已落地并实测验证**：单应用双身份统一内核、4 个全局域工具（DSH `0.2.2-rc.5` 实测通过，`feishu_im` 默认发 Card 2.0 卡片并尊重显式格式）、3 个内置技能与自定义多文件热加载、Bot 通道（CardKit 2.0 流式、引用原消息展开、`/status`、审批与表情）、个人分身轮询与工具驱动显式回复（3 分钟本人接管退让）、10 组 RPC / 4 视图 JSX 管理中控台。
 - **后续演进预留**：多应用实例扩展（底层 `AppRuntime` 已按独立实例封装，后续可平滑扩展为多应用数组）。

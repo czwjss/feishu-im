@@ -408,7 +408,7 @@ export function AvatarView({ connection, snapshot, openSession, onRefresh, onNot
           <h2 className="fim-card-title">
             <span className="fim-icon-badge" data-tone="ok"><Icon name="radio" size={14.5} /></span>
             <span>分身轮询</span>
-            <Tip align="left" text="以个人身份轮询新消息并防抖合批派给专属 DSH 会话；由 Agent 按需调用 feishu_im 显式回复，策略由 feishu-avatar 技能驱动" />
+            <Tip align="left" text="以个人身份轮询新消息并防抖合批派给专属 DSH 会话；由 Agent 按需调用 feishu_im 显式回复，按 feishu-im-reply 技能选择处理方式和卡片版式" />
           </h2>
           <div className="fim-row">
             <StatusChip

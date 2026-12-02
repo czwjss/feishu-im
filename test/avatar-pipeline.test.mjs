@@ -412,8 +412,8 @@ test('avatar: explicit feishu_im send records self message so poller does NOT tr
     const sid = res.sessionId;
     assert.equal(env.dispatcher.isAvatarSession(sid), true);
     const ctxText = env.dispatcher.contextForSession(sid);
-    assert.ok(ctxText.includes('feishu_im(action="send", identity="user", chatId="oc_g_tool", content=...)'));
-    assert.ok(ctxText.includes('Card 2.0'));
+    assert.ok(ctxText.includes('feishu_im(action="send", identity="user", chatId="oc_g_tool", ...)'));
+    assert.ok(ctxText.includes('Use `content` for a brief reply or `card` for a custom Card 2.0 layout.'));
     assert.equal(ctxText.includes('[NO_REPLY]'), false);
     assert.equal(ctxText.includes('[REPLY]'), false);
 

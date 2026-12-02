@@ -169,7 +169,8 @@ const LEGACY_SKILL_MAP = Object.freeze({
   'feishu-reply-style': 'feishu-im-reply',
   'feishu-docs-wiki': 'feishu-docs',
   'feishu-openapi-explorer': 'feishu-workspace-ops',
-  'feishu-avatar-reply': 'feishu-avatar',
+  'feishu-avatar': 'feishu-im-reply',
+  'feishu-avatar-reply': 'feishu-im-reply',
 });
 
 function cleanSkillList(value, limit = 20) {

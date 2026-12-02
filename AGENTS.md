@@ -5,7 +5,7 @@ DeepSeek Harness（DSH）新一代飞书插件（npm `@czwjss/feishu-im`）。�
 ## 四层架构与共享原语
 
 1. **Layer 1 · 技能层（`skills/` + `src/skills/provider.js`）**
-   - 接入 DSH 原生 `ctx.skills`，随包提供 4 个按工作流划分的高内聚技能（`feishu-im-reply`、`feishu-docs`、`feishu-workspace-ops`、`feishu-avatar`，`rank=600`，含 `references/` 深度手册），并监听 `~/.dsh/feishu-skills/`（`rank=350`，若启动后才创建目录会自动补挂 `fs.watch`）支持自定义扩展与同名覆盖。
+   - 接入 DSH 原生 `ctx.skills`，随包提供 3 个按工作流划分的高内聚技能（`feishu-im-reply`、`feishu-docs`、`feishu-workspace-ops`，`rank=600`，含 `references/` 深度手册），并监听 `~/.dsh/feishu-skills/`（`rank=350`，若启动后才创建目录会自动补挂 `fs.watch`）支持自定义扩展与同名覆盖。
    - 严禁向无关 DSH 会话常驻注入全局 System Prompt；仅对飞书 Bot / 分身绑定的会话注入单行来源头（`feishu-im:source`）。
 2. **Layer 2 · 工具层（`src/tools/`）**
    - 仅暴露 4 个业务域工具：`feishu_contact`、`feishu_im`、`feishu_docs`、`feishu_api`（全 21 域 OpenAPI 通用入口），并在工具层按当前会话权限（`read-only`）统一拦截写操作。
@@ -37,7 +37,7 @@ DeepSeek Harness（DSH）新一代飞书插件（npm `@czwjss/feishu-im`）。�
 - 不做 5 字段开关 + 8000 字上下文增强配置表单（固定 1 行来源头，规则归 Skills）
 - 不做飞书聊天内 `/menu` 双草稿表单（聊天内仅留极简 `/new`、`/stop`、`/status`）
 - 不做插件内存 `#batchQueue` 攒批队列（直接透传 DSH 原生 `session.prompt({ mode: 'queue' | 'steer' })`）
-- 不做硬编码转人工关键词子串拦截（交由 `feishu-avatar` 技能语义判断）
+- 不做硬编码转人工关键词子串拦截（交由 `feishu-im-reply` 技能语义判断）
 - 不做流式卡片 10 分钟定时等待收尾轮询
 - 不做多套并行流式降级与高频刷新（Bot 仅留原生 CardKit 2.0 + 纯文本兜底；分身走工具驱动 `feishu_im` 显式发信，不做魔术字与 UAT 伪流式）
 - 不做全局常驻 `FEISHU_POLICY` 提示词

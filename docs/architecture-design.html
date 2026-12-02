@@ -502,7 +502,7 @@
         <div class="cut-item">
           <div>
             <strong>✂️ 5. 硬编码“转人工关键词”（<code>handoff.js</code>）</strong>
-            <span>纯子串匹配极易误杀正常讨论；分身红线与转交主人已交由 <code>feishu-avatar</code> 技能语义判断。</span>
+            <span>纯子串匹配极易误杀正常讨论；分身红线与转交主人已交由 <code>feishu-im-reply</code> 技能语义判断。</span>
           </div>
         </div>
         <div class="cut-item">
@@ -590,8 +590,8 @@
             <rect class="node-frame" x="20" y="132" width="940" height="92" rx="12" fill="#f2ecfe" stroke="#6d3fd4" stroke-width="1.6"/>
             <text x="38" y="156" font-size="12" font-weight="700" fill="#6d3fd4">LAYER 1 · 技能层（DSH 原生 ctx.skills · 按需加载 · 零全局提示词污染）</text>
             <rect x="38" y="166" width="540" height="44" rx="8" fill="#ffffff" stroke="#c4b0f5"/>
-            <text x="52" y="184" font-size="12" font-weight="700" fill="#132234">4 个内置高内聚技能（bundled, rank=600）</text>
-            <text x="52" y="201" font-size="11.5" fill="#52657a">feishu-im-reply · feishu-docs · feishu-workspace-ops · feishu-avatar</text>
+            <text x="52" y="184" font-size="12" font-weight="700" fill="#132234">3 个内置高内聚技能（bundled, rank=600）</text>
+            <text x="52" y="201" font-size="11.5" fill="#52657a">feishu-im-reply · feishu-docs · feishu-workspace-ops</text>
             <rect x="594" y="166" width="348" height="44" rx="8" fill="#ffffff" stroke="#a78bfa" stroke-dasharray="5 3"/>
             <text x="608" y="184" font-size="12" font-weight="700" fill="#6d3fd4">可扩展自定义技能（rank 100 / 350 / 400）</text>
             <text x="608" y="201" font-size="11.5" fill="#52657a">同名覆盖内置 · 延迟建目录自动补挂 fs.watch</text>
@@ -669,7 +669,7 @@
         <span class="badge b-violet">Layer 1 · ctx.skills</span>
       </div>
       <p>
-        直接接入 DSH 原生 <code>ctx.skills</code> 注册表（带多级目录优先级、Chokidar 文件热监听、按需 <code>skill({ name })</code> 工具加载及 <code>resourceBase</code> 相对资源解析）。v2.0 内置 <strong>4 个极精简的通用飞书技能</strong>，并允许用户通过自定义目录热扩展任意场景技能或同名覆盖默认策略。
+        直接接入 DSH 原生 <code>ctx.skills</code> 注册表（带多级目录优先级、Chokidar 文件热监听、按需 <code>skill({ name })</code> 工具加载及 <code>resourceBase</code> 相对资源解析）。v2.0 内置 <strong>3 个极精简的通用飞书技能</strong>，并允许用户通过自定义目录热扩展任意场景技能或同名覆盖默认策略。
       </p>
 
       <div class="diagram-box">
@@ -1271,16 +1271,13 @@
 
           <g font-size="11.2" font-family="ui-monospace,SFMono-Regular,Menlo,monospace" fill="#1e293b">
             <text x="44" y="174">├─ feishu-im-reply/</text>
-            <text x="195" y="174" font-family="sans-serif" font-size="11" fill="#52657a">SKILL.md + 上下文、模板与卡片引用</text>
+            <text x="195" y="174" font-family="sans-serif" font-size="11" fill="#52657a">SKILL.md + 上下文与卡片引用</text>
 
             <text x="44" y="196">├─ feishu-docs/</text>
             <text x="195" y="196" font-family="sans-serif" font-size="11" fill="#52657a">SKILL.md + references/docs-ai.md</text>
 
-            <text x="44" y="218">├─ feishu-workspace-ops/</text>
+            <text x="44" y="218">└─ feishu-workspace-ops/</text>
             <text x="235" y="218" font-family="sans-serif" font-size="11" fill="#52657a">SKILL.md + 场景与任务引用</text>
-
-            <text x="44" y="240">└─ feishu-avatar/</text>
-            <text x="195" y="240" font-family="sans-serif" font-size="11" fill="#52657a">显式调 feishu_im / 静默跳过 / 转交主人</text>
           </g>
           <line x1="34" y1="256" x2="456" y2="256" stroke="#d8c8fb" stroke-dasharray="4 3"/>
           <text x="34" y="279" font-size="11.5" font-weight="700" font-family="ui-monospace,SFMono-Regular,Menlo,monospace" fill="#5b21b6">src/skills/provider.js</text>
@@ -1416,7 +1413,7 @@
         <div class="card">
           <span class="badge b-green">✓ Phase 2 · 已落地</span>
           <h4 style="margin-top:8px;">4 全局工具 + 4 技能</h4>
-          <p>4 个全局域工具全面兼容 DSH <code>0.2.2+</code> <code>output</code> 契约与只读拦截；4 个高内聚技能 + 自定义目录热监听。</p>
+          <p>4 个全局域工具全面兼容 DSH <code>0.2.2+</code> <code>output</code> 契约与只读拦截；3 个高内聚技能 + 自定义目录热监听。</p>
         </div>
         <div class="card">
           <span class="badge b-green">✓ Phase 3 · 已实测</span>
@@ -1485,7 +1482,7 @@ const ARCH_NODES = {
       '接入与权限：一键扫码建应用（对齐 lark-cli 21 域权限）、同应用个人身份授权、缺权深链修复',
       '机器人与路由：单表单显式保存策略（app.update），管理 Chat ↔ DSH Session 绑定与 5 旋钮配置',
       '个人分身：管理私聊/群聊值守策略、5s 默认防抖、按会话 Worker 覆盖、手动全量巡检（forceAll）',
-      '技能工坊：浏览 4 个内置技能，派生覆盖或新建自定义技能并按群/会话挂载'
+      '技能工坊：浏览 3 个内置技能，派生覆盖或新建自定义技能并按群/会话挂载'
     ],
     notDoes: [
       '不做顶部多 Bot 切换与分身归属冲突胶水（单应用双身份模型）',
@@ -1497,7 +1494,7 @@ const ARCH_NODES = {
     badge: 'b-violet', badgeText: 'DSH ctx.skills',
     summary: '承载所有非确定性策略知识（聊天排版与卡片选型、云文档编辑流、泛办公 OpenAPI 探索与分身值守红线）。',
     does: [
-      '随包注册 4 个高内聚技能（feishu-im-reply / feishu-docs / feishu-workspace-ops / feishu-avatar，rank=600）及 references/',
+      '随包注册 3 个高内聚技能（feishu-im-reply / feishu-docs / feishu-workspace-ops，rank=600）及 references/',
       '监听 ~/.dsh/feishu-skills/（rank=350），支持目录在启动后创建时自动补挂 fs.watch',
       '支持同名高优先级覆盖内置技能，或零代码新增团队/个人业务技能'
     ],
@@ -1591,15 +1588,15 @@ function renderArchInspector(key) {
 document.querySelectorAll('#svg-arch .svg-node').forEach(el => el.addEventListener('click', () => renderArchInspector(el.dataset.node)));
 renderArchInspector('layer-console');
 
-// 3. Skills Tabs (Actual 4 Built-in + Custom Example)
+// 3. Skills Tabs (Actual 3 Built-in + Custom Example)
 const SKILLS = [
   {
     "id": "feishu-im-reply",
     "kind": "内置高内聚",
     "badge": "b-violet",
-    "desc": "飞书消息回复的通用技能。按请求和引用理解上下文，组织手机端易读的答复并选择送达方式。",
-    "when": "回复飞书会话消息时。个人分身搭配 feishu-avatar 使用。",
-    "sample": "---\nname: feishu-im-reply\ndescription: 用于回复飞书消息，按当前请求和引用理解上下文，组织手机端易读的答复并选择送达方式。\n---\n\n## 送达\n\n- 当前机器人会话直接用 Markdown 作答，由 CardKit 流式送达。\n- 当前分身会话按 `feishu-avatar` 决定如何处理。\n- 使用 `feishu_im(action=\"send\")` 时，Markdown 放入 `content`，默认发 Card 2.0。"
+    "desc": "统一处理飞书回复、静默、转交和主动发送，按内容选择卡片版式。",
+    "when": "处理机器人回复、个人分身消息或主动发信时。",
+    "sample": "---\nname: feishu-im-reply\ndescription: 用于回复或主动发送飞书消息。按会话判断是否回复、静默或转交本人，按内容选择卡片版式。\n---\n\n- 当前机器人会话直接用 Markdown 作答，由 CardKit 流式送达。\n- 分身收到飞书来信时，判断回复、静默或转交本人。收到本人发信指令时，核对指定目标后发送。\n- 使用 `feishu_im(action=\"send\")` 时，简单回复用 `content`，需突出状态、对比或核验细节时用 `card`。"
   },
   {
     "id": "feishu-docs",
@@ -1616,14 +1613,6 @@ const SKILLS = [
     "desc": "按基础操作和任务工作流组织飞书日程、待办、表格数据、审批、会议记录和邮件的操作指引。",
     "when": "操作日历、多维表格、电子表格、审批、任务、邮箱、妙记、会议、OKR 时。",
     "sample": "---\nname: feishu-workspace-ops\ndescription: 用于处理飞书日程、待办、表格数据、审批、会议记录和邮件等办公事项。\n---\n\n## 使用规则\n- 先查对应场景或任务的引用，未覆盖时按需查官方资料。\n- 使用 `feishu_api`，按引用确定调用身份、资源和参数。\n- 删除或不可逆变更前，核对目标和范围并取得用户确认。"
-  },
-  {
-    "id": "feishu-avatar",
-    "kind": "内置分身规范",
-    "badge": "b-amber",
-    "desc": "飞书个人分身的回复补充规则。判断何时回复、静默或私信转交授权本人。",
-    "when": "个人分身收到私聊或受监控群聊消息时，搭配 feishu-im-reply 使用。",
-    "sample": "---\nname: feishu-avatar\ndescription: 用于飞书个人分身收到的会话消息。补充分身的回复、静默和转交授权本人规则，搭配 feishu-im-reply 使用。\n---\n\n## 执行动作\n\n- 回复当前会话时，用用户身份发一张 Card 2.0。\n- 需要本人作出决定时，用机器人身份私信会话上下文里的授权本人。\n- 静默时直接结束回合。"
   },
   {
     "id": "custom-example",
@@ -1912,7 +1901,7 @@ const CONSOLE_VIEWS = {
   'c-skills': `
     <div class="grid-2">
       <div class="card">
-        <span class="badge b-violet">4 个内置高内聚 + 自定义覆盖</span>
+        <span class="badge b-violet">3 个内置高内聚 + 自定义覆盖</span>
         <h4 style="margin-top:8px;">技能库浏览与在线编辑</h4>
         <p>直观展示全部生效技能与来源层级（项目 / 插件自定义 / 用户 / 内置）。点击任意内置技能可一键「派生覆盖」到 <code>~/.dsh/feishu-skills/</code>，或新建自定义技能热加载生效。</p>
       </div>
@@ -1937,7 +1926,7 @@ const MATRIX = [
   { id: 'F1', name: '多机器人配置与 status/events 写盘', cat: 'merge', layer: 'L3 core/client', desc: '收拢为单应用 AppRuntime（预留数组扩展位）；彻底砍掉 5s 写盘与自造日志轮转。' },
   { id: 'F2', name: '扫码建应用 / 补齐权限', cat: 'sdk', layer: 'L3 core/app-register', desc: '直调 SDK 原生 registerApp() + 动态同步 lark-cli scopes.json + 一键补权深链。' },
   { id: 'F3', name: '入站管线、卡片等待轮询与表情反馈', cat: 'sdk', layer: 'L3 LarkChannel + reaction', desc: '禁用 SDK chatQueue 让 /stop 与 steer 实时生效；砍掉 10min 流式卡片等待轮询；表情重写为 29 行无状态局部绑定。' },
-  { id: 'F4', name: '群聊门禁与硬编码转人工关键词', cat: 'cut', layer: 'L3 Policy + feishu-avatar', desc: '保留 allowOpenIds / respondToBotMessages 门禁；砍掉硬编码子串拦截，转交主人改由 feishu-avatar 技能语义判断。' },
+  { id: 'F4', name: '群聊门禁与硬编码转人工关键词', cat: 'cut', layer: 'L3 Policy + feishu-im-reply', desc: '保留 allowOpenIds / respondToBotMessages 门禁；砍掉硬编码子串拦截，转交主人改由 feishu-im-reply 技能语义判断。' },
   { id: 'F5', name: '插件内存 #batchQueue 攒批队列', cat: 'cut', layer: 'DSH 原生 queue|steer', desc: '直接砍掉易丢内存队列，透传 DSH 原生 session.prompt({ mode: queue|steer })。' },
   { id: 'F6', name: '入站多媒体与引用消息解析', cat: 'sdk', layer: 'L3 LarkChannel + codec', desc: '复用 SDK 原生消息归一化与共享 message-codec.js（图片嗅探、流读取、内容提取）。' },
   { id: 'F7', name: '群聊旁听 + 上下文增强配置器', cat: 'cut', layer: '按需 feishu_im(history)', desc: '直接砍掉！需群背景由 Agent 按需调 feishu_im(action="history")；来源固定 1 行极简头，规则全归 Skills。' },
@@ -1954,7 +1943,7 @@ const MATRIX = [
   { id: 'F18', name: '分身消息轮询监听器', cat: 'merge', layer: 'L3 avatar-poller/store', desc: '已落地重构：热/温分级调度、人类 P2P 过滤、3 分钟免打扰缓存、零静默写盘、429 退避及 3 分钟本人接管静默窗口（不打断当前回复）。' },
   { id: 'F19', name: '分身自动回复与独立 Worker', cat: 'merge', layer: 'L3 avatar-dispatcher', desc: '已极简化重构：共享 worker-session，5s 防抖合批；改为工具驱动显式调 feishu_im 发信（不调即静默，零 [NO_REPLY] 与 UAT 伪流式）+ 自动自激追踪。' },
   { id: 'F20', name: 'Web 管理面板与 46 个 RPC', cat: 'merge', layer: 'L4 Console (10 RPC)', desc: 'JSX 重写（4 视图：接入/机器人/分身/技能）+ 46 RPC 收敛为 10 组 + 显式保存。' },
-  { id: 'F21', name: '全局飞书系统提示词策略', cat: 'skill', layer: 'L1 ctx.skills', desc: '彻底删除全局常驻污染，拆分为 4 个高内聚内置技能 + ~/.dsh/feishu-skills/ 热监听覆盖。' },
+  { id: 'F21', name: '全局飞书系统提示词策略', cat: 'skill', layer: 'L1 ctx.skills', desc: '彻底删除全局常驻污染，拆分为 3 个高内聚内置技能 + ~/.dsh/feishu-skills/ 热监听覆盖。' },
   { id: 'NEW1', name: '21 域 OpenAPI 通用入口 + 自定义技能', cat: 'new', layer: 'L2 feishu_api + L1', desc: '一步对齐 lark-cli 21 域权限，零代码扩展日历/多维表格/审批/任务/邮件/妙记/会议。' },
   { id: 'NEW2', name: 'Bot & 分身共享 3 大核心原语', cat: 'new', layer: 'codec / worker / stream', desc: '沉淀 message-codec.js、worker-session.js、turn-stream.js，消除跨通道重复逻辑与行为分叉。' }
 ];

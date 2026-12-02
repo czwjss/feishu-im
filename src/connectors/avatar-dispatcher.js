@@ -627,7 +627,7 @@ export class AvatarDispatcher {
         ['chat', chatLabel],
         ['owner', ownerOpenId],
       ],
-      delivery: `To reply, call \`feishu_im(action="send", identity="user", chatId="${entry.chatId}", content=...)\` once with the final version (defaults to Card 2.0); to stay silent, finish without sending.`,
+      delivery: `To reply, call \`feishu_im(action="send", identity="user", chatId="${entry.chatId}", ...)\` once. Use \`content\` for a brief reply or \`card\` for a custom Card 2.0 layout. To stay silent, finish without sending.`,
       prioritySkills: uniqueSkills,
     });
   }
