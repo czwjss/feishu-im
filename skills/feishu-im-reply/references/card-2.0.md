@@ -14,15 +14,15 @@
 
 ### 正文强调
 
-先给结论，用加粗区分要点。
-
-在 Markdown 组件中，用 `<font color='green'>…</font>` 给关键短语、状态或数字标色。
-
-保留明确的文字标签，让颜色辅助阅读。
+- 先给结论，用加粗区分要点。
+- 在 Markdown 组件中，用 `<font color='green'>…</font>` 给关键短语、状态或数字标色。
+- 保留明确的文字标签，让颜色辅助阅读。
 
 ### 折叠细节
 
-结论和行动项直接展示。把核验记录、日志和备注放入 `collapsible_panel.elements`，设置 `expanded: false` 默认收起。在 `header.title` 写主题或一句摘要，供读者判断是否展开。
+- 结论和行动项直接展示。
+- 把核验记录、日志和备注放入 `collapsible_panel.elements`，设置 `expanded: false` 默认收起。
+- 在 `header.title` 写主题或一句摘要，供读者判断是否展开。
 
 ## 按需添加组件
 
