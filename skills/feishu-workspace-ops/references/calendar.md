@@ -23,7 +23,7 @@
 
 ## 查忙闲
 
-使用参与人的 Open ID。时间为带时区的 RFC 3339 字符串，结果查看 `data.freebusy_list`。
+使用参与人的 Open ID（未知时先用 `feishu_contact(action="search" | "lookup" | "me")` 获取）。时间为带时区的 RFC 3339 字符串，结果查看 `data.freebusy_list`。
 
 ```json
 {"identity":"user","method":"POST","path":"calendar/v4/freebusy/list","params":{"user_id_type":"open_id"},"body":{"user_id":"<open_id>","time_min":"2026-11-30T09:00:00+08:00","time_max":"2026-11-30T18:00:00+08:00"}}

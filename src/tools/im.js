@@ -59,16 +59,24 @@ const FILE_TYPE_MAP = Object.freeze({
 
 const READ_ACTIONS = new Set(['chats', 'members', 'search', 'history', 'get', 'read_image']);
 
+function sanitizeCardTree(node) {
+  if (!node || typeof node !== 'object') return;
+  if (Array.isArray(node)) {
+    for (const item of node) sanitizeCardTree(item);
+    return;
+  }
+  if (node.tag === 'markdown' && typeof node.content === 'string') {
+    node.content = sanitizeCardMarkdown(normalizeMentions(node.content));
+  }
+  if (node.body && typeof node.body === 'object') sanitizeCardTree(node.body);
+  if (Array.isArray(node.elements)) sanitizeCardTree(node.elements);
+  if (Array.isArray(node.columns)) sanitizeCardTree(node.columns);
+}
+
 function buildCardContent(content, { title = '', color = 'blue' } = {}) {
   if (content && typeof content === 'object') {
     const clone = structuredClone(content);
-    if (Array.isArray(clone?.body?.elements)) {
-      for (const el of clone.body.elements) {
-        if (el?.tag === 'markdown' && typeof el.content === 'string') {
-          el.content = sanitizeCardMarkdown(el.content);
-        }
-      }
-    }
+    sanitizeCardTree(clone);
     return JSON.stringify(clone);
   }
   return JSON.stringify(buildMarkdownCard(String(content ?? ''), { title, color }));

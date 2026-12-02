@@ -299,7 +299,7 @@ export class SessionRouter {
         ['reply_to', meta.quoted?.text ? '' : meta.replyToMessageId],
       ],
       quoted: meta.quoted ?? null,
-      delivery: 'Reply directly in Markdown to stream as a CardKit card; use `feishu_im` only for other chats or custom Card 2.0 layouts.',
+      delivery: 'Reply directly in Markdown to stream as a CardKit card. Use `feishu_im(identity="bot")` to fetch missing context/media in this chat, or to send files/images, custom Card 2.0 layouts, or messages to other chats (keep the streamed reply brief after sending a custom card here to avoid duplicating content).',
       prioritySkills: uniqueSkills,
     });
   }

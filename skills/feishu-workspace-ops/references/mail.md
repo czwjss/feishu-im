@@ -12,13 +12,13 @@
 
 ## 读取邮件详情
 
-将邮件 ID 作为路径段使用，有特殊字符时先做 URL 编码。
+将邮件 ID 作为路径段使用，有特殊字符时先做 URL 编码。可传 `params.format` 控制返回范围（`plain_text_full` 仅取纯文本全文，`full` 含 HTML，`metadata` 仅元信息）。
 
 ```json
-{"identity":"user","method":"GET","path":"mail/v1/user_mailboxes/me/messages/<message_id>"}
+{"identity":"user","method":"GET","path":"mail/v1/user_mailboxes/me/messages/<message_id>","params":{"format":"plain_text_full"}}
 ```
 
-从 `data.message` 读取主题、发件人和正文。总结时优先用返回的纯文本正文。若只有元信息，说明正文当前不可用，并根据工具返回的错误或提示处理。
+从 `data.message` 读取主题、发件人和正文。注意 `body_plain_text` 和 `body_html` 为 **base64url 编码**，须先解码为 UTF-8 文本再阅读和总结（优先使用解码后的纯文本正文）。若只有元信息，说明正文当前不可用，并根据工具返回的错误或提示处理。
 
 ## 补充参考
 

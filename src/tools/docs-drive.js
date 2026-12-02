@@ -248,11 +248,12 @@ export async function executeDriveWikiAction({ core, args, env, identity, limit,
       );
     }
 
-    // 4. Drive -> Drive folder
+    // 4. Drive -> Drive folder (or personal-space root via `drive_root`)
+    const targetFolderToken = isDriveRoot ? '' : (dest?.token ?? '');
     const res = await core.client.request({
       method: 'POST',
       path: `/open-apis/drive/v1/files/${encodeURIComponent(ref.token)}/move`,
-      data: { type: args.targetType || (ref.kind === 'auto' ? 'file' : ref.kind), folder_token: dest.token },
+      data: { type: args.targetType || (ref.kind === 'auto' ? 'file' : ref.kind), folder_token: targetFolderToken },
       identity,
       signal: env.signal,
     });
@@ -265,15 +266,25 @@ export async function executeDriveWikiAction({ core, args, env, identity, limit,
       throw new FeishuError({ type: 'validation', subtype: 'missing_param', message: 'rename 需要 target 与 name' });
     }
     const ref = parseFeishuResourceRef(docRefInput);
-    if (ref.kind === 'wiki' && args.spaceId) {
+    if (ref.kind === 'wiki' || args.targetType === 'wiki') {
+      let spaceId = args.spaceId ? await resolveSpaceId(core, args.spaceId, { identity, signal: env.signal }) : '';
+      let nodeToken = ref.token;
+      if (!spaceId) {
+        const { node } = await resolveWikiNode(core, docRefInput, { identity, signal: env.signal });
+        spaceId = node?.space_id || '';
+        nodeToken = node?.node_token || ref.token;
+      }
+      if (!spaceId) {
+        throw new FeishuError({ type: 'api', subtype: 'wiki_space_not_found', message: `无法解析知识库节点所属空间: ${ref.token}` });
+      }
       const res = await core.client.request({
         method: 'POST',
-        path: `/open-apis/wiki/v2/spaces/${encodeURIComponent(args.spaceId)}/nodes/${encodeURIComponent(ref.token)}/update_title`,
+        path: `/open-apis/wiki/v2/spaces/${encodeURIComponent(spaceId)}/nodes/${encodeURIComponent(nodeToken)}/update_title`,
         data: { title: args.name },
         identity,
         signal: env.signal,
       });
-      return renderToolResult({ ok: true, action: 'rename', kind: 'wiki', identity, ...(res?.data ?? {}) });
+      return renderToolResult({ ok: true, action: 'rename', kind: 'wiki', spaceId, nodeToken, identity, ...(res?.data ?? {}) });
     }
     const res = await core.client.request({
       method: 'PATCH',

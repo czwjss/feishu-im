@@ -5,20 +5,51 @@
  * Approval, Mail, Minutes, VC, OKR, Slides, Attendance, etc.) with automatic
  * session read-only guard on non-GET mutations and confirmation gate on DELETE.
  */
+import { normalizeOpenApiPath } from '../core/client.js';
 import { FeishuError } from '../core/errors.js';
 import { assertWriteAllowed, defineFeishuTool, renderToolResult, resolveToolEnv } from './contract.js';
+
+const READ_ONLY_POST_PATHS = [
+  /^\/open-apis\/calendar\/v4\/calendars\/primary$/,
+  /^\/open-apis\/calendar\/v4\/freebusy\/list$/,
+  /^\/open-apis\/bitable\/v1\/apps\/[^/]+\/tables\/[^/]+\/records\/search$/,
+  /^\/open-apis\/vc\/v1\/rooms\/search$/,
+  /^\/open-apis\/search\/v2\/doc_wiki\/search$/,
+  /^\/open-apis\/drive\/v1\/metas\/batch_query$/,
+  /^\/open-apis\/contact\/v3\/(?:users|departments)\/search$/,
+  /^\/open-apis\/contact\/v3\/users\/batch_get_id$/,
+  /^\/open-apis\/im\/v1\/messages\/search$/,
+  /^\/open-apis\/im\/v2\/chats\/search$/,
+  /^\/open-apis\/im\/v1\/chat_p2p\/batch_query$/,
+  /^\/open-apis\/im\/v1\/chats\/batch_query$/,
+  /^\/open-apis\/approval\/v4\/instances\/query$/,
+  /^\/open-apis\/approval\/v4\/tasks\/search$/,
+  /^\/open-apis\/mail\/v1\/user_mailboxes\/[^/]+\/messages\/batch_get$/,
+];
+
+export function isReadOnlyApiCall(method, path) {
+  const upper = String(method ?? 'GET').toUpperCase();
+  if (upper === 'GET') return true;
+  if (upper !== 'POST' || typeof path !== 'string' || !path.trim()) return false;
+  try {
+    const cleanPath = normalizeOpenApiPath(path).split('?')[0].replace(/\/+$/, '');
+    return READ_ONLY_POST_PATHS.some((re) => re.test(cleanPath));
+  } catch {
+    return false;
+  }
+}
 
 export function createRawApiTool({ core, harness = null }) {
   return defineFeishuTool({
     name: 'feishu_api',
-    description: '飞书 OpenAPI 通用工具：调用全部 21 域的任意 /open-apis/* 接口（日历、多维表格、表格、任务、审批、邮箱、妙记、会议等），自动注入 bot/user Token、处理 429 退避与分页。只读会话仅允许 GET。',
+    description: '飞书 OpenAPI 通用工具：调用全部 21 域的任意 /open-apis/* 接口（日历、多维表格、表格、任务、审批、邮箱、妙记、会议等），自动注入 bot/user Token、处理 429 退避与分页。只读会话仅允许 GET 及明确只读的查询接口。',
     timeoutMs: 60_000,
-    isConcurrencySafe: (args) => String(args?.method ?? 'GET').toUpperCase() === 'GET',
+    isConcurrencySafe: (args) => isReadOnlyApiCall(args?.method, args?.path),
     presentCall: (args) => {
       const method = String(args?.method ?? 'GET').toUpperCase();
       return {
         card: 'generic',
-        kind: method === 'GET' ? 'read' : 'other',
+        kind: isReadOnlyApiCall(method, args?.path) ? 'read' : 'other',
         title: `调用飞书 API（${method} ${args?.path ?? ''}）`,
       };
     },
@@ -47,7 +78,7 @@ export function createRawApiTool({ core, harness = null }) {
       const identity = core.client.resolveIdentity(args.identity);
       const env = await resolveToolEnv(context, harness);
 
-      if (method !== 'GET') {
+      if (!isReadOnlyApiCall(method, args.path)) {
         assertWriteAllowed(env, `feishu_api ${method} ${args.path}`);
       }
 

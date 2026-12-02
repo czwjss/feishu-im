@@ -87,7 +87,7 @@ export function createDocsTool({ core, harness = null }) {
         query: { type: 'string', description: 'search 搜索关键词。' },
         docTypes: { type: 'array', items: { type: 'string' }, description: 'search 过滤文档类型数组（DOCX/SHEET/BITABLE/FILE/WIKI 等）。' },
         localPath: { type: 'string', description: '本地文件路径（upload/download/replace 时使用，受沙箱校验；>20MB 自动分片上传）。' },
-        fileExtension: { type: 'string', description: 'export/import 目标扩展名（docx/pdf/xlsx/markdown/csv）。' },
+        fileExtension: { type: 'string', description: 'export/import 目标扩展名（导入 Markdown 用 md；常用如 docx/pdf/xlsx/md/html/csv）。' },
         taskId: { type: 'string', description: '异步任务 ID（task 时必填）。' },
         taskKind: { type: 'string', enum: ['drive', 'wiki', 'import', 'export'], default: 'drive', description: 'task 类别，默认 drive。' },
         taskType: { type: 'string', enum: ['move', 'move_wiki_to_docs'], default: 'move', description: 'taskKind=wiki 时的任务类型，默认 move。' },

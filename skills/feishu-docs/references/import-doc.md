@@ -6,7 +6,7 @@
 {"action":"import","target":"file:<文件 token>","fileExtension":"html","targetType":"docx"}
 ```
 
-指定云盘位置时，`destination` 传文件夹原始 token。拿到 `ticket` 后沿用同一调用身份查询。
+指定云盘位置时，`destination` 传文件夹链接或 `folder:<token>`（省略则导入到云盘根目录）。拿到 `ticket` 后沿用同一调用身份查询。
 
 ```json
 {"action":"task","taskKind":"import","taskId":"<ticket>","identity":"user"}

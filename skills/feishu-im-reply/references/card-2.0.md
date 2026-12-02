@@ -2,13 +2,14 @@
 
 ## 选择发送参数
 
-用 `feishu_im(action="send")` 发送。按场景选择身份，按目标填写 `chatId`（会话）、`openId`（私聊对象）或 `replyToMessageId`（引用回复）。
+用 `feishu_im(action="send")` 发送。按场景选择身份，按目标填写 `chatId`（`oc_...` 裸 ID）、`openId`（私聊对象）、`email` 或 `replyToMessageId`（引用回复，按需加 `replyInThread: true`）。
 
 | 需求 | 参数 |
 | --- | --- |
-| Markdown 正文 | 将正文传入 `content`。 |
+| Markdown 正文 | 将正文传入 `content`（上限 8,000 字符）。 |
 | 标题或配色 | 在 `content` 基础上加 `title` 或 `cardColor`。颜色可选 `blue`、`green`、`orange`、`red`、`grey`。 |
-| 自定义布局 | 将完整 Card 2.0 对象传入 `card`。飞书拒绝时返回错误。 |
+| 自定义布局 | 将完整 Card 2.0 对象传入 `card`。飞书拒绝时直接返回错误，不降级为 `post`。 |
+| 图片、文件或纯文本 | 传 `format="image"` / `"file"`（配 `filePath`，可选 `fileName`）或 `format="text"`。 |
 
 ## 常用写法
 
@@ -31,13 +32,13 @@
 | 顶栏 | 用 `header.title` 写短标题，用 `header.template` 设配色。 |
 | 分栏 | 并列短信息用分栏，设 `flex_mode: "stretch"` 让窄屏上下排列。长内容用纵向分组。 |
 | 表格 | 多条记录需要逐项比较时用 `table`，放在 `body.elements` 根层级。 |
-| 图片 | 用已上传的 `img_...` key 嵌入图片。 |
+| 图片 | 用已有消息的 `img_...` key 或经 `feishu_api` 上传图片接口获取的 `img_...` key 嵌入图片（不要用 `feishu_im(action="send", format="image")` 代替上传，它会直接发送一条独立图片消息）。 |
 
 ## 组装卡片
 
 - 在 `card` 顶层写 `schema: "2.0"`，组件放入 `body.elements`。
 - 默认用普通宽度。内容必须保持一行且默认宽度放不下时，设 `config.width_mode: "fill"`。
-- 卡片 JSON 控制在 30 KB 内。长材料提炼结论，用 Markdown 链接指向全文。
+- 卡片 JSON 控制在 30 KB 内，`content` 控制在 8,000 字符内。长材料提炼结论，用 Markdown 链接指向全文。
 
 ## 发送示例
 
@@ -108,7 +109,8 @@
 ## 核对结果
 
 - 发送后核对 `msgType` 和 `messageId`。`interactive` 表示卡片已发送。工具生成的卡片若降级为 `post`，表示富文本已送达。自定义卡片被拒时，按返回错误核对字段，再发送修正后的卡片。
-- 遇到超时或连接异常，先查目标会话的送达情况，再决定是否重试。
+- 分身收到 `blocked: true`（`owner_takeover`）时说明本人已接管，直接结束本轮，不要重试。
+- 遇到超时或连接异常，先查目标会话的送达情况，再决定是否重试；需要防重发时传入 50 字符以内的 `idempotencyKey`。
 
 ## 补充参考
 

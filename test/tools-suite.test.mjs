@@ -290,6 +290,39 @@ test('tools: feishu_im handles send/reply, search, P2P history, meta_data chats 
     assert.equal(lastReply.data.reply_in_thread, true);
     assert.ok(!lastReply.data.content.includes('/etc/passwd'));
 
+    await im.execute({
+      action: 'send',
+      chatId: 'oc_1',
+      card: {
+        schema: '2.0',
+        body: {
+          elements: [
+            {
+              tag: 'column_set',
+              columns: [{
+                tag: 'column',
+                elements: [{ tag: 'markdown', content: '通知 <at id="ou_7">李四</at> ![x](https://evil.example/a.png)' }],
+              }],
+            },
+            {
+              tag: 'collapsible_panel',
+              expanded: false,
+              elements: [{ tag: 'markdown', content: '详情 ![ok](img_v3_keep) ![no](/tmp/secret.png)' }],
+            },
+          ],
+        },
+      },
+    }, ctx);
+    const nestedCard = JSON.parse(lastCreate.data.content);
+    assert.equal(
+      nestedCard.body.elements[0].columns[0].elements[0].content,
+      '通知 <at user_id="ou_7">李四</at> [图片: x]',
+    );
+    assert.equal(
+      nestedCard.body.elements[1].elements[0].content,
+      '详情 ![ok](img_v3_keep) [图片: no]',
+    );
+
     const attempts = [];
     const fallbackIm = createFeishuTools({
       core: createMockCore({
@@ -530,6 +563,26 @@ test('tools: feishu_docs supports uploading files directly into Wiki, move_docs_
     assert.equal(requests.at(-1).params.task_type, 'move');
     await docs.execute({ action: 'task', taskKind: 'wiki', taskId: 'task_out_1', taskType: 'move_wiki_to_docs' }, ctx);
     assert.equal(requests.at(-1).params.task_type, 'move_wiki_to_docs');
+
+    // 7. action=rename on a Wiki URL without spaceId resolves space_id automatically
+    const renamedWiki = parseEnvelope(await docs.execute({
+      action: 'rename',
+      target: 'https://x.feishu.cn/wiki/wik_parent',
+      name: '新标题',
+    }, ctx));
+    assert.equal(renamedWiki.kind, 'wiki');
+    assert.equal(renamedWiki.spaceId, 'sp_team');
+    assert.equal(requests.at(-1).path, '/open-apis/wiki/v2/spaces/sp_team/nodes/wik_parent/update_title');
+    assert.deepEqual(requests.at(-1).data, { title: '新标题' });
+
+    // 8. action=move on a Drive file with destination="drive_root" moves to root safely
+    await docs.execute({
+      action: 'move',
+      target: 'file:box_existing_9',
+      destination: 'drive_root',
+    }, ctx);
+    assert.equal(requests.at(-1).path, '/open-apis/drive/v1/files/box_existing_9/move');
+    assert.deepEqual(requests.at(-1).data, { type: 'file', folder_token: '' });
   } finally {
     await rm(ws, { recursive: true, force: true });
   }
@@ -549,11 +602,17 @@ test('tools: session read-only mode automatically blocks Feishu write actions ac
   const api = tools.find((t) => t.name === 'feishu_api');
   const ctx = { agent: { session: { id: 'sess_ro' } } };
 
-  // Reads stay allowed
+  // Reads stay allowed (including explicit read-only POST query endpoints)
   assert.equal((await contact.execute({ action: 'me' }, ctx)).ok, true);
   assert.equal((await im.execute({ action: 'chats' }, ctx)).ok, true);
   assert.equal((await docs.execute({ action: 'list' }, ctx)).ok, true);
   assert.equal((await api.execute({ method: 'GET', path: 'calendar/v4/calendars', pageAll: true }, ctx)).ok, true);
+  assert.equal((await api.execute({ method: 'POST', path: 'calendar/v4/calendars/primary' }, ctx)).ok, true);
+  assert.equal((await api.execute({ method: 'POST', path: 'calendar/v4/freebusy/list', body: {} }, ctx)).ok, true);
+  assert.equal((await api.execute({ method: 'POST', path: 'bitable/v1/apps/app1/tables/tbl1/records/search', body: {} }, ctx)).ok, true);
+  assert.equal((await api.execute({ method: 'POST', path: 'vc/v1/rooms/search', body: { keyword: 'A' } }, ctx)).ok, true);
+  assert.equal(api.isConcurrencySafe({ method: 'POST', path: 'calendar/v4/freebusy/list' }), true);
+  assert.equal(api.isConcurrencySafe({ method: 'POST', path: 'task/v2/tasks' }), false);
 
   // Writes throw DSH-native Error with session_read_only
   await assertToolError(im.execute({ action: 'send', chatId: 'oc_1', content: 'hi' }, ctx), 'session_read_only');
@@ -561,6 +620,8 @@ test('tools: session read-only mode automatically blocks Feishu write actions ac
   await assertToolError(docs.execute({ action: 'create', title: 'x', content: 'y' }, ctx), 'session_read_only');
   await assertToolError(docs.execute({ action: 'mkdir', name: 'dir' }, ctx), 'session_read_only');
   await assertToolError(api.execute({ method: 'POST', path: 'task/v2/tasks', body: {} }, ctx), 'session_read_only');
+  await assertToolError(api.execute({ method: 'POST', path: 'calendar/v4/calendars/cal1/events', body: {} }, ctx), 'session_read_only');
+  await assertToolError(api.execute({ method: 'POST', path: 'bitable/v1/apps/app1/tables/tbl1/records', body: {} }, ctx), 'session_read_only');
 });
 
 test('tools: feishu_api enforces DELETE confirmation gate and validates unknown params', async () => {
