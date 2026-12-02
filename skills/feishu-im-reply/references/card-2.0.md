@@ -17,9 +17,10 @@
 | 卡片结构 | 在 `card` 顶层写 `schema: "2.0"`，与 `body` 同级。按官方组件文档填写 `body.elements`。 |
 | 卡片宽度 | 默认用普通宽度。内容必须保持一行且默认宽度放不下时，设 `config.width_mode: "fill"`。 |
 | 顶栏 | 用 `header.title` 写短标题，用 `header.template` 设配色。 |
-| 正文与状态 | 先给结论，再用加粗标题组织要点。状态用文字表达，可用 `<font color='green'>已完成</font>` 突出。 |
+| 正文 | 先给结论，再用加粗标题组织要点。 |
+| 重点标色 | 在 Markdown 组件中用 `<font color='green'>…</font>` 标出关键短语、状态或数字。按含义选色，保留明确的文字标签。 |
 | 分栏 | 并列短信息用分栏，设 `flex_mode: "stretch"` 让窄屏上下排列。长内容用纵向分组。 |
-| 折叠面板 | 结论和行动项直接展示。评审细节、日志摘要或备注放入 `collapsible_panel`，设 `expanded: false`。 |
+| 折叠面板 | 结论和行动项直接展示。核验记录、日志或备注放入 `collapsible_panel.elements`，设 `expanded: false` 默认收起。在 `header.title` 写明细节主题或一句摘要，供收起时浏览。 |
 | 数据与表格 | 关键数字直接写，多条记录逐项比较时用简表。将 `table` 放在 `body.elements` 根层级。 |
 | 链接与图片 | 用 Markdown 链接指向材料，用已上传的 `img_...` key 嵌入图片。 |
 | 卡片大小 | 卡片 JSON 控制在 30 KB 内。长材料提炼结论和行动项，并附全文链接。 |
@@ -77,7 +78,7 @@
           "tag": "collapsible_panel",
           "expanded": false,
           "header": {
-            "title": { "tag": "plain_text", "content": "评审细节" }
+            "title": { "tag": "plain_text", "content": "核验细节 · 私聊与群聊送达、试点回退" }
           },
           "elements": [
             { "tag": "markdown", "content": "- 用试用账号验证私聊和群聊各一条，客户端均显示卡片正文。\n- 关闭测试群的试点开关后，验证新消息停止触发，其他群正常。" }
