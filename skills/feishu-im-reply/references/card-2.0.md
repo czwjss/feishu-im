@@ -20,7 +20,7 @@
 
 ### 折叠细节
 
-- 结论和行动项直接展示。
+- 结论和相关状态直接展示。
 - 把核验记录、日志和备注放入 `collapsible_panel.elements`，设置 `expanded: false` 默认收起。
 - 在 `header.title` 写主题或一句摘要，供读者判断是否展开。
 
@@ -37,7 +37,7 @@
 
 - 在 `card` 顶层写 `schema: "2.0"`，组件放入 `body.elements`。
 - 默认用普通宽度。内容必须保持一行且默认宽度放不下时，设 `config.width_mode: "fill"`。
-- 卡片 JSON 控制在 30 KB 内。长材料提炼结论和行动项，用 Markdown 链接指向全文。
+- 卡片 JSON 控制在 30 KB 内。长材料提炼结论，用 Markdown 链接指向全文。
 
 ## 发送示例
 
@@ -56,7 +56,7 @@
     },
     "body": {
       "elements": [
-        { "tag": "markdown", "content": "<font color='green'>评审通过</font>，可以进入试点发布。\n\n**下一步** 发布负责人周四 16:00 前确认上线窗口，再更新发布日程。" },
+        { "tag": "markdown", "content": "<font color='green'>评审通过</font>，可以进入试点发布。" },
         {
           "tag": "column_set",
           "flex_mode": "stretch",
