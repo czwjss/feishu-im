@@ -422,7 +422,7 @@ export function renderFeishuSystemContext({
 
   const cleanSkills = (prioritySkills ?? []).map((s) => cleanInlineField(s)).filter(Boolean);
   if (cleanSkills.length > 0) {
-    blocks.push(`<priority_skills>\n${cleanSkills.join(', ')}\n</priority_skills>`);
+    blocks.push(`<priority_skills>\nBefore handling this request, use the skill tool to read the full instructions of each skill listed below.\n${cleanSkills.join(', ')}\n</priority_skills>`);
   }
 
   if (blocks.length === 0) return '';

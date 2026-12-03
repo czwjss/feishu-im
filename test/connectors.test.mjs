@@ -96,7 +96,7 @@ test('session-router: binds chats, rebuilds archived sessions, injects source he
     assert.ok(ctx.endsWith('\n</feishu_context>'));
     assert.ok(ctx.includes('<session>\nchat: Group · 研发群 (oc_g1)\nsender: Bob (ou_1)\nmessage_id: om_9\n</session>'));
     assert.ok(ctx.includes('<delivery>'));
-    assert.ok(ctx.includes('<priority_skills>\nfeishu-im-reply, feishu-oncall\n</priority_skills>'));
+    assert.ok(ctx.includes('<priority_skills>\nBefore handling this request, use the skill tool to read the full instructions of each skill listed below.\nfeishu-im-reply, feishu-oncall\n</priority_skills>'));
 
     // Restart simulation: persisted binding still injects Feishu context without in-memory inbound meta
     const restarted = await new SessionRouter({ path: join(dir, 'bindings.json'), configStore, harness }).load();
@@ -104,7 +104,7 @@ test('session-router: binds chats, rebuilds archived sessions, injects source he
     const persistedCtx = restarted.contextForSession('sess_2');
     assert.ok(persistedCtx.startsWith('<feishu_context mode="bot">\n'));
     assert.ok(persistedCtx.includes('<session>\nchat: Group · 研发群 (oc_g1)\n</session>'));
-    assert.ok(persistedCtx.includes('<priority_skills>\nfeishu-im-reply, feishu-oncall\n</priority_skills>'));
+    assert.ok(persistedCtx.includes('<priority_skills>\nBefore handling this request, use the skill tool to read the full instructions of each skill listed below.\nfeishu-im-reply, feishu-oncall\n</priority_skills>'));
   } finally {
     await rm(dir, { recursive: true, force: true });
   }

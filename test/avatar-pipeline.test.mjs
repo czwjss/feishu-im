@@ -195,11 +195,11 @@ test('avatar: active P2P polling skips muted chats, batches messages + images, a
     assert.ok(ctxText.endsWith('\n</feishu_context>'));
     assert.ok(ctxText.includes('<session>\nchat: P2P · 李四 (oc_p2p_active)\nowner: ou_owner\n</session>'));
     assert.ok(!ctxText.includes('feishu-avatar'));
-    assert.ok(ctxText.includes('<priority_skills>\nfeishu-im-reply\n</priority_skills>'));
+    assert.ok(ctxText.includes('<priority_skills>\nBefore handling this request, use the skill tool to read the full instructions of each skill listed below.\nfeishu-im-reply\n</priority_skills>'));
     assert.deepEqual(env.core.configStore.app.boundSkills.avatarDefault, ['feishu-im-reply']);
     await env.core.configStore.updateBoundSkills((prev) => ({ ...prev, avatarDefault: ['feishu-workspace-ops'] }));
     const updatedContext = env.dispatcher.contextForSession('avatar_sess_1');
-    assert.ok(updatedContext.includes('<priority_skills>\nfeishu-workspace-ops\n</priority_skills>'));
+    assert.ok(updatedContext.includes('<priority_skills>\nBefore handling this request, use the skill tool to read the full instructions of each skill listed below.\nfeishu-workspace-ops\n</priority_skills>'));
     assert.ok(!updatedContext.includes('feishu-im-reply'));
   } finally {
     await env.cleanup();
