@@ -289,9 +289,15 @@ export class SessionRouter {
       ...(app?.boundSkills?.chats?.[meta.chatId] ?? []),
     ])];
 
+    const botName = typeof app?.botName === 'string' ? app.botName.trim() : '';
+    const identityHint = botName
+      ? `You are replying in Feishu as "${botName}"; address yourself as "${botName}" when greeting or introducing yourself. `
+      : '';
+
     return renderFeishuSystemContext({
       mode: 'bot',
       session: [
+        ['bot', botName],
         ['chat', channelLabel],
         ['sender', senderLabel],
         ['message_id', meta.messageId],
@@ -299,7 +305,7 @@ export class SessionRouter {
         ['reply_to', meta.quoted?.text ? '' : meta.replyToMessageId],
       ],
       quoted: meta.quoted ?? null,
-      delivery: 'Reply directly in Markdown to stream as a CardKit card. Use `feishu_im(identity="bot")` to fetch missing context/media in this chat, or to send files/images, custom Card 2.0 layouts, or messages to other chats (keep the streamed reply brief after sending a custom card here to avoid duplicating content).',
+      delivery: `${identityHint}Reply directly in natural user-facing Markdown to stream as a CardKit card (keep internal system tags, approval policy notes, and runtime context out of the reply). Use \`feishu_im(identity="bot")\` to fetch missing context/media in this chat, or to send files/images, custom Card 2.0 layouts, or messages to other chats (keep the streamed reply brief after sending a custom card here to avoid duplicating content).`,
       prioritySkills: uniqueSkills,
     });
   }

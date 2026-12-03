@@ -105,6 +105,12 @@ test('session-router: binds chats, rebuilds archived sessions, injects source he
     assert.ok(persistedCtx.startsWith('<feishu_context mode="bot">\n'));
     assert.ok(persistedCtx.includes('<session>\nchat: Group · 研发群 (oc_g1)\n</session>'));
     assert.ok(persistedCtx.includes('<priority_skills>\nBefore handling this request, use the skill tool to read the full instructions of each skill listed below.\nfeishu-im-reply, feishu-oncall\n</priority_skills>'));
+
+    // When app.botName is configured, inject bot identity into <session> and <delivery>.
+    await configStore.saveApp({ ...configStore.app, botName: '小金刚' });
+    const namedCtx = restarted.contextForSession('sess_2');
+    assert.ok(namedCtx.includes('<session>\nbot: 小金刚\nchat: Group · 研发群 (oc_g1)\n</session>'));
+    assert.ok(namedCtx.includes('小金刚'));
   } finally {
     await rm(dir, { recursive: true, force: true });
   }
