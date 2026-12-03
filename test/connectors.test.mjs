@@ -11,6 +11,7 @@ import {
   HarnessAdapter,
   InteractionController,
   SessionRouter,
+  provisionWorkerSession,
   withTurnReaction,
 } from '../src/connectors/index.js';
 
@@ -855,4 +856,43 @@ test('BotConnector auto-recovers deleted DSH sessions and wakes Avatar on group 
     interactions.dispose();
     await rm(dir, { recursive: true, force: true });
   }
+});
+
+test('HarnessAdapter.setPermission uses silent permissionPresets.set during session init and /permission mid-session', async () => {
+  const silentCalls = [];
+  const invoked = [];
+  const fakeSession = { id: 'sess_init_1' };
+  const ctx = {
+    typertGateway: {
+      invoke: async (req) => {
+        invoked.push(req);
+        if (req.namespace === 'session' && req.method === 'create') {
+          return { sessionId: 'sess_init_1' };
+        }
+        return { kind: 'success' };
+      },
+    },
+    get(name) {
+      if (name === 'permissionPresets') {
+        return { set: (session, preset) => { silentCalls.push({ session, preset }); } };
+      }
+      if (name === 'agents') {
+        return { get: (id) => (id === 'sess_init_1' ? { session: fakeSession } : undefined) };
+      }
+      return undefined;
+    },
+  };
+
+  const harness = new HarnessAdapter(ctx);
+  const sid = await provisionWorkerSession({
+    harness,
+    worker: { permissionPreset: 'danger-full-access', agentPreset: 'xxl-server' },
+  });
+  assert.equal(sid, 'sess_init_1');
+  assert.deepEqual(silentCalls, [{ session: fakeSession, preset: 'danger-full-access' }]);
+  assert.equal(invoked.some((r) => r.namespace === 'commands'), false);
+
+  // Mid-session live change still invokes `/permission` so an active conversation sees the switch notice.
+  await harness.setPermission('sess_init_1', 'workspace-write');
+  assert.equal(invoked.some((r) => r.namespace === 'commands' && r.args?.line === '/permission workspace-write'), true);
 });

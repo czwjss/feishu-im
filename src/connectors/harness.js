@@ -114,8 +114,17 @@ export class HarnessAdapter {
     });
   }
 
-  async setPermission(sessionId, preset) {
+  async setPermission(sessionId, preset, { silent = false } = {}) {
     if (typeof preset !== 'string' || !/^[A-Za-z0-9._-]+$/.test(preset)) return null;
+    if (silent) {
+      const presets = this.#ctx?.get?.('permissionPresets');
+      const session = this.#ctx?.get?.('agents')?.get?.(sessionId)?.session
+        ?? this.#ctx?.get?.('sessions')?.get?.(sessionId);
+      if (presets && typeof presets.set === 'function' && session) {
+        presets.set(session, preset);
+        return { kind: 'success', text: `preset ${preset}` };
+      }
+    }
     return this.invoke('commands', 'execute', {
       agentId: sessionId,
       line: `/permission ${preset}`,

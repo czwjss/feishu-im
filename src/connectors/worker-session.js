@@ -98,14 +98,14 @@ export async function readDefaultWorkspaceId(dshHome) {
   }
 }
 
-export async function applyLiveWorkerConfig({ harness, sessionId, worker }) {
+export async function applyLiveWorkerConfig({ harness, sessionId, worker, silentPermission = false }) {
   if (!harness || !sessionId || harness.isSessionArchived?.(sessionId)) return;
   const sel = buildModelSelection(worker);
   if (sel) {
     await harness.selectModel?.(sessionId, sel).catch(() => undefined);
   }
   if (worker?.permissionPreset) {
-    await harness.setPermission?.(sessionId, worker.permissionPreset).catch(() => undefined);
+    await harness.setPermission?.(sessionId, worker.permissionPreset, { silent: silentPermission }).catch(() => undefined);
   }
 }
 
@@ -123,6 +123,6 @@ export async function provisionWorkerSession({ harness, dshHome = null, worker =
   if (title) {
     await harness.renameSession(sessionId, title).catch(() => undefined);
   }
-  await applyLiveWorkerConfig({ harness, sessionId, worker });
+  await applyLiveWorkerConfig({ harness, sessionId, worker, silentPermission: true });
   return sessionId;
 }
