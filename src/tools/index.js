@@ -26,13 +26,29 @@ export function createFeishuTools({ core, harness = null, avatarSendTracker = nu
 }
 
 export function registerFeishuTools(toolsRegistry, { core, harness = null, avatarSendTracker = null, logger = console }) {
-  if (!toolsRegistry || typeof toolsRegistry.register !== 'function') return [];
+  const registered = [];
+  const disposers = [];
+  const disposeAll = () => {
+    for (const dispose of disposers.splice(0).reverse()) {
+      try {
+        dispose();
+      } catch (err) {
+        logger?.warn?.(`[feishu-im] failed to dispose tool registration: ${err?.message ?? String(err)}`);
+      }
+    }
+  };
+  Object.defineProperty(registered, 'dispose', {
+    value: disposeAll,
+    configurable: true,
+  });
+
+  if (!toolsRegistry || typeof toolsRegistry.register !== 'function') return registered;
   const isConfigured = () => Boolean(core.configStore.app);
   const tools = createFeishuTools({ core, harness, avatarSendTracker });
-  const registered = [];
   for (const tool of tools) {
     try {
-      toolsRegistry.register(tool, { when: isConfigured });
+      const dispose = toolsRegistry.register(tool, { when: isConfigured });
+      if (typeof dispose === 'function') disposers.push(dispose);
       registered.push(tool);
     } catch (err) {
       logger?.error?.(

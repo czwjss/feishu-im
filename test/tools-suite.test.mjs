@@ -677,16 +677,18 @@ test('codec: extractMessageContent unwraps CardKit 2.0 json_card and detects cam
   assert.equal(doneParsed.text, '联调测试收到');
 });
 
-test('tools: registerFeishuTools isolates per-tool failures and logs loudly without dropping remaining tools', () => {
+test('tools: registerFeishuTools isolates per-tool failures, logs loudly, and disposes cleanly', () => {
   const core = createMockCore();
   const errors = [];
   const registered = [];
+  const disposed = [];
   const fakeRegistry = {
     register(tool) {
       if (tool.name === 'feishu_contact') {
         throw new TypeError('simulated DSH host schema rejection');
       }
       registered.push(tool.name);
+      return () => { disposed.push(tool.name); };
     },
   };
   const okTools = registerFeishuTools(fakeRegistry, {
@@ -698,6 +700,12 @@ test('tools: registerFeishuTools isolates per-tool failures and logs loudly with
   assert.equal(errors.length, 1);
   assert.ok(errors[0].includes('feishu_contact'));
   assert.ok(errors[0].includes('simulated DSH host schema rejection'));
+
+  okTools.dispose();
+  assert.deepEqual(disposed, ['feishu_api', 'feishu_docs', 'feishu_im']);
+  // Idempotent second dispose call
+  okTools.dispose();
+  assert.deepEqual(disposed, ['feishu_api', 'feishu_docs', 'feishu_im']);
 });
 
 test('tools: live DSH @deepseek-ai/dsh-tools host contract smoke check (when DSH is installed)', async (t) => {

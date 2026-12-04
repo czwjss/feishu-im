@@ -59,7 +59,7 @@ export async function apply(ctx, config = {}) {
 
   // Minimal per-session source header (only active for Feishu Bot or Avatar sessions)
   ctx.inject(['systemPrompt'], (promptCtx) => {
-    promptCtx.systemPrompt.context({
+    promptCtx.effect(() => promptCtx.systemPrompt.context({
       name: 'feishu-im:source',
       order: 120,
       text: (assembly) => {
@@ -67,23 +67,29 @@ export async function apply(ctx, config = {}) {
         return connectors.router.contextForSession(sid)
           || connectors.avatar.dispatcher.contextForSession(sid);
       },
-    });
+    }), 'feishu-im: source context');
   });
 
   // Layer 2 · 4 domain DSH tools
   ctx.inject(['tools'], (toolCtx) => {
-    registerFeishuTools(toolCtx.tools, {
-      core,
-      harness: connectors.harness,
-      avatarSendTracker: connectors.avatar.dispatcher,
-      logger,
-    });
+    toolCtx.effect(() => {
+      const registered = registerFeishuTools(toolCtx.tools, {
+        core,
+        harness: connectors.harness,
+        avatarSendTracker: connectors.avatar.dispatcher,
+        logger,
+      });
+      return () => registered.dispose?.();
+    }, 'feishu-im: tools');
   });
 
   // Optional DSH agentPresets service for console catalog
   let listAgentPresets = () => [];
   ctx.inject(['agentPresets'], (presetCtx) => {
-    listAgentPresets = () => presetCtx.agentPresets?.list?.() ?? [];
+    presetCtx.effect(() => {
+      listAgentPresets = () => presetCtx.agentPresets?.list?.() ?? [];
+      return () => { listAgentPresets = () => []; };
+    }, 'feishu-im: agent presets');
   });
 
   // Layer 4 · Management Console RPC (/api/feishu-im)

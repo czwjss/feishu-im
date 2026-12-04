@@ -477,8 +477,27 @@ test('built client.js loads via __ModuleLoader__ and mounts sidebar + main slots
   assert.equal(registered.some((r) => r.meta.name === 'main' && r.meta.key === 'feishu-im'), true);
   const sidebar = registered.find((r) => r.meta.name === 'sidebar.panellist' && r.meta.id === 'feishu-im');
   assert.ok(sidebar);
+  assert.equal(sidebar.meta.order, 24);
   assert.equal(sidebar.meta.label(), '飞书 IM');
   const iconEl = sidebar.component({ size: 20 });
   assert.equal(iconEl.type, 'img');
   assert.match(iconEl.props.src, /^data:image\/svg\+xml/);
+
+  // Missing connection.rpc.call should skip UI slot registration cleanly
+  const skipped = [];
+  const prevErr = console.error;
+  console.error = () => {};
+  try {
+    plugin.apply({
+      connection: null,
+      uiWorkspace: { openSession: () => {} },
+      slots: {
+        inject(_name, fn) { fn(); },
+        register(meta, component) { skipped.push({ meta, component }); },
+      },
+    });
+  } finally {
+    console.error = prevErr;
+  }
+  assert.equal(skipped.length, 0);
 });

@@ -27,7 +27,7 @@ DeepSeek Harness（DSH）新一代极简飞书插件，参考飞书官方 `lark-
 ```bash
 npm install
 npm run build:client   # esbuild 打包 client/ -> client.js
-npm test               # 自动构建并运行全部 36 项单元测试（含真实 DSH 宿主契约冒烟测试）
+npm test               # 自动构建并运行全部单元测试（含真实 DSH 宿主契约冒烟测试）
 ```
 
 ## 当前状态与演进边界

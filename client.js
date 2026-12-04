@@ -3281,7 +3281,8 @@ function createPlugin() {
     apply(ctx) {
       const connection = ctx.connection;
       if (!connection || typeof connection.rpc?.call !== "function") {
-        console.error("[feishu-im] client connection service is missing");
+        console.error("[feishu-im] client connection service is missing; skipping UI registration");
+        return;
       }
       ctx.slots.inject("main", () => ctx.slots.register(
         { name: "main", key: "feishu-im" },
@@ -3297,7 +3298,7 @@ function createPlugin() {
         {
           name: "sidebar.panellist",
           id: "feishu-im",
-          order: 23,
+          order: 24,
           label: () => "\u98DE\u4E66 IM"
         },
         FeishuIcon
