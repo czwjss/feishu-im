@@ -49,6 +49,7 @@
     "build:client": "node scripts/build-client.mjs",
     "test": "node --test test/*.test.mjs",
     "pretest": "node scripts/build-client.mjs",
+    "version": "node scripts/build-client.mjs && git add client.js",
     "prepublishOnly": "node scripts/build-client.mjs && node --test test/*.test.mjs"
   },
   "license": "MIT",

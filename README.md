@@ -26,10 +26,16 @@ DeepSeek Harness（DSH）新一代极简飞书插件，参考飞书官方 `lark-
 ## 开发与验证
 
 ```bash
-npm install
+pnpm install
 npm run build:client   # esbuild 打包 client/ -> client.js
 npm test               # 自动构建并运行全部单元测试（含真实 DSH 宿主契约冒烟测试）
 ```
+
+### 发版流程（GitHub Actions）
+
+- **日常 CI**（`.github/workflows/ci.yml`）：`main` 分支 push / PR 自动在 Node 22 & 24 上执行 `pnpm test`。
+- **自动发版**（`.github/workflows/release.yml`）：推送 `vX.Y.Z`（或预发布 `vX.Y.Z-rc.1`）tag 自动校验版本号、构建测试、打包 `.tgz`、发布至 npm（预发布自动打 `--tag next`）并创建附带 `.tgz` 的 GitHub Release；未配置 `NPM_TOKEN` 时默认走 **npm OIDC Trusted Publishing**（免长期 token），若配置了 `NPM_TOKEN` secret 则使用 token + provenance 发布；也可在 Actions 页面手动 `workflow_dispatch`（默认 `dry_run: true`）预演。
+- **一键触发**：确保工作区干净后执行 `npm version patch`（或 `minor` / `major` / `preminor --preid=rc`）→ `git push origin main --follow-tags`。
 
 ## 当前状态与演进边界
 
