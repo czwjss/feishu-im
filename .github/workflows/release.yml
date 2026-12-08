@@ -124,19 +124,21 @@ jobs:
         env:
           NPM_TOKEN: ${{ secrets.NPM_TOKEN }}
         run: |
-          if [ -z "${NPM_TOKEN}" ]; then
-            node - <<'EOF'
-            const { execSync } = require('node:child_process');
-            const cur = execSync('npm -v', { encoding: 'utf8' }).trim();
-            const [maj, min, pat] = cur.split('.').map(Number);
-            const ok = maj > 11 || (maj === 11 && (min > 5 || (min === 5 && pat >= 1)));
-            console.log(`Current npm version: ${cur} (OIDC requires >= 11.5.1)`);
-            if (!ok) {
-              console.log('Upgrading npm to latest for OIDC Trusted Publishing...');
-              execSync('npm install -g npm@latest', { stdio: 'inherit' });
-            }
-            EOF
+          if [ -n "${NPM_TOKEN}" ]; then
+            echo "NPM_TOKEN configured; skipping OIDC npm version check."
+            exit 0
           fi
+          node - <<'EOF'
+          const { execSync } = require('node:child_process');
+          const cur = execSync('npm -v', { encoding: 'utf8' }).trim();
+          const [maj, min, pat] = cur.split('.').map(Number);
+          const ok = maj > 11 || (maj === 11 && (min > 5 || (min === 5 && pat >= 1)));
+          console.log(`Current npm version: ${cur} (OIDC requires >= 11.5.1)`);
+          if (!ok) {
+            console.log('Upgrading npm to latest for OIDC Trusted Publishing...');
+            execSync('npm install -g npm@latest', { stdio: 'inherit' });
+          }
+          EOF
 
       - name: Publish to npm
         if: steps.meta.outputs.dry_run != 'true'
