@@ -1,6 +1,6 @@
 {
   "name": "@czwjss/feishu-im",
-  "version": "0.1.1",
+  "version": "0.1.2",
   "type": "module",
   "description": "DeepSeek Harness 飞书插件（内置与可扩展技能 + 统一双身份工具 + LarkChannel 对接 + JSX 管理中控台）",
   "exports": {
