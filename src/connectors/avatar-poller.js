@@ -203,8 +203,9 @@ export class UserAvatarPoller {
   #lastCycleError = null;
   #telemetry = new Map();         // chatId -> { lastPollAt, lastSuccessPollAt, lastError, lastActivityAt }
   #prevP2pRanks = new Map();      // chatId -> previous ByActiveTimeDesc index
-  #botP2pCache = new Set();       // chatIds detected as app/bot P2P chats (persisted in state.botP2pIds)
+  #botP2pCache = new Set();       // non-peer P2P chatIds (app/bot & owner self-chat), persisted in state.botP2pIds
   #botP2pDirty = false;
+  #selfCheckedP2p = new Set();    // chatIds matching ownerName already verified NOT to be self-P2P
   #muteCache = { muted: new Set(), checkedIds: new Set(), expiresAt: 0, warning: null };
   #parentSenderCache = new Map(); // messageId -> senderOpenId
   #stateListeners = new Set();    // (event) => void
@@ -392,6 +393,7 @@ export class UserAvatarPoller {
       this.#prevP2pRanks.clear();
       this.#botP2pCache.clear();
       this.#botP2pDirty = false;
+      this.#selfCheckedP2p.clear();
       this.#muteCache = { muted: new Set(), checkedIds: new Set(), expiresAt: 0, warning: null };
       await this.#store.resetForOwner(ownerOpenId);
       if (this.#store.config.enabled) this.#dispatcher.resume();
@@ -494,8 +496,53 @@ export class UserAvatarPoller {
     }
   }
 
-  async #discoverActiveP2P() {
+  async #probeNonPeerP2p(chatId, ownerOpenId, botOpenId) {
+    try {
+      const info = await this.#core.client.request({
+        method: 'GET',
+        path: `/open-apis/im/v1/chats/${encodeURIComponent(chatId)}`,
+        params: { user_id_type: 'open_id' },
+        identity: 'user',
+      });
+      const d = info?.data ?? {};
+      if (d.p2p_target_type && d.p2p_target_type !== 'user') return true;
+      if (d.p2p_target_id) {
+        if (d.p2p_target_id === ownerOpenId || (botOpenId && d.p2p_target_id === botOpenId)) return true;
+        this.#selfCheckedP2p.add(chatId);
+        return false;
+      }
+      if (d.user_count !== undefined && d.user_count !== null && d.user_count !== '') {
+        if (Number(d.user_count) === 1) return true;
+        if (Number(d.user_count) > 1) {
+          this.#selfCheckedP2p.add(chatId);
+          return false;
+        }
+      }
+    } catch (err) {
+      if (isRateLimitError(err) || isAbortError(err)) throw err;
+    }
+    try {
+      const mem = await this.#core.client.request({
+        method: 'GET',
+        path: `/open-apis/im/v1/chats/${encodeURIComponent(chatId)}/members`,
+        params: { member_id_type: 'open_id', page_size: 5 },
+        identity: 'user',
+      });
+      const items = Array.isArray(mem?.data?.items) ? mem.data.items : [];
+      if (items.length > 0) {
+        if (!mem?.data?.has_more && items.length === 1 && items[0]?.member_id === ownerOpenId) return true;
+        this.#selfCheckedP2p.add(chatId);
+        return false;
+      }
+    } catch (err) {
+      if (isRateLimitError(err) || isAbortError(err)) throw err;
+    }
+    return false;
+  }
+
+  async #discoverActiveP2P(ownerOpenId = '') {
     const botOpenId = this.#core.configStore.app?.botOpenId ?? '';
+    const ownerName = (this.#core.userAuth.status()?.user?.name ?? '').trim();
     const res = await this.#core.client.request({
       method: 'GET',
       path: '/open-apis/im/v1/chats',
@@ -514,15 +561,22 @@ export class UserAvatarPoller {
         this.#markBotP2p(c.chat_id);
         continue;
       }
-      if (botOpenId && c.p2p_target_id === botOpenId) {
+      if ((botOpenId && c.p2p_target_id === botOpenId) || (ownerOpenId && c.p2p_target_id === ownerOpenId)) {
         this.#markBotP2p(c.chat_id);
         continue;
       }
       if (this.#botP2pCache.has(c.chat_id)) continue;
+      const title = c.name ?? '';
+      if (ownerOpenId && !c.p2p_target_id && ownerName && title.trim() === ownerName && !this.#selfCheckedP2p.has(c.chat_id)) {
+        if (await this.#probeNonPeerP2p(c.chat_id, ownerOpenId, botOpenId)) {
+          this.#markBotP2p(c.chat_id);
+          continue;
+        }
+      }
       list.push({
         chatId: c.chat_id,
         chatType: 'p2p',
-        title: c.name ?? '',
+        title,
       });
     }
     return list;
@@ -544,7 +598,8 @@ export class UserAvatarPoller {
       };
     }
     const st = this.#store.state.chats[chatId];
-    if (st && st.chatType === 'p2p' && cfg.directEnabled) {
+    const excluded = this.#botP2pCache.has(chatId) || this.#store.state.botP2pIds?.includes(chatId);
+    if (st && st.chatType === 'p2p' && cfg.directEnabled && !excluded) {
       return {
         chatId,
         chatType: 'p2p',
@@ -842,7 +897,7 @@ export class UserAvatarPoller {
       let activeP2pIds = null;
       if (cfg.directEnabled) {
         try {
-          const p2p = await this.#discoverActiveP2P();
+          const p2p = await this.#discoverActiveP2P(ownerOpenId);
           activeP2pIds = new Set(p2p.map((item) => item.chatId));
           const hadPrevRanks = this.#prevP2pRanks.size > 0;
           const nextRanks = new Map();
@@ -954,10 +1009,15 @@ export class UserAvatarPoller {
 
     const toDelete = new Set();
     for (const st of p2pEntries) {
+      // Immediately drop quarantined bot/self P2P entries (even if previously suspended) when they have no Worker session.
+      if (this.#botP2pCache.has(st.chatId) && !st.sessionId && st.pending.length === 0 && !cfg.chatWorkers?.[st.chatId]) {
+        toDelete.add(st.chatId);
+        continue;
+      }
       // Permanently protect `owner_takeover` & `manual` suspensions — deleting them would silently resume!
       // Dormant `owner_initiated` entries outside Top-30 may be pruned after 14d to avoid unbounded state growth.
       if (isProtectedSuspend(st) || st.pending.length > 0 || cfg.chatWorkers?.[st.chatId]) continue;
-      if (!st.suspendedAt && !st.sessionId && (this.#botP2pCache.has(st.chatId) || (st.recentIds.length === 0 && !st.lastDispatchAt))) {
+      if (!st.suspendedAt && !st.sessionId && st.recentIds.length === 0 && !st.lastDispatchAt) {
         toDelete.add(st.chatId);
         continue;
       }
@@ -982,18 +1042,26 @@ export class UserAvatarPoller {
     }
 
     if (toDelete.size === 0) return;
+    let prunedAny = false;
     await this.#store.updateState((prev) => {
       const chats = { ...prev.chats };
       let changed = false;
       for (const id of toDelete) {
         const cur = chats[id];
-        if (!cur || isProtectedSuspend(cur) || cur.pending.length > 0) continue;
+        const isExcluded = this.#botP2pCache.has(id);
+        if (!cur || cur.pending.length > 0) continue;
+        if (!isExcluded && isProtectedSuspend(cur)) continue;
+        if (isExcluded && cur.sessionId) continue;
         delete chats[id];
         this.#telemetry.delete(id);
         changed = true;
       }
+      prunedAny = changed;
       return changed ? { ...prev, chats } : prev;
     }).catch(() => undefined);
+    if (prunedAny) {
+      this.#emitStateChange({ type: 'config_updated', chatId: null, sessionId: null });
+    }
   }
 
   async #fetchChatMessagesSince(chatId, startSec, signal = undefined) {
@@ -1408,8 +1476,10 @@ export class UserAvatarPoller {
       ));
     }
 
+    const excludedP2p = new Set([...(state.botP2pIds ?? []), ...this.#botP2pCache]);
     for (const st of Object.values(state.chats)) {
       if (st.chatType !== 'p2p' || cfg.groups[st.chatId]) continue;
+      if (excludedP2p.has(st.chatId) && !st.sessionId) continue;
       chats.push(this.#buildChatStatusRow(
         st.chatId,
         { chatType: 'p2p', title: st.title, mode: 'all', keywords: [], replyToBots: false },
@@ -1948,6 +2018,7 @@ export class UserAvatarPoller {
     this.#prevP2pRanks.clear();
     this.#botP2pCache.clear();
     this.#botP2pDirty = false;
+    this.#selfCheckedP2p.clear();
     this.#parentSenderCache.clear();
     this.#stateListeners.clear();
     this.#dispatcher.dispose();

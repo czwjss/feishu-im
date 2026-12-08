@@ -1083,9 +1083,18 @@ test('avatar takeover: suspends monitoring, clears pending, blocks auto replies,
               { chat_id: 'oc_p2p_live', name: '活跃同事', p2p_target_type: 'user', p2p_target_id: 'ou_col' },
               { chat_id: 'oc_p2p_quiet', name: '陈年静默同事', p2p_target_type: 'user', p2p_target_id: 'ou_old' },
               { chat_id: 'oc_p2p_bot', name: 'DSH 助手', p2p_target_type: 'app', p2p_target_id: 'ou_bot' },
+              { chat_id: 'oc_p2p_self', name: '张明', p2p_target_type: 'user', p2p_target_id: 'ou_owner' },
+              { chat_id: 'oc_p2p_self_noid', name: '张明' },
+              { chat_id: 'oc_p2p_namesake', name: '张明' },
             ],
           },
         };
+      }
+      if (req.path === '/open-apis/im/v1/chats/oc_p2p_self_noid') {
+        return { data: { chat_id: 'oc_p2p_self_noid', p2p_target_type: 'user', p2p_target_id: 'ou_owner' } };
+      }
+      if (req.path === '/open-apis/im/v1/chats/oc_p2p_namesake') {
+        return { data: { chat_id: 'oc_p2p_namesake', p2p_target_type: 'user', p2p_target_id: 'ou_other_zhangming' } };
       }
       if (req.path === '/open-apis/im/v1/messages' && req.params?.container_id === 'oc_p2p_live') {
         liveMessagePolls += 1;
@@ -1135,7 +1144,24 @@ test('avatar takeover: suspends monitoring, clears pending, blocks auto replies,
     assert.equal(env.store.state.chats.oc_p2p_stale, undefined);
     assert.ok(env.store.state.chats.oc_p2p_old_suspended?.suspendedAt, 'suspended P2P chat must never be pruned');
     assert.equal(env.store.state.chats.oc_p2p_bot, undefined, 'app/bot P2P must be ignored');
+    assert.equal(env.store.state.chats.oc_p2p_self, undefined, 'owner self-P2P must be ignored');
+    assert.equal(env.store.state.chats.oc_p2p_self_noid, undefined, 'owner self-P2P without p2p_target_id must be probed & ignored');
+    assert.ok(env.store.state.botP2pIds.includes('oc_p2p_self'));
+    assert.ok(env.store.state.botP2pIds.includes('oc_p2p_self_noid'));
+    assert.equal(env.store.state.botP2pIds.includes('oc_p2p_namesake'), false, 'same-name colleague must NOT be filtered out');
     assert.equal(env.store.state.chats.oc_p2p_quiet, undefined, '0-message P2P must not pollute persistent state');
+
+    // Previously persisted suspended self-P2P entry is pruned immediately & excluded from status/isChatConfigured
+    await env.store.updateChatState('oc_p2p_self', () => ({
+      chatType: 'p2p',
+      title: '张明',
+      suspendedAt: clock - 1_000,
+      suspendReason: 'owner_initiated',
+    }));
+    assert.equal(env.store.isChatConfigured('oc_p2p_self'), false);
+    assert.equal(env.poller.status().chats.some((c) => c.chatId === 'oc_p2p_self'), false);
+    await env.poller.pollOnce({ forceAll: true });
+    assert.equal(env.store.state.chats.oc_p2p_self, undefined, 'legacy suspended self-P2P must be pruned on next poll');
     const extracted = env.store.state.chats.oc_p2p_live.pending[0].text;
     assert.ok(extracted.includes('[卡片: 审批通知]'));
     assert.ok(extracted.includes('请尽快确认发布单 #42'));

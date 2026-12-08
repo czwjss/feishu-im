@@ -232,7 +232,7 @@ export class AvatarStore {
     const cfg = this.config;
     if (cfg.groups[chatId]) return true;
     const st = this.state.chats[chatId];
-    return Boolean(cfg.directEnabled && st?.chatType === 'p2p');
+    return Boolean(cfg.directEnabled && st?.chatType === 'p2p' && !this.state.botP2pIds.includes(chatId));
   }
 
   /** Whether `chatId` is currently actively eligible for avatar polling/dispatch. */
