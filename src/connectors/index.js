@@ -1,8 +1,8 @@
 /**
- * Layer 3B · Connectors barrel & assembly (Bot WebSocket channel + User Avatar poller).
+ * Layer 3B · Connectors barrel & assembly (single-admin Bot P2P remote bridge + User Avatar poller).
  */
 import { HarnessAdapter } from './harness.js';
-import { SessionRouter } from './session-router.js';
+import { BridgeRouter } from './session-router.js';
 import { InteractionController } from './interactions.js';
 import { BotConnector } from './bot-channel.js';
 import { AvatarStore } from './avatar-store.js';
@@ -13,22 +13,38 @@ export { HarnessAdapter } from './harness.js';
 export { withTurnReaction } from './reaction.js';
 export { TurnStreamManager } from './turn-stream.js';
 export * from './worker-session.js';
-export { SessionRouter } from './session-router.js';
-export { InteractionController, buildApprovalCard, buildQuestionCard } from './interactions.js';
+export * from './control-preset.js';
+export {
+  BridgeRouter,
+  extractRawSessionTitle,
+  isBlankSession,
+  filterVisibleSessions,
+} from './session-router.js';
+export {
+  InteractionController,
+  buildApprovalCard,
+  buildQuestionCard,
+  buildSessionSwitcherCard,
+  buildNewSessionCard,
+  buildAvatarStatusCard,
+  buildAvatarAddGroupCard,
+  buildClosedCard,
+  createQuestionAbortedError,
+} from './interactions.js';
 export { BotConnector } from './bot-channel.js';
 export * from './avatar-store.js';
-export { AvatarDispatcher, renderAvatarBatchText } from './avatar-dispatcher.js';
+export { AvatarDispatcher, renderAvatarBatchText, renderRecentContextBlock } from './avatar-dispatcher.js';
 export { UserAvatarPoller } from './avatar-poller.js';
 
-export async function createBotConnectors({
+export async function createConnectors({
   ctx,
   core,
   harness = new HarnessAdapter(ctx),
   channelFactory = undefined,
   logger = console,
 }) {
-  const router = await new SessionRouter({
-    path: core.paths.bindings,
+  const router = await new BridgeRouter({
+    path: core.paths.bridgeState,
     configStore: core.configStore,
     harness,
     dshHome: core.paths.home,
@@ -39,12 +55,26 @@ export async function createBotConnectors({
     statePath: core.paths.avatarState,
   }).load();
 
+  const avatarDispatcher = new AvatarDispatcher({
+    core,
+    store: avatarStore,
+    harness,
+    logger,
+  });
+
+  const avatar = new UserAvatarPoller({
+    core,
+    store: avatarStore,
+    dispatcher: avatarDispatcher,
+    logger,
+  });
+
   let bot = null;
-  let avatar = null;
   const interactions = new InteractionController({
     sendCard: (target, card) => bot.sendCard(target, card),
     updateCard: (messageId, card) => bot.updateCard(messageId, card),
     canApprove: (info) => bot.canManage(info),
+    getBotName: () => bot?.getStatus?.()?.botName ?? core?.configStore?.app?.botName ?? '',
     logger,
   });
 
@@ -53,36 +83,29 @@ export async function createBotConnectors({
     harness,
     router,
     interactions,
+    avatar,
     avatarStore,
-    onGroupActivity: (chatId) => avatar?.notifyGroupActivity?.(chatId),
+    avatarDispatcher,
+    listAgentPresets: () => ctx?.get?.('agentPresets')?.list?.() ?? [],
     ...(channelFactory ? { channelFactory } : {}),
     logger,
   });
 
-  const avatarDispatcher = new AvatarDispatcher({
-    core,
-    store: avatarStore,
-    harness,
-    logger,
-  });
-
-  avatar = new UserAvatarPoller({
-    core,
-    store: avatarStore,
-    dispatcher: avatarDispatcher,
-    logger,
-  });
+  const adminNotifier = bot.asAdminNotifier();
+  avatarDispatcher.setSuspendSessionHook((sid) => adminNotifier.dismissSession(sid));
 
   return {
     harness,
     router,
     interactions,
     bot,
+    adminNotifier,
     avatar,
     async dispose() {
       avatar.dispose();
+      router.dispose();
       interactions.dispose();
-      await bot.stop();
+      await bot.dispose();
     },
   };
 }

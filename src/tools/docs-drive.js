@@ -13,7 +13,6 @@ import {
 } from './contract.js';
 import {
   MAX_UPLOAD_MULTIPART_BYTES,
-  autoGrantOwnerDrivePerm,
   fetchDriveMetaUrl,
   moveDocsToWiki,
   pollWikiTask,
@@ -393,9 +392,6 @@ export async function executeDriveWikiAction({ core, args, env, identity, limit,
     });
 
     const url = uploaded.url || await fetchDriveMetaUrl(core, uploaded.fileToken, 'file', { identity, signal: env.signal });
-    const autoGranted = args.action === 'upload'
-      ? await autoGrantOwnerDrivePerm(core, uploaded.fileToken, 'file', { identity, signal: env.signal })
-      : false;
 
     let wikiMove = null;
     if (resolvedWikiRootSpaceId && uploaded.fileToken) {
@@ -423,7 +419,6 @@ export async function executeDriveWikiAction({ core, args, env, identity, limit,
         ...(uploaded.version ? { version: uploaded.version } : {}),
         ...(url ? { url } : {}),
         ...(uploaded.chunked ? { chunked: true, blockNum: uploaded.blockNum } : {}),
-        ...(args.action === 'upload' ? { autoGranted } : {}),
         ...(wikiMove ? { wiki: wikiMove, ...(wikiMove.wikiToken ? { wikiToken: wikiMove.wikiToken } : {}) } : {}),
       },
       wikiMove?.wikiToken

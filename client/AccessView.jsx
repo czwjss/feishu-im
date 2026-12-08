@@ -16,7 +16,11 @@ const BRAND_OPTIONS = [
 
 export function AccessView({ connection, snapshot, onRefresh, onNotify }) {
   const app = snapshot?.app ?? null;
+  const admin = snapshot?.admin ?? { adminOpenId: '', resolvedAdminOpenId: '', source: 'none' };
   const presets = snapshot?.presets?.items ?? [];
+  const adminSourceLabel = admin.source === 'user_auth'
+    ? '自动 · 来自个人授权'
+    : (admin.source === 'manual' ? '手动指定' : '未设置 · 私聊已拦截');
 
   const [brand, setBrand] = React.useState(app?.brand ?? 'feishu');
   const [preset, setPreset] = React.useState('quick');
@@ -92,7 +96,7 @@ export function AccessView({ connection, snapshot, onRefresh, onNotify }) {
     ...presets.map((p) => ({
       value: p.id,
       label: p.label,
-      meta: `${p.tenantScopes}T / ${includeSendAsUser ? p.userScopes : p.userScopesWithoutSendAsUser}U`,
+      meta: `${p.tenantScopes} 最小租户 / ${includeSendAsUser ? p.userScopes : p.userScopesWithoutSendAsUser} 用户`,
     })),
   ], [presets, includeSendAsUser]);
 
@@ -122,7 +126,7 @@ export function AccessView({ connection, snapshot, onRefresh, onNotify }) {
           <h2 className="fim-card-title">
             <span className="fim-icon-badge"><Icon name="bot" size={15} /></span>
             <span>飞书应用</span>
-            <Tip align="left" text={`单一飞书应用承载机器人长连接与全 21 域 OpenAPI（目录 ${snapshot?.presets?.catalogVersion || 'v1'}）`} />
+            <Tip align="left" text={`单一飞书应用：机器人仅申领 9 项最小租户权限（1 事件 im.message.receive_v1 · 1 回调 card.action.trigger）承担单管理员遥控通道；业务全 21 域 OpenAPI 走个人身份授权（目录 ${snapshot?.presets?.catalogVersion || 'v1'}）`} />
           </h2>
           <StatusChip
             tone={app ? 'ok' : 'idle'}
@@ -151,6 +155,23 @@ export function AccessView({ connection, snapshot, onRefresh, onNotify }) {
                 <CopyButton text={app.appId} title="复制 App ID" />
               </span>
             </div>
+            <div className="fim-kv-item" style={{ gridColumn: '1 / -1' }}>
+              <span className="fim-kv-label">遥控管理员</span>
+              <span className="fim-kv-val">
+                {admin.resolvedAdminOpenId ? (
+                  <>
+                    <code>{admin.resolvedAdminOpenId}</code>
+                    <CopyButton text={admin.resolvedAdminOpenId} title="复制管理员 Open ID" />
+                  </>
+                ) : null}
+                <span
+                  className="fim-chip fim-chip-sm"
+                  data-tone={admin.source === 'user_auth' ? 'ok' : (admin.source === 'manual' ? 'brand' : 'warn')}
+                >
+                  {adminSourceLabel}
+                </span>
+              </span>
+            </div>
           </div>
         )}
 
@@ -177,7 +198,7 @@ export function AccessView({ connection, snapshot, onRefresh, onNotify }) {
           {app && launcherUrls?.all && (
             <a className="fim-btn fim-btn-soft" href={launcherUrls.all} target="_blank" rel="noreferrer">
               <Icon name="external" size={13.5} />
-              <span>一键开通全量</span>
+              <span>一键开通权限</span>
             </a>
           )}
 
@@ -227,8 +248,8 @@ export function AccessView({ connection, snapshot, onRefresh, onNotify }) {
                 {reg.qrTooDense
                   ? '全量权限链接较长，直接点击网页打开更快'
                   : (reg.addonsSummary?.mode === 'quick'
-                    ? '飞书平台默认模板 · 接入后可一键补开全量 21 域'
-                    : `${reg.addonsSummary?.tenantScopes ?? 0} 租户 / ${reg.addonsSummary?.userScopes ?? 0} 用户`)}
+                    ? '飞书平台默认模板 · 接入后可一键补开最小租户 + 全量 21 域用户权限'
+                    : `${reg.addonsSummary?.tenantScopes ?? 0} 最小租户 / ${reg.addonsSummary?.userScopes ?? 0} 用户`)}
               </span>
               <div className="fim-row">
                 {reg.qrUrl && (
@@ -278,7 +299,7 @@ export function AccessView({ connection, snapshot, onRefresh, onNotify }) {
                 <span className="fim-label">
                   权限档位
                   {activePresetMeta && (
-                    <Tip text={`租户 ${activePresetMeta.tenantScopes} 项 · 用户 ${includeSendAsUser ? activePresetMeta.userScopes : activePresetMeta.userScopesWithoutSendAsUser} 项 · 事件 ${activePresetMeta.events} 项`} />
+                    <Tip text={`最小租户 ${activePresetMeta.tenantScopes} 项 · 用户 ${includeSendAsUser ? activePresetMeta.userScopes : activePresetMeta.userScopesWithoutSendAsUser} 项 · 事件 ${activePresetMeta.events} 项 · 回调 ${activePresetMeta.callbacks ?? 1} 项`} />
                   )}
                 </span>
                 <Select
@@ -306,13 +327,13 @@ export function AccessView({ connection, snapshot, onRefresh, onNotify }) {
                   {launcherUrls?.all && (
                     <a className="fim-btn fim-btn-sm" href={launcherUrls.all} target="_blank" rel="noreferrer">
                       <Icon name="external" size={12.5} />
-                      <span>一键开通全量</span>
+                      <span>全量 21 域</span>
                     </a>
                   )}
                   {launcherUrls?.core && (
                     <a className="fim-btn fim-btn-sm" href={launcherUrls.core} target="_blank" rel="noreferrer">
                       <Icon name="external" size={12.5} />
-                      <span>一键开通核心</span>
+                      <span>核心 11 域</span>
                     </a>
                   )}
                   {manualCredentialsButton}
@@ -391,7 +412,7 @@ export function AccessView({ connection, snapshot, onRefresh, onNotify }) {
           <h2 className="fim-card-title">
             <span className="fim-icon-badge" data-tone="ok"><Icon name="user" size={15} /></span>
             <span>个人身份</span>
-            <Tip align="left" text="复用同一应用 OAuth v3，供搜人、跨群搜消息、读写个人文档与分身轮询使用，自动保活刷新" />
+            <Tip align="left" text="复用同一应用 OAuth v3；4 个飞书业务工具默认以个人身份（UAT）执行，完成授权后也将自动成为「遥控通道」唯一管理员，并供分身轮询与自动保活刷新使用" />
           </h2>
           <StatusChip
             tone={userAuth?.authorized ? 'ok' : 'idle'}

@@ -95,21 +95,69 @@ export function assertWriteAllowed(env, actionDesc = '写操作') {
 }
 
 /**
- * Resolve execution identity with support for user-only endpoints and user-preferred defaults.
+ * Pure, non-throwing identity helper for `errorContext(args)` so error envelopes
+ * always match the runtime identity resolved by `resolveActionIdentity()`.
  */
-export function resolveActionIdentity(core, requested = 'auto', { defaultIdentity = 'bot', requireUser = false } = {}) {
-  if (requireUser) {
-    if (requested === 'bot') {
-      throw new FeishuError({
-        type: 'validation',
-        subtype: 'user_identity_required',
-        message: '该飞书接口仅支持以个人用户身份（identity="user"）调用，机器人身份不可用。',
-        retryable: false,
-      });
-    }
-    return 'user';
+export function resolveErrorIdentity(requested = 'auto', { defaultIdentity = 'user', requireUser = false } = {}) {
+  if (requireUser) return 'user';
+  if (requested === 'bot' || requested === 'user') return requested;
+  return defaultIdentity === 'bot' ? 'bot' : 'user';
+}
+
+/**
+ * Resolve execution identity with UAT-first (`'user'`) default and ZERO silent fallback
+ * from `'user'` to `'bot'` when user authorization is absent.
+ */
+export function resolveActionIdentity(core, requested = 'auto', { defaultIdentity = 'user', requireUser = false } = {}) {
+  if (requireUser && requested === 'bot') {
+    throw new FeishuError({
+      type: 'validation',
+      subtype: 'user_identity_required',
+      message: '该飞书接口仅支持以个人用户身份（identity="user"）调用，机器人身份不可用。',
+      retryable: false,
+    });
   }
-  return core.client.resolveIdentity(requested, { defaultIdentity });
+  const resolved = resolveErrorIdentity(requested, { defaultIdentity, requireUser });
+  if (resolved === 'user' && core?.userAuth?.status?.()?.authorized === false) {
+    throw new FeishuError({
+      type: 'auth',
+      subtype: 'user_not_authorized',
+      message: '当前用户尚未扫码授权个人身份，无法以用户身份（identity="user"）调用飞书接口。',
+      retryable: false,
+      hint: '请在管理中控台完成飞书个人身份扫码授权；若仅需机器人向管理员发私信通知或调用应用身份接口，可显式传入 identity="bot"。',
+    });
+  }
+  return resolved;
+}
+
+/**
+ * Non-throwing predicate checking whether `agent` belongs to the exclusive `feishu-control`
+ * preset (and NEVER an Avatar Worker session). Safe inside DSH `when(ctx)` activation hooks.
+ */
+export function isControlSessionAgent(agent, { isControlAgent = null, avatarSendTracker = null } = {}) {
+  if (!agent || typeof isControlAgent !== 'function') return false;
+  try {
+    const sid = agent.session?.id;
+    if (sid && avatarSendTracker?.isAvatarSession?.(sid)) return false;
+    return Boolean(isControlAgent(agent));
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * Runtime defense-in-depth guard blocking Feishu business tools inside `feishu-control` sessions.
+ */
+export function assertNotControlSession(context, { isControlAgent = null, avatarSendTracker = null, toolName = '该工具' } = {}) {
+  if (isControlSessionAgent(context?.agent, { isControlAgent, avatarSendTracker })) {
+    throw new FeishuError({
+      type: 'permission',
+      subtype: 'tool_not_available_in_control_session',
+      message: `飞书总控会话（feishu-control）禁止直接调用业务工具 ${toolName}，请通过 feishu_control 切换或派发到业务会话执行。`,
+      retryable: false,
+      hint: 'Use feishu_control to focus, create, or prompt a business session instead.',
+    });
+  }
 }
 
 function checkScalarType(type, val) {
@@ -129,7 +177,7 @@ function checkScalarType(type, val) {
  *   Feishu error envelope JSON (with `err.code` & `err.envelope` attached) per DSH host contract.
  */
 export function defineFeishuTool(def) {
-  const { errorContext, execute: rawExecute, ...publicDef } = def;
+  const { errorContext, beforeExecute, execute: rawExecute, ...publicDef } = def;
   const { properties = {}, required = [] } = publicDef.parameters ?? {};
 
   return Object.freeze({
@@ -137,6 +185,9 @@ export function defineFeishuTool(def) {
     output: publicDef.output ?? DEFAULT_FEISHU_TOOL_OUTPUT,
     async execute(args = {}, context) {
       try {
+        if (typeof beforeExecute === 'function') {
+          await beforeExecute(args, context);
+        }
         if (!args || typeof args !== 'object' || Array.isArray(args)) {
           throw new FeishuError({
             type: 'validation',

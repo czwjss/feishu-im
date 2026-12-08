@@ -6,6 +6,7 @@ import { join } from 'node:path';
 import { tmpdir } from 'node:os';
 
 import {
+  BOT_MINIMAL_TENANT_SCOPES,
   buildLauncherUrl,
   buildRegisterAddons,
   buildScopeApplyUrl,
@@ -13,6 +14,8 @@ import {
   clearRemoteScopesCache,
   encodeAddons,
   loadOfflineScopesSnapshot,
+  REQUIRED_CALLBACKS,
+  REQUIRED_TENANT_EVENTS,
   SCOPE_PRESETS,
   SENSITIVE_USER_SCOPE,
   syncRemoteScopes,
@@ -30,17 +33,29 @@ test('scopes: offline snapshot loads 21 domains and builds registerApp addons ac
 
   const all = buildRegisterAddons({ preset: SCOPE_PRESETS.ALL, includeSendAsUser: true });
   assert.equal(all.preset, true);
-  assert.ok(all.scopes.tenant.includes('cardkit:card:write'));
-  assert.ok(all.scopes.tenant.includes('cardkit:card:read'));
-  assert.ok(all.scopes.tenant.includes('im:message:send_as_bot'));
+  assert.equal(BOT_MINIMAL_TENANT_SCOPES.length, 9);
+  assert.deepEqual(all.scopes.tenant, [...BOT_MINIMAL_TENANT_SCOPES]);
+  assert.ok(!all.scopes.tenant.includes('im:message.group_msg'));
   assert.ok(all.scopes.user.includes('offline_access'));
   assert.ok(all.scopes.user.includes(SENSITIVE_USER_SCOPE));
+  assert.ok(all.scopes.user.length >= 220);
   assert.deepEqual(all.callbacks.items, ['card.action.trigger']);
-  assert.ok(all.events.items.tenant.includes('im.message.receive_v1'));
+  assert.deepEqual(REQUIRED_CALLBACKS, ['card.action.trigger']);
+  assert.deepEqual(all.events.items.tenant, ['im.message.receive_v1']);
+  assert.deepEqual(REQUIRED_TENANT_EVENTS, ['im.message.receive_v1']);
 
   const coreWithoutSendAsUser = buildRegisterAddons({ preset: SCOPE_PRESETS.CORE, includeSendAsUser: false });
-  assert.ok(coreWithoutSendAsUser.scopes.tenant.length < all.scopes.tenant.length);
+  assert.deepEqual(coreWithoutSendAsUser.scopes.tenant, [...BOT_MINIMAL_TENANT_SCOPES]);
+  assert.ok(coreWithoutSendAsUser.scopes.user.length < all.scopes.user.length);
   assert.ok(!coreWithoutSendAsUser.scopes.user.includes(SENSITIVE_USER_SCOPE));
+
+  const minAddons = buildRegisterAddons({ preset: SCOPE_PRESETS.MIN, includeSendAsUser: false });
+  assert.deepEqual(minAddons.scopes.tenant, [...BOT_MINIMAL_TENANT_SCOPES]);
+  assert.ok(minAddons.scopes.user.length < coreWithoutSendAsUser.scopes.user.length);
+
+  const extraTenant = buildRegisterAddons({ preset: SCOPE_PRESETS.MIN, extraTenantScopes: ['contact:user.id:readonly'] });
+  assert.equal(extraTenant.scopes.tenant.length, 10);
+  assert.ok(extraTenant.scopes.tenant.includes('contact:user.id:readonly'));
 
   const userScopeStr = buildUserScopeString({ preset: SCOPE_PRESETS.MIN, includeSendAsUser: false, extraScopes: ['calendar:calendar:read'] });
   const list = userScopeStr.split(' ');

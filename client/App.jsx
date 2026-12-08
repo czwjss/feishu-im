@@ -24,17 +24,19 @@ export function FeishuIcon({ size = 20 }) {
 
 const VIEWS = [
   { id: 'access', label: '接入', icon: 'plug' },
-  { id: 'bot', label: '会话与策略', icon: 'bot' },
+  { id: 'bot', label: '遥控通道', icon: 'bot' },
   { id: 'avatar', label: '分身', icon: 'radio' },
   { id: 'skills', label: '技能工坊', icon: 'sparkles' },
 ];
 
-export function ConsoleApp({ connection, openSession }) {
+export function ConsoleApp({ connection, openSession, onAvatarChanged, subscribeAvatarEvents }) {
   const [view, setView] = React.useState('access');
   const [snapshot, setSnapshot] = React.useState(null);
   const [loading, setLoading] = React.useState(true);
   const [notice, setNotice] = React.useState(null);
   const noticeTimerRef = React.useRef(null);
+  const liveSyncTimerRef = React.useRef(null);
+  const pendingSyncRef = React.useRef({ avatar: false, bridge: false });
 
   const notify = React.useCallback((tone, text) => {
     if (noticeTimerRef.current) clearTimeout(noticeTimerRef.current);
@@ -48,27 +50,120 @@ export function ConsoleApp({ connection, openSession }) {
     if (noticeTimerRef.current) clearTimeout(noticeTimerRef.current);
   }, []);
 
+  const clearLiveSync = React.useCallback(() => {
+    if (liveSyncTimerRef.current) {
+      clearTimeout(liveSyncTimerRef.current);
+      liveSyncTimerRef.current = null;
+    }
+    pendingSyncRef.current.avatar = false;
+    pendingSyncRef.current.bridge = false;
+  }, []);
+
   const refresh = React.useCallback(async () => {
+    clearLiveSync();
     setLoading(true);
     try {
       const data = await callRpc(connection, 'console.snapshot', {});
       setSnapshot(data);
+      clearLiveSync();
+      onAvatarChanged?.();
     } catch (err) {
       notify('err', err?.message || '加载失败');
     } finally {
       setLoading(false);
     }
-  }, [connection, notify]);
+  }, [clearLiveSync, connection, notify, onAvatarChanged]);
 
   React.useEffect(() => {
     refresh();
   }, [refresh]);
 
+  // D5: Patch only affected live slices (`avatar` / `bridge`) on SSE or `/avatar` notifications (no loading flash, keeps drafts).
+  React.useEffect(() => {
+    if (typeof subscribeAvatarEvents !== 'function') return undefined;
+    let disposed = false;
+    const unsub = subscribeAvatarEvents((evt) => {
+      const isResync = evt?.type === 'visibility_resync' || evt?.type === 'reconnected';
+      if (isResync) {
+        pendingSyncRef.current.avatar = true;
+        pendingSyncRef.current.bridge = true;
+      } else if (evt?.channel === 'bridge') {
+        pendingSyncRef.current.bridge = true;
+      } else {
+        pendingSyncRef.current.avatar = true;
+      }
+      if (liveSyncTimerRef.current) clearTimeout(liveSyncTimerRef.current);
+      liveSyncTimerRef.current = setTimeout(() => {
+        liveSyncTimerRef.current = null;
+        const syncAvatar = pendingSyncRef.current.avatar;
+        const syncBridge = pendingSyncRef.current.bridge;
+        pendingSyncRef.current.avatar = false;
+        pendingSyncRef.current.bridge = false;
+        if (disposed) return;
+
+        if (syncAvatar) {
+          callRpc(connection, 'avatar.manage', { action: 'status' })
+            .then((res) => {
+              if (disposed || !res || !Object.hasOwn(res, 'avatar')) return;
+              setSnapshot((prev) => (prev ? { ...prev, avatar: res.avatar } : prev));
+            })
+            .catch(() => {});
+        }
+        if (syncBridge) {
+          callRpc(connection, 'bridge.manage', { action: 'status' })
+            .then((res) => {
+              if (disposed || !res) return;
+              setSnapshot((prev) => {
+                if (!prev) return prev;
+                const nextCatalogs = Array.isArray(res.sessions)
+                  ? { ...(prev.catalogs ?? {}), sessions: res.sessions }
+                  : prev.catalogs;
+                return {
+                  ...prev,
+                  ...(Object.hasOwn(res, 'bridge') ? { bridge: res.bridge } : {}),
+                  ...(Object.hasOwn(res, 'bot') ? { bot: res.bot } : {}),
+                  ...(Object.hasOwn(res, 'admin') ? { admin: res.admin } : {}),
+                  catalogs: nextCatalogs,
+                };
+              });
+            })
+            .catch(() => {});
+        }
+      }, 250);
+    });
+    return () => {
+      disposed = true;
+      clearLiveSync();
+      unsub?.();
+    };
+  }, [clearLiveSync, connection, subscribeAvatarEvents]);
+
+  const bridge = snapshot?.bridge ?? null;
+  const admin = snapshot?.admin ?? { source: 'none' };
   const botState = snapshot?.bot?.state ?? 'unconfigured';
-  const botTone = botState === 'connected' ? 'ok' : (botState === 'connecting' || botState === 'reconnecting' ? 'warn' : (botState === 'error' ? 'err' : 'idle'));
+  const bridgePaused = Boolean(snapshot?.app && bridge?.enabled === false);
+  const missingAdmin = Boolean(snapshot?.app && !bridgePaused && admin.source === 'none');
+  const botTone = bridgePaused
+    ? 'idle'
+    : (missingAdmin
+      ? 'warn'
+      : (botState === 'connected' ? 'ok' : (botState === 'connecting' || botState === 'reconnecting' ? 'warn' : (botState === 'error' ? 'err' : 'idle'))));
+  const botChipText = bridgePaused
+    ? '遥控 · 已暂停'
+    : (missingAdmin ? '遥控 · 待设管理员' : `遥控 · ${botStateLabel(botState)}`);
+  const botChipTip = bridgePaused
+    ? '遥控通道总开关已关闭'
+    : (missingAdmin
+      ? '未设置管理员 Open ID，私聊已默认拦截'
+      : (snapshot?.app?.appId ? `App: ${snapshot.app.appId}` : '未接入飞书应用'));
   const userAuthed = snapshot?.userAuth?.authorized === true;
   const avatarEnabled = snapshot?.avatar?.enabled === true;
-  const avatarPending = (snapshot?.avatar?.chats ?? []).reduce((sum, c) => sum + (c.pendingCount || 0), 0);
+  const avatarChats = snapshot?.avatar?.chats ?? [];
+  const avatarPending = avatarChats.reduce((sum, c) => sum + (c.pendingCount || 0), 0);
+  // D2: Exclude `owner_initiated` P2P chats from topbar alert badge count.
+  const avatarSuspended = snapshot?.avatar?.suspendedCount
+    ?? avatarChats.reduce((sum, c) => sum + (c.suspended && c.suspendReason !== 'owner_initiated' ? 1 : 0), 0);
+  const avatarBadge = avatarPending > 0 ? avatarPending : avatarSuspended;
 
   return (
     <div className="fim-root">
@@ -95,10 +190,10 @@ export function ConsoleApp({ connection, openSession }) {
             >
               <Icon name={item.icon} size={13.5} />
               <span>{item.label}</span>
-              {item.id === 'avatar' && avatarPending > 0 && (
-                <span className="fim-seg-badge">{avatarPending}</span>
+              {item.id === 'avatar' && avatarBadge > 0 && (
+                <span className="fim-seg-badge">{avatarBadge}</span>
               )}
-              {item.id === 'avatar' && avatarPending === 0 && avatarEnabled && (
+              {item.id === 'avatar' && avatarBadge === 0 && avatarEnabled && (
                 <span className="fim-seg-dot" />
               )}
             </button>
@@ -108,11 +203,11 @@ export function ConsoleApp({ connection, openSession }) {
         <div className="fim-top-right">
           <StatusChip
             tone={botTone}
-            pulse={botState === 'connected'}
+            pulse={!bridgePaused && !missingAdmin && botState === 'connected'}
             align="right"
-            tip={snapshot?.app?.appId ? `App: ${snapshot.app.appId}` : '未接入飞书应用'}
+            tip={botChipTip}
           >
-            Bot · {botStateLabel(botState)}
+            {botChipText}
           </StatusChip>
           <StatusChip
             tone={userAuthed ? 'ok' : 'idle'}

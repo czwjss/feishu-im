@@ -1,10 +1,16 @@
 /**
- * Chat <-> DSH Session routing, binding persistence, and minimal per-session source context.
+ * Single-admin remote bridge focus state (`bridge-state.json`), customizable singleton
+ * `feishu-control` session lifecycle, business session creation, and shared session list filters.
+ *
+ * Remote bridge sessions always run with their pure native context (zero hidden system prompt
+ * or extra skill injection).
  */
-import { BUSY_MODES, JsonStore } from '../core/store.js';
-import { renderFeishuSystemContext } from '../core/message-codec.js';
+import { CONTROL_PRESET_ID, JsonStore, assertNonControlPreset } from '../core/store.js';
+import { CONTROL_SESSION_TITLE } from './control-preset.js';
+import { isSessionNotFoundError } from './harness.js';
 import {
   applyLiveWorkerConfig,
+  normalizeModelConfig,
   normalizeWorkerOverride,
   provisionWorkerSession,
   resolveEffectiveWorker,
@@ -12,59 +18,106 @@ import {
 
 export { normalizeWorkerOverride };
 
-export function isPlaceholderTitle(title) {
-  const s = typeof title === 'string' ? title.trim() : '';
-  return !s || /^飞书会话\s*·/.test(s) || /^oc_[a-zA-Z0-9]+$/.test(s);
-}
-
-function cleanDisplayTitle(title) {
-  const s = typeof title === 'string' ? title.trim() : '';
-  if (!s || isPlaceholderTitle(s)) return '';
-  return s.replace(/^飞书\s*·\s*/, '').trim();
-}
+const BRIDGE_STATE_VERSION = 1;
+const MAX_CONTROL_TITLE_CHARS = 120;
+const CONTROL_REF_ALIASES = new Set(['home', 'control', '控制台', '总控']);
 
 function cleanStr(v) {
   return typeof v === 'string' && v.trim() ? v.trim() : null;
 }
 
-function normalizeBindingsDoc(raw) {
-  const src = raw && typeof raw === 'object' ? raw : {};
-  const chats = {};
-  if (src.chats && typeof src.chats === 'object') {
-    for (const [chatId, entry] of Object.entries(src.chats)) {
-      if (!chatId || !entry || typeof entry !== 'object') continue;
-      const worker = normalizeWorkerOverride(entry.worker);
-      // Read-only migration from legacy `nextWorkspace` field into canonical `worker.workspace`.
-      const legacyWorkspace = cleanStr(entry.nextWorkspace);
-      const updatedAt = typeof entry.updatedAt === 'string' ? entry.updatedAt : null;
-      const lastActiveAt = Number.isFinite(Number(entry.lastActiveAt)) && Number(entry.lastActiveAt) > 0
-        ? Number(entry.lastActiveAt)
-        : (updatedAt ? (Date.parse(updatedAt) || null) : null);
-      chats[chatId] = Object.freeze({
-        chatId,
-        sessionId: typeof entry.sessionId === 'string' && entry.sessionId ? entry.sessionId : null,
-        chatType: entry.chatType === 'group' ? 'group' : 'p2p',
-        title: typeof entry.title === 'string' ? entry.title : '',
-        busyMode: entry.busyMode === BUSY_MODES.QUEUE || entry.busyMode === BUSY_MODES.STEER ? entry.busyMode : null,
-        worker: worker ?? (legacyWorkspace ? normalizeWorkerOverride({ workspace: legacyWorkspace }) : null),
-        updatedAt,
-        lastActiveAt,
-      });
-    }
-  }
-  return Object.freeze({ version: 1, chats: Object.freeze(chats) });
+function cleanEpochMs(v) {
+  const n = Number(v);
+  return Number.isFinite(n) && n > 0 ? n : null;
 }
 
-export class SessionRouter {
+/** Return the raw trimmed session title, or `''` if missing or identical to the session ID. */
+export function extractRawSessionTitle(s) {
+  const id = cleanStr(s?.sessionId ?? s?.id) ?? '';
+  const raw = cleanStr(s?.projections?.values?.title)
+    ?? cleanStr(s?.title)
+    ?? cleanStr(s?.name)
+    ?? '';
+  return raw && raw !== id ? raw : '';
+}
+
+/** Determine whether a `session.list` entry represents an empty/blank session. */
+export function isBlankSession(s) {
+  if (!s || typeof s !== 'object') return false;
+  if (s.running === true) return false;
+  const meta = s.projections?.values?.sessionListMetadata;
+  if (s.blank === true || meta?.blank === true) return true;
+  if (meta?.blank === false) return false;
+  if (!extractRawSessionTitle(s) && meta?.lastPromptAt == null && s.hasMessages !== true) {
+    return true;
+  }
+  return false;
+}
+
+/**
+ * Filter raw DSH `session.list` entries, excluding subagents and migration-required records,
+ * hiding archived/blank sessions unless requested, and always protecting control, focused,
+ * Avatar, and running sessions from being treated as blank.
+ */
+export function filterVisibleSessions(rawSessions, {
+  archivedIds = new Set(),
+  includeArchived = false,
+  includeBlank = false,
+  controlSessionId = null,
+  activeSessionId = null,
+  avatarSessionIds = new Set(),
+} = {}) {
+  const archivedSet = archivedIds instanceof Set ? archivedIds : new Set(archivedIds ?? []);
+  const avatarSet = avatarSessionIds instanceof Set ? avatarSessionIds : new Set(avatarSessionIds ?? []);
+  const items = [];
+  let archivedCount = 0;
+
+  for (const s of Array.isArray(rawSessions) ? rawSessions : []) {
+    const id = cleanStr(s?.sessionId ?? s?.id);
+    if (!id) continue;
+    if (s?.origin === 'subagent' || s?.formatStatus === 'migration-required') continue;
+
+    const archived = archivedSet.has(id);
+    if (archived) archivedCount += 1;
+
+    const isProtected = id === controlSessionId
+      || id === activeSessionId
+      || avatarSet.has(id)
+      || s?.running === true;
+
+    if (!archived && !includeBlank && !isProtected && isBlankSession(s)) continue;
+    if (archived && !includeArchived) continue;
+    items.push(s);
+  }
+
+  return { items, archivedCount };
+}
+
+function normalizeBridgeState(raw) {
+  const src = raw && typeof raw === 'object' ? raw : {};
+  return Object.freeze({
+    version: BRIDGE_STATE_VERSION,
+    adminChatId: cleanStr(src.adminChatId),
+    controlSessionId: cleanStr(src.controlSessionId),
+    activeSessionId: cleanStr(src.activeSessionId),
+    activeSessionTitle: cleanStr(src.activeSessionTitle),
+    updatedAt: cleanStr(src.updatedAt),
+    lastActiveAt: cleanEpochMs(src.lastActiveAt),
+  });
+}
+
+export class BridgeRouter {
   #store;
   #configStore;
   #harness;
   #dshHome;
-  #lastSourceBySession = new Map();
-  #activeSourceResolver = null;
+  #resetAt = 0;
+  #lastSessionList = [];
+  #controlLock = null;
+  #listeners = new Set();
 
   constructor({ path, configStore, harness, dshHome = null }) {
-    this.#store = new JsonStore(path, normalizeBindingsDoc);
+    this.#store = new JsonStore(path, normalizeBridgeState);
     this.#configStore = configStore;
     this.#harness = harness;
     this.#dshHome = dshHome;
@@ -75,238 +128,400 @@ export class SessionRouter {
     return this;
   }
 
-  getBinding(chatId) {
-    return this.#store.value.chats[chatId] ?? null;
+  get state() { return this.#store.value; }
+  get adminChatId() { return this.#store.value.adminChatId; }
+  get controlSessionId() { return this.#store.value.controlSessionId; }
+  get activeSessionId() { return this.#store.value.activeSessionId; }
+  get activeSessionTitle() { return this.#store.value.activeSessionTitle; }
+  get resetAt() { return this.#resetAt; }
+  get lastSessionList() { return this.#lastSessionList; }
+
+  #defaultControlTitle(explicitTitle = null) {
+    const raw = cleanStr(explicitTitle)
+      ?? cleanStr(this.#configStore.bridge?.controlTitle)
+      ?? CONTROL_SESSION_TITLE;
+    return raw.slice(0, MAX_CONTROL_TITLE_CHARS);
   }
 
-  listBindings() {
-    return Object.values(this.#store.value.chats).sort((a, b) => (
-      (b.lastActiveAt || 0) - (a.lastActiveAt || 0)
-      || (Date.parse(b.updatedAt || '') || 0) - (Date.parse(a.updatedAt || '') || 0)
-      || a.chatId.localeCompare(b.chatId)
-    ));
+  isControlSession(sessionId) {
+    return Boolean(sessionId && sessionId === this.#store.value.controlSessionId);
   }
 
-  findChatBySession(sessionId) {
-    if (!sessionId) return null;
-    for (const entry of Object.values(this.#store.value.chats)) {
-      if (entry.sessionId === sessionId) return entry;
+  isFocusedSession(sessionId) {
+    return Boolean(sessionId && sessionId === this.#store.value.activeSessionId);
+  }
+
+  onStateChange(listener) {
+    if (typeof listener !== 'function') return () => {};
+    this.#listeners.add(listener);
+    return () => { this.#listeners.delete(listener); };
+  }
+
+  #emit(type, extra = {}) {
+    if (this.#listeners.size === 0) return;
+    const st = this.#store.value;
+    const payload = {
+      type,
+      adminChatId: st.adminChatId,
+      controlSessionId: st.controlSessionId,
+      activeSessionId: st.activeSessionId,
+      activeSessionTitle: st.activeSessionTitle,
+      at: Date.now(),
+      ...extra,
+    };
+    for (const listener of [...this.#listeners]) {
+      try {
+        listener(payload);
+      } catch {}
     }
-    return null;
   }
 
-  async bind(chatId, sessionId, { chatType = 'p2p', title = '' } = {}) {
-    await this.#store.update((prev) => {
-      const nextChats = { ...prev.chats };
-      // Ensure one Session is bound to at most one Feishu chat
-      for (const [id, entry] of Object.entries(nextChats)) {
-        if (id !== chatId && entry.sessionId === sessionId) {
-          nextChats[id] = { ...entry, sessionId: null, updatedAt: new Date().toISOString() };
-        }
-      }
-      const existing = nextChats[chatId];
-      const nowIso = new Date().toISOString();
-      nextChats[chatId] = {
-        chatId,
-        sessionId,
-        chatType: chatType || existing?.chatType || 'p2p',
-        title: title || existing?.title || '',
-        busyMode: existing?.busyMode ?? null,
-        worker: existing?.worker ?? null,
-        updatedAt: nowIso,
-        lastActiveAt: Date.now(),
-      };
-      return { version: 1, chats: nextChats };
-    });
-    return this.getBinding(chatId);
-  }
-
-  async unbind(chatId) {
-    const existing = this.getBinding(chatId);
-    if (!existing) return null;
-    if (existing.sessionId) this.#lastSourceBySession.delete(existing.sessionId);
-    await this.#store.update((prev) => ({
-      version: 1,
-      chats: {
-        ...prev.chats,
-        [chatId]: { ...prev.chats[chatId], sessionId: null, updatedAt: new Date().toISOString() },
-      },
+  async setAdminChatId(chatId) {
+    const clean = cleanStr(chatId);
+    if (!clean || clean === this.#store.value.adminChatId) return this.#store.value;
+    const next = await this.#store.update((prev) => ({
+      ...prev,
+      adminChatId: clean,
+      updatedAt: new Date().toISOString(),
     }));
-    return this.getBinding(chatId);
+    this.#emit('admin_chat_bound');
+    return next;
   }
 
-  async setChatWorker(chatId, workerPatch, { busyMode } = {}) {
-    const existing = this.getBinding(chatId) ?? { chatId, sessionId: null, chatType: 'p2p', title: '' };
-    const nextWorker = workerPatch === null ? null : normalizeWorkerOverride(workerPatch);
-    await this.#store.update((prev) => ({
-      version: 1,
-      chats: {
-        ...prev.chats,
-        [chatId]: {
-          ...(prev.chats[chatId] ?? existing),
-          worker: nextWorker,
-          ...(busyMode === undefined ? {} : { busyMode }),
-          updatedAt: new Date().toISOString(),
-        },
-      },
-    }));
-    const updated = this.getBinding(chatId);
-    // Apply live model/reasoning/permission immediately if a live Session is bound
-    if (updated?.sessionId) {
-      await applyLiveWorkerConfig({
-        harness: this.#harness,
-        sessionId: updated.sessionId,
-        worker: resolveEffectiveWorker(nextWorker, this.#configStore.app),
-      });
+  setResetTime(ts = Date.now()) {
+    const n = Number(ts);
+    if (Number.isFinite(n) && n > 0) {
+      this.#resetAt = Math.max(this.#resetAt, n);
     }
-    return updated;
   }
 
-  async touchActivity(chatId) {
-    const existing = this.getBinding(chatId);
-    if (!existing) return;
+  isBeforeReset(createTimeMs) {
+    const n = Number(createTimeMs);
+    return Boolean(this.#resetAt > 0 && Number.isFinite(n) && n > 0 && n < this.#resetAt);
+  }
+
+  rememberSessionList(items) {
+    this.#lastSessionList = Array.isArray(items)
+      ? items
+        .filter((it) => it && typeof it.sessionId === 'string' && it.sessionId)
+        .map((it, idx) => Object.freeze({ ...it, index: idx + 1 }))
+      : [];
+    return this.#lastSessionList;
+  }
+
+  findSessionMatches(ref) {
+    const clean = cleanStr(ref);
+    if (!clean) return [];
+    const lower = clean.toLowerCase();
+    if (CONTROL_REF_ALIASES.has(lower)) {
+      return [{
+        sessionId: this.#store.value.controlSessionId,
+        title: this.#defaultControlTitle(),
+        isControl: true,
+      }];
+    }
+    if (/^\d+$/.test(clean)) {
+      const idx = Number(clean);
+      const item = idx >= 1 ? this.#lastSessionList[idx - 1] : null;
+      return item ? [item] : [];
+    }
+    const exact = this.#lastSessionList.find((it) => it.sessionId === clean);
+    if (exact) return [exact];
+    return this.#lastSessionList.filter((it) => it.sessionId.startsWith(clean));
+  }
+
+  resolveSessionRef(ref) {
+    const matches = this.findSessionMatches(ref);
+    return matches.length === 1 ? matches[0] : null;
+  }
+
+  async touchActivity() {
     await this.#store.update((prev) => ({
-      version: 1,
-      chats: {
-        ...prev.chats,
-        [chatId]: {
-          ...(prev.chats[chatId] ?? existing),
-          lastActiveAt: Date.now(),
-        },
-      },
+      ...prev,
+      lastActiveAt: Date.now(),
     })).catch(() => undefined);
   }
 
-  async updateTitle(chatId, title) {
-    const clean = cleanDisplayTitle(title);
-    if (!chatId || !clean) return this.getBinding(chatId);
-    const existing = this.getBinding(chatId);
-    if (!existing || existing.title === clean) return existing;
-    await this.#store.update((prev) => ({
-      version: 1,
-      chats: {
-        ...prev.chats,
-        [chatId]: {
-          ...(prev.chats[chatId] ?? existing),
-          title: clean,
-          updatedAt: new Date().toISOString(),
-        },
-      },
-    }));
-    return this.getBinding(chatId);
-  }
-
   /**
-   * Ensure a live (non-archived) DSH Session exists for `chatId`, creating and
-   * configuring a new one if needed.
+   * Ensure the customizable singleton `feishu-control` session exists and is not archived.
+   * Precedence: explicit arg -> `bridge.control*` -> DSH default (zero fallback to `bridge.*`).
+   * Serialized so concurrent inbound turns or RPC calls never create duplicates.
    */
-  async ensureSession({ chatId, chatType = 'p2p', title = '', senderName = '', forceNew = false }) {
-    const existing = this.getBinding(chatId);
-    const resolvedName = cleanDisplayTitle(title) || cleanDisplayTitle(senderName);
-
-    if (!forceNew && existing?.sessionId && !this.#harness.isSessionArchived(existing.sessionId)) {
-      if (resolvedName && isPlaceholderTitle(existing.title)) {
-        await this.updateTitle(chatId, resolvedName);
-        await this.#harness.renameSession(existing.sessionId, resolvedName).catch(() => undefined);
+  async ensureControlSession({
+    forceNew = false,
+    workspace,
+    cwd,
+    title,
+    model,
+    reasoningEffort,
+  } = {}) {
+    if (!forceNew) {
+      const curId = this.#store.value.controlSessionId;
+      if (curId && !this.#harness.isSessionArchived?.(curId)) {
+        return curId;
       }
-      await this.touchActivity(chatId);
-      return existing.sessionId;
+    }
+    if (this.#controlLock) {
+      const sid = await this.#controlLock;
+      if (!forceNew && sid && !this.#harness.isSessionArchived?.(sid)) {
+        return sid;
+      }
     }
 
-    if (forceNew && existing?.sessionId) {
-      this.#lastSourceBySession.delete(existing.sessionId);
-    }
+    const run = (async () => {
+      const prev = this.#store.value;
+      if (!forceNew && prev.controlSessionId && !this.#harness.isSessionArchived?.(prev.controlSessionId)) {
+        return prev.controlSessionId;
+      }
+      const replacedId = prev.controlSessionId;
+      const bridge = this.#configStore.bridge ?? {};
+      const resolvedWorkspace = cleanStr(workspace)
+        ?? cleanStr(cwd)
+        ?? cleanStr(bridge.controlWorkspace)
+        ?? undefined;
+      const resolvedTitle = this.#defaultControlTitle(title);
+      const resolvedModel = normalizeModelConfig(model)
+        ?? normalizeModelConfig(bridge.controlModel)
+        ?? undefined;
+      const resolvedEffort = cleanStr(reasoningEffort)
+        ?? cleanStr(bridge.controlReasoningEffort)
+        ?? undefined;
 
-    const worker = resolveEffectiveWorker(
-      existing?.worker,
-      this.#configStore.app,
-    );
-    const existingClean = cleanDisplayTitle(existing?.title);
-    const displayName = resolvedName || existingClean;
-    const bindingTitle = displayName || chatId;
-    const sessionTitle = displayName || chatId.slice(-6);
+      // Leave `permissionPreset` null/default so `feishu_control` write actions work
+      // while still honoring explicit user `read-only` changes at runtime.
+      const worker = {
+        ...(resolvedWorkspace ? { workspace: resolvedWorkspace } : {}),
+        ...(resolvedModel ? { model: resolvedModel } : {}),
+        ...(resolvedEffort ? { reasoningEffort: resolvedEffort } : {}),
+        permissionPreset: null,
+        agentPreset: CONTROL_PRESET_ID,
+      };
+      const sessionId = await provisionWorkerSession({
+        harness: this.#harness,
+        dshHome: this.#dshHome,
+        worker,
+        title: resolvedTitle,
+        allowControlPreset: true,
+      });
 
-    const sessionId = await provisionWorkerSession({
-      harness: this.#harness,
-      dshHome: this.#dshHome,
-      worker,
-      title: sessionTitle,
+      let focusChanged = false;
+      const now = Date.now();
+      const nowIso = new Date(now).toISOString();
+      await this.#store.update((cur) => {
+        const shouldFocus = !cur.activeSessionId || cur.activeSessionId === replacedId;
+        if (shouldFocus && (cur.activeSessionId !== sessionId || cur.activeSessionTitle !== resolvedTitle)) {
+          focusChanged = true;
+        }
+        return {
+          ...cur,
+          controlSessionId: sessionId,
+          ...(shouldFocus ? { activeSessionId: sessionId, activeSessionTitle: resolvedTitle } : {}),
+          updatedAt: nowIso,
+          lastActiveAt: now,
+        };
+      });
+      this.#emit('control_created', { sessionId });
+      if (focusChanged) this.#emit('focus_changed', { sessionId });
+      return sessionId;
+    })().finally(() => {
+      if (this.#controlLock === run) this.#controlLock = null;
     });
 
-    await this.bind(chatId, sessionId, { chatType, title: bindingTitle });
-    return sessionId;
-  }
-
-  setActiveSourceResolver(resolver) {
-    this.#activeSourceResolver = typeof resolver === 'function' ? resolver : null;
-  }
-
-  recordInboundSource(sessionId, meta) {
-    if (!sessionId) return;
-    this.#lastSourceBySession.set(sessionId, meta);
-  }
-
-  clearQuotedSource(sessionId) {
-    if (!sessionId) return;
-    const prev = this.#lastSourceBySession.get(sessionId);
-    if (!prev || (!prev.quoted && !prev.replyToMessageId)) return;
-    this.#lastSourceBySession.set(sessionId, { ...prev, quoted: null, replyToMessageId: '' });
-  }
-
-  getInboundSource(sessionId) {
-    if (!sessionId) return null;
-    return this.#activeSourceResolver?.(sessionId) ?? this.#lastSourceBySession.get(sessionId) ?? null;
+    this.#controlLock = run;
+    return run;
   }
 
   /**
-   * Build clean Markdown session context strictly scoped to the active Feishu Bot Session.
-   * Returns empty string for non-Feishu sessions (zero pollution).
+   * Resolve the live session currently focused by the single-admin bridge.
+   * Falls back to the singleton control session if unset or if the focused session was archived.
    */
-  contextForSession(sessionId) {
-    const mem = this.#activeSourceResolver?.(sessionId) ?? this.#lastSourceBySession.get(sessionId);
-    const persisted = mem ? this.getBinding(mem.chatId) : this.findChatBySession(sessionId);
-    if (!mem && !persisted) return '';
-    const meta = mem ?? { chatId: persisted.chatId, chatType: persisted.chatType };
-    const app = this.#configStore.app;
-    const bindingTitle = cleanDisplayTitle(persisted?.title ?? this.getBinding(meta.chatId)?.title);
-    const channelKind = meta.chatType === 'group' ? 'Group' : 'P2P';
-    const channelLabel = bindingTitle
-      ? `${channelKind} · ${bindingTitle} (${meta.chatId})`
-      : `${channelKind} (${meta.chatId})`;
+  async ensureActiveSession({ forceNew = false } = {}) {
+    const cur = this.#store.value;
+    if (!cur.activeSessionId || cur.activeSessionId === cur.controlSessionId) {
+      const sessionId = await this.ensureControlSession({ forceNew });
+      if (this.#store.value.activeSessionId !== sessionId) {
+        await this.focusSession(sessionId, { title: this.#defaultControlTitle() });
+      }
+      return { sessionId, isControl: true, fallbackToControl: false };
+    }
+    if (forceNew || this.#harness.isSessionArchived?.(cur.activeSessionId)) {
+      const sessionId = await this.ensureControlSession();
+      if (this.#store.value.activeSessionId !== sessionId) {
+        await this.focusSession(sessionId, { title: this.#defaultControlTitle() });
+      }
+      return { sessionId, isControl: true, fallbackToControl: true };
+    }
+    await this.touchActivity();
+    return { sessionId: cur.activeSessionId, isControl: false, fallbackToControl: false };
+  }
 
-    const senderName = typeof meta.senderName === 'string' ? meta.senderName.trim() : '';
-    const senderId = typeof meta.senderId === 'string' ? meta.senderId.trim() : '';
-    // Avoid repeating the same contact name in P2P (`chat` already carries the peer's name).
-    const hideDuplicateP2pName = meta.chatType === 'p2p' && senderId && senderName && senderName === bindingTitle;
-    const senderLabel = hideDuplicateP2pName
-      ? senderId
-      : (senderName && senderId && senderName !== senderId
-        ? `${senderName} (${senderId})`
-        : (senderName || senderId));
+  async focusSession(sessionId, { title = null, verify = false } = {}) {
+    const sid = cleanStr(sessionId);
+    if (!sid) {
+      throw Object.assign(new Error('缺少目标 sessionId'), { code: 'invalid_session' });
+    }
+    if (this.#harness.isSessionArchived?.(sid)) {
+      throw Object.assign(new Error(`会话 ${sid} 已归档，请先取消归档后再切换。`), { code: 'session_archived' });
+    }
+    if (verify && typeof this.#harness.getSessionState === 'function') {
+      try {
+        await this.#harness.getSessionState(sid);
+      } catch (err) {
+        if (isSessionNotFoundError(err)) {
+          throw Object.assign(new Error(`未找到会话: ${sid}`), { code: 'session_not_found' });
+        }
+        throw err;
+      }
+    }
 
-    const uniqueSkills = [...new Set([
-      ...(app?.boundSkills?.default ?? []),
-      ...(app?.boundSkills?.chats?.[meta.chatId] ?? []),
-    ])];
-
-    const botName = typeof app?.botName === 'string' ? app.botName.trim() : '';
-    const identityHint = botName
-      ? `You are replying in Feishu as "${botName}"; address yourself as "${botName}" when greeting or introducing yourself. `
-      : '';
-
-    return renderFeishuSystemContext({
-      mode: 'bot',
-      session: [
-        ['bot', botName],
-        ['chat', channelLabel],
-        ['sender', senderLabel],
-        ['message_id', meta.messageId],
-        // Keep reply_to only when quoted content could not be resolved (avoids duplicating quoted_message.message_id).
-        ['reply_to', meta.quoted?.text ? '' : meta.replyToMessageId],
-      ],
-      quoted: meta.quoted ?? null,
-      delivery: `${identityHint}Reply directly in natural user-facing Markdown to stream as a CardKit card (keep internal system tags, approval policy notes, and runtime context out of the reply). Use \`feishu_im(identity="bot")\` to fetch missing context/media in this chat, or to send files/images, custom Card 2.0 layouts, or messages to other chats (keep the streamed reply brief after sending a custom card here to avoid duplicating content).`,
-      prioritySkills: uniqueSkills,
+    const cleanTitle = cleanStr(title);
+    const now = Date.now();
+    const nowIso = new Date(now).toISOString();
+    const prevActive = this.#store.value.activeSessionId;
+    const prevTitle = this.#store.value.activeSessionTitle;
+    const next = await this.#store.update((cur) => {
+      const resolvedTitle = cleanTitle
+        ?? (sid === cur.controlSessionId
+          ? this.#defaultControlTitle()
+          : (cur.activeSessionId === sid ? cur.activeSessionTitle : null));
+      return {
+        ...cur,
+        activeSessionId: sid,
+        activeSessionTitle: resolvedTitle,
+        updatedAt: nowIso,
+        lastActiveAt: now,
+      };
     });
+    if (prevActive !== sid || prevTitle !== next.activeSessionTitle) {
+      this.#emit('focus_changed', { sessionId: sid });
+    }
+    return next;
+  }
+
+  async focusControl(opts = {}) {
+    const sessionId = await this.ensureControlSession(opts);
+    const state = this.#store.value.activeSessionId === sessionId
+      ? this.#store.value
+      : await this.focusSession(sessionId, { title: this.#defaultControlTitle(opts?.title) });
+    return { sessionId, state };
+  }
+
+  /**
+   * Create a brand-new business DSH session using overrides merged over `configStore.bridge`
+   * (strictly decoupled from Avatar defaults and forbidding the reserved `feishu-control` preset).
+   */
+  async createBusinessSession({
+    title = '',
+    workspace = null,
+    workspaceId = null,
+    cwd = null,
+    model = null,
+    reasoningEffort = null,
+    agentPreset = null,
+    permissionPreset = null,
+    focus = true,
+  } = {}) {
+    if (agentPreset !== undefined && agentPreset !== null && agentPreset !== '') {
+      assertNonControlPreset(agentPreset);
+    }
+    const bridge = this.#configStore.bridge ?? {};
+    const override = normalizeWorkerOverride({
+      workspace: workspace ?? cwd ?? null,
+      model,
+      reasoningEffort,
+      agentPreset,
+      permissionPreset,
+    });
+    const worker = resolveEffectiveWorker(override, bridge);
+    const cleanTitle = cleanStr(title) ?? '';
+    const cleanWsId = cleanStr(workspaceId);
+
+    let sessionId;
+    if (cleanWsId && !override?.workspace) {
+      sessionId = await this.#harness.createSession({
+        workspaceId: cleanWsId,
+        ...(worker.agentPreset ? { agentPreset: worker.agentPreset } : {}),
+      });
+      if (cleanTitle) {
+        await this.#harness.renameSession?.(sessionId, cleanTitle).catch(() => undefined);
+      }
+      await applyLiveWorkerConfig({
+        harness: this.#harness,
+        sessionId,
+        worker,
+        silentPermission: true,
+      });
+    } else {
+      sessionId = await provisionWorkerSession({
+        harness: this.#harness,
+        dshHome: this.#dshHome,
+        worker,
+        title: cleanTitle,
+      });
+    }
+
+    const shouldFocus = focus !== false;
+    if (shouldFocus) {
+      const now = Date.now();
+      await this.#store.update((cur) => ({
+        ...cur,
+        activeSessionId: sessionId,
+        activeSessionTitle: cleanTitle || null,
+        updatedAt: new Date(now).toISOString(),
+        lastActiveAt: now,
+      }));
+    }
+    this.#emit('session_created', { sessionId });
+    if (shouldFocus) this.#emit('focus_changed', { sessionId });
+    return { sessionId, state: this.#store.value };
+  }
+
+  async updateActiveTitle(sessionId, title) {
+    const sid = cleanStr(sessionId);
+    const cleanTitle = cleanStr(title);
+    if (!sid || !cleanTitle || this.#store.value.activeSessionId !== sid) return this.#store.value;
+    if (this.#store.value.activeSessionTitle === cleanTitle) return this.#store.value;
+    const next = await this.#store.update((cur) => (
+      cur.activeSessionId === sid
+        ? { ...cur, activeSessionTitle: cleanTitle, updatedAt: new Date().toISOString() }
+        : cur
+    ));
+    this.#emit('focus_changed', { sessionId: sid });
+    return next;
+  }
+
+  /** Reconcile persisted focus pointers when a session is archived (or found deleted). */
+  async handleSessionArchived(sessionId) {
+    const sid = cleanStr(sessionId);
+    if (!sid) return this.#store.value;
+    const prev = this.#store.value;
+    if (prev.controlSessionId !== sid && prev.activeSessionId !== sid) {
+      return prev;
+    }
+    const nowIso = new Date().toISOString();
+    const next = await this.#store.update((cur) => {
+      const nextControl = cur.controlSessionId === sid ? null : cur.controlSessionId;
+      const wasActive = cur.activeSessionId === sid;
+      const nextActive = wasActive ? nextControl : cur.activeSessionId;
+      const nextTitle = wasActive ? (nextControl ? this.#defaultControlTitle() : null) : cur.activeSessionTitle;
+      return {
+        ...cur,
+        controlSessionId: nextControl,
+        activeSessionId: nextActive,
+        activeSessionTitle: nextTitle,
+        updatedAt: nowIso,
+      };
+    });
+    this.#emit('session_archived', { sessionId: sid });
+    if (prev.activeSessionId !== next.activeSessionId) {
+      this.#emit('focus_changed', { sessionId: next.activeSessionId });
+    }
+    return next;
+  }
+
+  dispose() {
+    this.#lastSessionList = [];
+    this.#listeners.clear();
+    this.#controlLock = null;
   }
 }

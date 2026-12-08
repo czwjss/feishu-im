@@ -89,24 +89,6 @@ export async function fetchDriveMetaUrl(core, token, docType, { identity, signal
   }
 }
 
-export async function autoGrantOwnerDrivePerm(core, token, type, { identity, signal }) {
-  const userOpenId = core.userAuth?.status?.().user?.openId;
-  if (identity !== 'bot' || !token || !userOpenId) return false;
-  try {
-    await core.client.request({
-      method: 'POST',
-      path: `/open-apis/drive/v1/permissions/${encodeURIComponent(token)}/members`,
-      params: { type, need_notification: false },
-      data: { member_type: 'openid', member_id: userOpenId, perm: 'full_access' },
-      identity: 'bot',
-      signal,
-    });
-    return true;
-  } catch {
-    return false;
-  }
-}
-
 export async function pollWikiTask(core, taskId, { taskType = 'move', identity, signal, maxPolls = 15, intervalMs = 1_500 }) {
   let lastTask = null;
   for (let i = 0; i < maxPolls; i++) {

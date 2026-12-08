@@ -2,7 +2,7 @@
 
 ## 选择发送参数
 
-用 `feishu_im(action="send")` 发送。按场景选择身份，按目标填写 `chatId`（`oc_...` 裸 ID）、`openId`（私聊对象）、`email` 或 `replyToMessageId`（引用回复，按需加 `replyInThread: true`）。
+用 `feishu_im(action="send")` 发送。默认 `identity="auto"` 以个人身份（`user`）调用；显式传 `identity="bot"` 且省略目标时，自动发往管理员私信。常规发送按目标填写 `chatId`（`oc_...` 裸 ID）、`openId`（私聊对象）、`email` 或 `replyToMessageId`（引用回复，按需加 `replyInThread: true`）。
 
 | 需求 | 参数 |
 | --- | --- |
@@ -109,8 +109,8 @@
 ## 核对结果
 
 - 发送后核对 `msgType` 和 `messageId`。`interactive` 表示卡片已发送。工具生成的卡片若降级为 `post`，表示富文本已送达。自定义卡片被拒时，按返回错误核对字段，再发送修正后的卡片。
-- 分身收到 `blocked: true`（`owner_takeover`）时说明本人已接管，直接结束本轮，不要重试。
-- 遇到超时或连接异常，先查目标会话的送达情况，再决定是否重试；需要防重发时传入 50 字符以内的 `idempotencyKey`。
+- 分身收到 `blocked: true` 时：`owner_takeover`（含 `manual` / `owner_initiated`）表示会话已挂起或本人已接管，`preflight_unavailable` 表示因限流/网络异常暂无法核验接管状态；两种情况均直接结束本轮，不要重试或转交。
+- 未传 `idempotencyKey` 时，工具会自动生成 50 字符以内的幂等 `uuid`。遇到超时或连接异常，先查目标会话的送达情况，再决定是否重试；跨调用显式去重时可传入相同的 `idempotencyKey`（≤50 字符）。
 
 ## 补充参考
 

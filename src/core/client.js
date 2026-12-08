@@ -93,11 +93,13 @@ export class FeishuCoreClient {
 
   /**
    * Resolve `'auto' | 'bot' | 'user'` into a concrete identity.
+   *
+   * Defaults strictly to `'user'` (UAT) with ZERO silent fallback to the minimal 9-scope Bot
+   * when user OAuth is unauthorized.
    */
-  resolveIdentity(requested = 'auto', { defaultIdentity = 'bot' } = {}) {
+  resolveIdentity(requested = 'auto', { defaultIdentity = 'user' } = {}) {
     if (requested === 'bot' || requested === 'user') return requested;
-    if (defaultIdentity === 'user' && this.#userAuth?.status().authorized) return 'user';
-    return 'bot';
+    return defaultIdentity === 'bot' ? 'bot' : 'user';
   }
 
   async getSdkClient() {
@@ -133,7 +135,7 @@ export class FeishuCoreClient {
    */
   async call(operation, {
     identity = 'auto',
-    defaultIdentity = 'bot',
+    defaultIdentity = 'user',
     requiredScopes = [],
     signal = undefined,
     maxRetries = this.#maxRetries,
@@ -146,7 +148,24 @@ export class FeishuCoreClient {
       signal?.throwIfAborted?.();
       let reqOpt;
       if (resolvedIdentity === 'user') {
-        const token = await this.#userAuth.getValidAccessToken({ requiredScopes });
+        if (!this.#userAuth) {
+          throw new FeishuError({
+            type: 'auth',
+            subtype: 'user_not_authorized',
+            message: '当前尚未完成飞书个人账号扫码授权，无法以用户身份调用飞书接口。',
+            retryable: false,
+            hint: '请在管理中控台「接入与授权」完成个人账号扫码授权；如确需以机器人身份发管理员通知，请显式传入 identity="bot"。',
+          });
+        }
+        let token;
+        try {
+          token = await this.#userAuth.getValidAccessToken({ requiredScopes });
+        } catch (authErr) {
+          if (authErr instanceof FeishuError && authErr.subtype === 'user_not_authorized' && !authErr.hint) {
+            authErr.hint = '请在管理中控台「接入与授权」完成个人账号扫码授权；如确需以机器人身份发管理员通知，请显式传入 identity="bot"。';
+          }
+          throw authErr;
+        }
         reqOpt = lark.withUserAccessToken(token);
       }
 
@@ -195,7 +214,7 @@ export class FeishuCoreClient {
     data = undefined,
     headers = undefined,
     identity = 'auto',
-    defaultIdentity = 'bot',
+    defaultIdentity = 'user',
     requiredScopes = [],
     signal = undefined,
   }) {
@@ -226,7 +245,7 @@ export class FeishuCoreClient {
     params = {},
     data = undefined,
     identity = 'auto',
-    defaultIdentity = 'bot',
+    defaultIdentity = 'user',
     requiredScopes = [],
     maxPages = DEFAULT_MAX_PAGES,
     signal = undefined,

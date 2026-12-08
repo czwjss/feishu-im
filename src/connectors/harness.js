@@ -102,6 +102,46 @@ export class HarnessAdapter {
     return this.invoke('session', 'cancel', { request: { sessionId } });
   }
 
+  /**
+   * Remove still-queued (not-yet-started) prompts whose `source.rpcId` matches `rpcIdPrefix`
+   * without cancelling the currently running turn. Best-effort and non-throwing; only inspects
+   * live attached agents so idle sessions are never cold-activated.
+   */
+  async removeQueuedPrompts(sessionId, { rpcIdPrefix = 'feishu-avatar-' } = {}) {
+    if (!sessionId || !this.available) return 0;
+    const inbox = this.#ctx?.get?.('agents')?.get?.(sessionId)?.inbox;
+    if (!inbox) return 0;
+
+    const lists = [inbox.nextStep, inbox.nextTurn];
+    const itemIds = [];
+    const seen = new Set();
+    for (const list of lists) {
+      if (!list || typeof list[Symbol.iterator] !== 'function') continue;
+      for (const msg of list) {
+        const id = msg?.id;
+        const source = msg?.source;
+        if (!id || seen.has(id)) continue;
+        if (source?.kind !== 'user' || typeof source.rpcId !== 'string') continue;
+        if (rpcIdPrefix && !source.rpcId.startsWith(rpcIdPrefix)) continue;
+        seen.add(id);
+        itemIds.push(id);
+      }
+    }
+
+    let removed = 0;
+    for (const itemId of itemIds) {
+      try {
+        await this.invoke('session', 'updateQueue', {
+          request: { sessionId, itemId, action: { kind: 'remove' } },
+        });
+        removed += 1;
+      } catch {
+        // Ignore benign races such as `session/queue-item-not-found` when already claimed.
+      }
+    }
+    return removed;
+  }
+
   async selectModel(sessionId, selection) {
     if (!selection?.provider && !selection?.model && !selection?.reasoningEffort) return null;
     return this.invoke('session', 'selectModel', {
@@ -125,11 +165,11 @@ export class HarnessAdapter {
         return { kind: 'success', text: `preset ${preset}` };
       }
     }
-    return this.invoke('commands', 'execute', {
-      agentId: sessionId,
-      line: `/permission ${preset}`,
-      submittedAttachments: [],
-    });
+    const res = await this.executeCommand(sessionId, `/permission ${preset}`);
+    if (res?.kind === 'error') {
+      throw Object.assign(new Error(res.text || `无效权限预设: ${preset}`), { code: 'bad-request' });
+    }
+    return res;
   }
 
   async listSessions() {
@@ -137,8 +177,55 @@ export class HarnessAdapter {
     return Array.isArray(res?.items) ? res.items : [];
   }
 
+  async getSessionState(sessionId, signal) {
+    if (!sessionId) throw new Error('sessionId is required');
+    return this.invoke('session', 'state', { request: { sessionId } }, signal);
+  }
+
+  async getSessionProjections(sessionId, signal) {
+    if (!sessionId) throw new Error('sessionId is required');
+    const res = await this.invoke('session', 'projections', { request: { sessionId } }, signal);
+    return res?.values ?? res?.value?.values ?? null;
+  }
+
+  async executeCommand(sessionId, line, signal) {
+    if (!sessionId || typeof line !== 'string' || !line.trim()) return null;
+    return this.invoke('commands', 'execute', {
+      agentId: sessionId,
+      line: line.trim(),
+      submittedAttachments: [],
+    }, signal);
+  }
+
+  async archiveSession(sessionId, { stopActivity = false } = {}) {
+    if (!sessionId) throw new Error('sessionId is required');
+    return this.invoke('workspace', 'archiveSession', {
+      request: {
+        sessionId,
+        ...(stopActivity ? { stopActivity: true } : {}),
+      },
+    });
+  }
+
+  async unarchiveSession(sessionId) {
+    if (!sessionId) throw new Error('sessionId is required');
+    return this.invoke('workspace', 'unarchiveSession', { request: { sessionId } });
+  }
+
+  async setPermissionPreset(sessionId, preset, opts) {
+    return this.setPermission(sessionId, preset, opts);
+  }
+
+  async permissionCatalog() {
+    return this.invoke('permissionPresets', 'catalog', {});
+  }
+
   async modelCatalog() {
     return this.invoke('session', 'modelCatalog', {});
+  }
+
+  async getModelCatalog() {
+    return this.modelCatalog();
   }
 
   async workspaceBaseline() {

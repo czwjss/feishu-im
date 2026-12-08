@@ -1,27 +1,46 @@
 /**
- * Layer 4 · Management Console RPC handler & DSH Host carrier registration.
+ * Layer 4 · Management Console RPC handler, shared Control Service & DSH Host carrier registration.
  *
  * Exposes 9 grouped RPC methods over DSH's authenticated `/api/feishu-im` channel:
  *   1. console.snapshot
  *   2. app.register   (begin | poll | cancel)
- *   3. app.update     (single-patch explicit save + optional clear)
+ *   3. app.update     (app credentials + optional adminOpenId | clear)
  *   4. app.reconnect
  *   5. app.health     (live bot/API probe + /page/launcher deep links)
  *   6. user.auth      (begin | poll | cancel | refresh | revoke)
- *   7. binding.list
- *   8. binding.set    (bind | unbind | workspace)
- *   9. skill.manage   (list | read | save | delete | bind)
+ *   7. bridge.manage  (status | config | focus | home | create_session | ensure_control | archive_session | unarchive_session)
+ *   8. skill.manage   (list | read | save | delete_file | delete | bind)
+ *   9. avatar.manage  (status | config | poll | flush | discover | *_group | chat_worker | session_status | suspend_chat | resume_chat | resume_all)
+ *
+ * Also exposes:
+ *   - `createControlService(...)` shared with the exclusive `feishu_control` tool (strictly omits `clearApp` & `revokeUserAuth`)
+ *   - `installConsoleEvents(...)` owner-authenticated lazy SSE push at `/api/feishu-im/events` (`avatar` + `bridge` events)
  */
+import { randomUUID } from 'node:crypto';
 import {
   buildLauncherUrl,
   buildRegisterAddons,
   loadOfflineScopesSnapshot,
   SCOPE_PRESETS,
 } from '../core/scopes.js';
-import { isPlaceholderTitle } from '../connectors/session-router.js';
+import {
+  assertNonControlPreset,
+  CONTROL_PRESET_ID,
+} from '../core/store.js';
+import { CONTROL_SESSION_TITLE } from '../connectors/control-preset.js';
+import {
+  extractRawSessionTitle,
+  filterVisibleSessions,
+} from '../connectors/session-router.js';
+import {
+  normalizeModelCatalog,
+  pickModelFromProjections,
+  resolveSessionModelSelection,
+} from '../connectors/worker-session.js';
 
 export const RPC_ENDPOINT = 'feishu-im';
 export const RPC_PATH = `/api/${RPC_ENDPOINT}`;
+export const EVENTS_PATH = `${RPC_PATH}/events`;
 
 export const RPC_METHODS = Object.freeze({
   CONSOLE_SNAPSHOT: 'console.snapshot',
@@ -30,11 +49,23 @@ export const RPC_METHODS = Object.freeze({
   APP_RECONNECT: 'app.reconnect',
   APP_HEALTH: 'app.health',
   USER_AUTH: 'user.auth',
-  BINDING_LIST: 'binding.list',
-  BINDING_SET: 'binding.set',
+  BRIDGE_MANAGE: 'bridge.manage',
   SKILL_MANAGE: 'skill.manage',
   AVATAR_MANAGE: 'avatar.manage',
 });
+
+const KNOWN_ERROR_CODES = new Set([
+  'bad-request',
+  'not-found',
+  'unavailable',
+  'reserved_preset',
+  'not_configured',
+  'session_archived',
+  'session_not_found',
+  'self_prompt_blocked',
+  'workspace/session-active',
+  'session/model-unavailable',
+]);
 
 function ok(value) {
   return { ok: true, value };
@@ -44,16 +75,28 @@ function fail(code, message, details = {}) {
   return { ok: false, error: { code, message, details } };
 }
 
+function codedError(code, message) {
+  const err = new Error(message);
+  err.code = code;
+  return err;
+}
+
 function cleanStr(v) {
   return typeof v === 'string' && v.trim() ? v.trim() : '';
+}
+
+function stripNestedEffort(model) {
+  if (!model || typeof model !== 'object' || model.reasoningEffort === undefined) return model;
+  const { reasoningEffort: _dropped, ...rest } = model;
+  return rest;
 }
 
 function summarizePresets() {
   const catalog = loadOfflineScopesSnapshot();
   const defs = [
-    { id: SCOPE_PRESETS.ALL, label: '全量 21 域（推荐）', desc: '对齐官方 lark-cli 全量权限与机器人基础事件/回调' },
-    { id: SCOPE_PRESETS.CORE, label: '核心 11 域', desc: 'IM、文档、云盘、知识库、多维表格、表格、日历、任务等高频能力' },
-    { id: SCOPE_PRESETS.MIN, label: '最小 6 域', desc: '仅 IM、文档、云盘、知识库、Markdown、通讯录' },
+    { id: SCOPE_PRESETS.ALL, label: '全量 21 域（推荐）', desc: '最小机器人遥控权限 + 官方 lark-cli 全量 21 域个人身份权限' },
+    { id: SCOPE_PRESETS.CORE, label: '核心 11 域', desc: '最小机器人遥控权限 + IM、文档、云盘、知识库、多维表格、日历、任务等高频个人权限' },
+    { id: SCOPE_PRESETS.MIN, label: '最小 6 域', desc: '最小机器人遥控权限 + IM、文档、云盘、知识库、Markdown、通讯录个人权限' },
   ];
   return {
     catalogVersion: catalog.version,
@@ -73,88 +116,73 @@ function summarizePresets() {
   };
 }
 
-function normalizeModelCatalog(modelCatalog) {
-  if (!modelCatalog || typeof modelCatalog !== 'object') return [];
-  // Official DSH `session.modelCatalog` returns `{ groups: [{ id, name, models: [{ id, name, reasoning }] }], default }`
-  if (Array.isArray(modelCatalog.groups)) {
-    const out = [];
-    for (const group of modelCatalog.groups) {
-      const provider = cleanStr(group?.id);
-      const groupName = cleanStr(group?.name) || provider;
-      for (const m of group?.models ?? []) {
-        const model = cleanStr(m?.id ?? m?.model);
-        if (!provider || !model) continue;
-        const name = cleanStr(m?.name) || model;
-        out.push({
-          provider,
-          model,
-          label: `${groupName} / ${name}`,
-          reasoning: m?.reasoning ?? null,
-        });
-      }
+function buildAvatarSessionMap(avatar) {
+  const map = new Map();
+  const status = avatar?.status?.();
+  for (const chat of status?.chats ?? []) {
+    if (chat?.sessionId) {
+      map.set(chat.sessionId, {
+        chatId: chat.chatId,
+        suspended: chat.suspended === true,
+        suspendReason: chat.suspendReason ?? null,
+      });
     }
-    return out;
   }
-  if (Array.isArray(modelCatalog.models)) return modelCatalog.models;
-  if (Array.isArray(modelCatalog.items)) return modelCatalog.items;
-  return [];
+  return map;
 }
 
-function normalizeSessions(rawSessions, archivedIds = new Set()) {
-  if (!Array.isArray(rawSessions)) return [];
-  return rawSessions
-    .filter((s) => {
-      const id = cleanStr(s?.sessionId ?? s?.id);
-      if (!id) return false;
-      if (archivedIds.has(id)) return false;
-      if (s?.origin === 'subagent') return false;
-      if (s?.formatStatus === 'migration-required') return false;
-      return true;
-    })
+function normalizeSessions(rawSessions, {
+  archivedIds = new Set(),
+  includeArchived = false,
+  includeBlank = false,
+  controlSessionId = null,
+  activeSessionId = null,
+  avatarSessionMap = new Map(),
+} = {}) {
+  if (!Array.isArray(rawSessions)) {
+    return { items: [], archivedCount: 0 };
+  }
+  const avatarSessionIds = new Set(avatarSessionMap.keys());
+  const { items: visible, archivedCount } = filterVisibleSessions(rawSessions, {
+    archivedIds,
+    includeArchived,
+    includeBlank,
+    controlSessionId,
+    activeSessionId,
+    avatarSessionIds,
+  });
+  const items = visible
     .map((s) => {
       const sessionId = cleanStr(s?.sessionId ?? s?.id);
-      const title = cleanStr(s?.projections?.values?.title)
-        || cleanStr(s?.title)
-        || cleanStr(s?.name)
-        || sessionId;
+      const title = extractRawSessionTitle(s) || sessionId;
+      const avatarMeta = avatarSessionMap.get(sessionId) ?? null;
       return {
         sessionId,
         title,
         cwd: cleanStr(s?.cwd) || null,
         updatedAt: s?.updatedAt ?? null,
         running: s?.running === true,
+        archived: archivedIds.has(sessionId),
+        isControl: Boolean(controlSessionId && sessionId === controlSessionId),
+        isAvatar: Boolean(avatarMeta),
+        isFocused: Boolean(activeSessionId && sessionId === activeSessionId),
+        ...(avatarMeta ? {
+          avatarChatId: avatarMeta.chatId,
+          avatarSuspended: avatarMeta.suspended,
+          avatarSuspendReason: avatarMeta.suspendReason,
+        } : {}),
       };
     })
     .sort((a, b) => (Number(new Date(b.updatedAt)) || 0) - (Number(new Date(a.updatedAt)) || 0));
+  return { items, archivedCount };
 }
 
-async function fetchCatalogs(harness, listAgentPresets = null) {
-  if (!harness?.available) {
-    return { sessions: [], workspaces: [], models: [], permissionPresets: [], agentPresets: [] };
-  }
-  const [rawSessions, workspaceBaseline, modelCatalog, permCatalog] = await Promise.all([
-    harness.listSessions().catch(() => []),
-    harness.workspaceBaseline().catch(() => ({ items: [] })),
-    harness.modelCatalog().catch(() => null),
-    harness.invoke('permissionPresets', 'catalog', {}).catch(() => null),
-  ]);
-
-  let agentPresets = [];
-  if (typeof listAgentPresets === 'function') {
-    try {
-      const raw = await listAgentPresets();
-      agentPresets = Array.isArray(raw) ? raw : [];
-    } catch {}
-  }
-
-  const archivedIds = new Set(Array.isArray(workspaceBaseline?.archivedSessionIds) ? workspaceBaseline.archivedSessionIds : []);
-  const sessions = normalizeSessions(rawSessions, archivedIds);
-  const workspaces = Array.isArray(workspaceBaseline?.items) ? workspaceBaseline.items : [];
-  const models = normalizeModelCatalog(modelCatalog);
-  const defaultModel = modelCatalog?.default ?? null;
-  const permissionPresets = Array.isArray(permCatalog?.options) ? permCatalog.options : [];
-
-  return { sessions, workspaces, models, defaultModel, permissionPresets, agentPresets };
+function filterWorkerAgentPresets(raw) {
+  if (!Array.isArray(raw)) return [];
+  return raw.filter((p) => {
+    const id = cleanStr(p?.id ?? p?.value ?? p?.name);
+    return id && id !== CONTROL_PRESET_ID;
+  });
 }
 
 function buildLauncherLinks(app, { includeSendAsUser = true } = {}) {
@@ -179,7 +207,41 @@ function buildLauncherLinks(app, { includeSendAsUser = true } = {}) {
   };
 }
 
-export function createConsoleRpcHandler({
+function normalizeBridgeControlRequestId() {
+  return `feishu-bridge-ctrl-${randomUUID()}`;
+}
+
+function normalizeAvatarTarget(target) {
+  if (typeof target === 'string') return { chatId: cleanStr(target), sessionId: '' };
+  return {
+    chatId: cleanStr(target?.chatId),
+    sessionId: cleanStr(target?.sessionId),
+  };
+}
+
+function readRouterState(router) {
+  const st = router?.state ?? {};
+  const controlSessionId = cleanStr(st.controlSessionId ?? router?.controlSessionId) || null;
+  const activeSessionId = cleanStr(st.activeSessionId ?? router?.activeSessionId) || null;
+  return {
+    adminChatId: cleanStr(st.adminChatId ?? router?.adminChatId) || null,
+    controlSessionId,
+    activeSessionId,
+    activeSessionTitle: cleanStr(st.activeSessionTitle) || null,
+    activeIsControl: Boolean(activeSessionId && controlSessionId && activeSessionId === controlSessionId),
+    updatedAt: st.updatedAt ?? null,
+    lastActiveAt: st.lastActiveAt ?? null,
+  };
+}
+
+/**
+ * Shared control service injected into BOTH `createConsoleRpcHandler` (Layer 4) and
+ * the exclusive `feishu_control` tool (Layer 2).
+ *
+ * Security invariant: strictly EXCLUDES `clearApp` and `revokeUserAuth` (those stay
+ * solely inside authenticated HTTP Console RPC handlers).
+ */
+export function createControlService({
   core,
   skills,
   connectors,
@@ -187,37 +249,819 @@ export function createConsoleRpcHandler({
   version = '0.1.0',
   logger = console,
 }) {
-  async function ensureBotStartedIfReady() {
+  const requireHarness = () => {
+    if (!connectors?.harness?.available) {
+      throw codedError('unavailable', 'DSH Harness 服务当前不可用');
+    }
+    return connectors.harness;
+  };
+
+  const requireRouter = () => {
+    if (!connectors?.router) {
+      throw codedError('unavailable', '遥控通道路由模块未加载');
+    }
+    return connectors.router;
+  };
+
+  const requireAvatar = () => {
+    if (!connectors?.avatar) {
+      throw codedError('unavailable', '分身轮询模块未加载');
+    }
+    return connectors.avatar;
+  };
+
+  const getBoundSkills = () => {
+    const raw = core.configStore.boundSkills;
+    return {
+      avatarDefault: Array.isArray(raw?.avatarDefault) ? [...raw.avatarDefault] : [],
+    };
+  };
+
+  const resolveAdminInfo = () => {
+    const manual = cleanStr(core.configStore.app?.adminOpenId);
+    const resolved = typeof core.resolveAdmin === 'function'
+      ? core.resolveAdmin()
+      : (typeof core.configStore.resolveAdmin === 'function'
+        ? core.configStore.resolveAdmin(core.userAuth)
+        : null);
+    if (resolved && typeof resolved === 'object') {
+      const openId = cleanStr(resolved.openId);
+      const source = resolved.source === 'user_auth' || resolved.source === 'manual' ? resolved.source : 'none';
+      return {
+        adminOpenId: manual,
+        resolvedAdminOpenId: openId,
+        openId,
+        source,
+      };
+    }
+    const auth = core.userAuth?.status?.();
+    const userOpenId = auth?.authorized === true ? cleanStr(auth?.user?.openId) : '';
+    if (userOpenId) {
+      return { adminOpenId: manual, resolvedAdminOpenId: userOpenId, openId: userOpenId, source: 'user_auth' };
+    }
+    if (manual) {
+      return { adminOpenId: manual, resolvedAdminOpenId: manual, openId: manual, source: 'manual' };
+    }
+    return { adminOpenId: '', resolvedAdminOpenId: '', openId: '', source: 'none' };
+  };
+
+  const getBridgeStatus = () => {
+    const cfg = core.configStore.bridge ?? {
+      enabled: true,
+      busyMode: 'queue',
+      reactionEnabled: true,
+      reactionEmoji: 'Typing',
+      workspace: null,
+      model: null,
+      reasoningEffort: null,
+      agentPreset: null,
+      permissionPreset: null,
+      controlWorkspace: null,
+      controlTitle: null,
+      controlModel: null,
+      controlReasoningEffort: null,
+    };
+    return {
+      ...cfg,
+      ...readRouterState(connectors?.router),
+    };
+  };
+
+  const ensureBotStartedIfReady = async () => {
+    if (!connectors?.bot) return;
+    if (!core.configStore.app || core.configStore.bridge?.enabled === false) return;
     const botStatus = connectors.bot.getStatus();
-    if (core.configStore.app && (botStatus.state === 'stopped' || botStatus.state === 'unconfigured')) {
+    if (botStatus.state === 'stopped' || botStatus.state === 'unconfigured') {
       await connectors.bot.start().catch((err) => {
-        logger.warn?.('[feishu-im] auto-start bot failed:', err?.message);
+        logger.warn?.('[feishu-im] auto-start bridge failed:', err?.message);
       });
     }
-  }
+  };
 
-  async function enrichBindingTitles(sessions = []) {
-    if (typeof connectors?.bot?.resolveChatTitle !== 'function' || !core.configStore.app) return;
-    const bindings = connectors.router.listBindings();
-    const stale = bindings.filter((b) => isPlaceholderTitle(b.title));
-    if (!stale.length) return;
-    const sessionTitleMap = new Map(sessions.map((s) => [s.sessionId, s.title]));
-    await Promise.all(stale.slice(0, 10).map(async (b) => {
+  const listSessions = async ({ query = '', includeArchived = false, includeBlank = false, limit = 50 } = {}) => {
+    const rState = readRouterState(connectors?.router);
+    if (!connectors?.harness?.available) {
+      return {
+        items: [],
+        total: 0,
+        archivedCount: 0,
+        activeSessionId: rState.activeSessionId,
+        controlSessionId: rState.controlSessionId,
+      };
+    }
+    const [rawSessions, baseline] = await Promise.all([
+      connectors.harness.listSessions().catch(() => []),
+      connectors.harness.workspaceBaseline().catch(() => ({ items: [] })),
+    ]);
+    const archivedIds = new Set(Array.isArray(baseline?.archivedSessionIds) ? baseline.archivedSessionIds : []);
+    const avatarSessionMap = buildAvatarSessionMap(connectors?.avatar);
+    const normalized = normalizeSessions(rawSessions, {
+      archivedIds,
+      includeArchived: includeArchived === true,
+      includeBlank: includeBlank === true,
+      controlSessionId: rState.controlSessionId,
+      activeSessionId: rState.activeSessionId,
+      avatarSessionMap,
+    });
+    let items = normalized.items;
+    const q = cleanStr(query).toLowerCase();
+    if (q) {
+      items = items.filter((s) => (
+        s.title.toLowerCase().includes(q)
+        || s.sessionId.toLowerCase().includes(q)
+        || (s.cwd ? s.cwd.toLowerCase().includes(q) : false)
+      ));
+    }
+    const total = items.length;
+    const cap = Number.isFinite(Number(limit)) && Number(limit) > 0 ? Math.min(200, Math.floor(Number(limit))) : 50;
+    return {
+      items: items.slice(0, cap),
+      total,
+      archivedCount: normalized.archivedCount,
+      activeSessionId: rState.activeSessionId,
+      controlSessionId: rState.controlSessionId,
+    };
+  };
+
+  const fetchCatalogs = async () => {
+    const harness = connectors?.harness;
+    if (!harness?.available) {
+      return {
+        sessions: [],
+        workspaces: [],
+        models: [],
+        defaultModel: null,
+        permissionPresets: [],
+        agentPresets: [],
+      };
+    }
+    const [rawSessions, workspaceBaseline, modelCatalog, permCatalog] = await Promise.all([
+      harness.listSessions().catch(() => []),
+      harness.workspaceBaseline().catch(() => ({ items: [] })),
+      (typeof harness.getModelCatalog === 'function' ? harness.getModelCatalog() : harness.modelCatalog()).catch(() => null),
+      (typeof harness.permissionCatalog === 'function'
+        ? harness.permissionCatalog()
+        : harness.invoke('permissionPresets', 'catalog', {})).catch(() => null),
+    ]);
+
+    let agentPresets = [];
+    if (typeof listAgentPresets === 'function') {
       try {
-        const title = await connectors.bot.resolveChatTitle({
-          chatId: b.chatId,
-          chatType: b.chatType,
-        });
-        if (!title) return;
-        await connectors.router.updateTitle(b.chatId, title);
-        const curSessTitle = b.sessionId ? sessionTitleMap.get(b.sessionId) : '';
-        if (b.sessionId && (isPlaceholderTitle(curSessTitle) || curSessTitle === b.chatId.slice(-6))) {
-          await connectors.harness?.renameSession?.(b.sessionId, title).catch(() => undefined);
-          const sessObj = sessions.find((s) => s.sessionId === b.sessionId);
-          if (sessObj) sessObj.title = title;
-        }
+        agentPresets = filterWorkerAgentPresets(await listAgentPresets());
       } catch {}
+    }
+
+    const rState = readRouterState(connectors?.router);
+    const archivedIds = new Set(Array.isArray(workspaceBaseline?.archivedSessionIds) ? workspaceBaseline.archivedSessionIds : []);
+    const avatarSessionMap = buildAvatarSessionMap(connectors?.avatar);
+    const normalized = normalizeSessions(rawSessions, {
+      archivedIds,
+      includeArchived: false,
+      includeBlank: false,
+      controlSessionId: rState.controlSessionId,
+      activeSessionId: rState.activeSessionId,
+      avatarSessionMap,
+    });
+    const workspaces = Array.isArray(workspaceBaseline?.items) ? workspaceBaseline.items : [];
+    const models = normalizeModelCatalog(modelCatalog);
+    const defaultModel = modelCatalog?.default ?? null;
+    const permissionPresets = Array.isArray(permCatalog?.options) ? permCatalog.options : [];
+
+    return {
+      sessions: normalized.items,
+      workspaces,
+      models,
+      defaultModel,
+      permissionPresets,
+      agentPresets,
+    };
+  };
+
+  const getSessionState = async (sessionId) => {
+    const sid = cleanStr(sessionId);
+    if (!sid) throw codedError('bad-request', '缺少 sessionId');
+    const harness = requireHarness();
+    const statePromise = typeof harness.getSessionState === 'function'
+      ? harness.getSessionState(sid)
+      : harness.invoke('session', 'state', { request: { sessionId: sid } });
+    const projPromise = typeof harness.getSessionProjections === 'function'
+      ? harness.getSessionProjections(sid).catch(() => null)
+      : Promise.resolve(null);
+    const [state, proj] = await Promise.all([statePromise, projPromise]);
+    if (!proj || typeof proj !== 'object') return state;
+    return {
+      ...(state && typeof state === 'object' ? state : { value: state }),
+      config: {
+        title: cleanStr(proj.title) || null,
+        workingDirectory: cleanStr(proj.workingDirectory) || null,
+        agentPreset: cleanStr(proj.agentPreset) || null,
+        model: pickModelFromProjections(proj),
+        permissionPreset: cleanStr(proj.permissions?.currentValue) || null,
+        planActive: proj.plan?.active === true,
+      },
+    };
+  };
+
+  const promptSession = async (sessionId, prompt, { mode = 'queue', requestId } = {}) => {
+    const sid = cleanStr(sessionId);
+    const text = cleanStr(prompt);
+    if (!sid) throw codedError('bad-request', '缺少 sessionId');
+    if (!text) throw codedError('bad-request', '缺少 prompt 内容');
+    if (connectors?.router?.isControlSession?.(sid) || (readRouterState(connectors?.router).controlSessionId === sid)) {
+      throw codedError('self_prompt_blocked', '禁止向飞书总控会话递归发送 prompt');
+    }
+    const harness = requireHarness();
+    const reqId = cleanStr(requestId) || normalizeBridgeControlRequestId();
+    const deliveryMode = mode === 'steer' ? 'steer' : 'queue';
+    await harness.prompt(sid, [{ type: 'text', text }], { mode: deliveryMode, requestId: reqId });
+    return { sessionId: sid, accepted: true, mode: deliveryMode, requestId: reqId };
+  };
+
+  const resolveWorkspacePath = async (workspace, cwd, workspaceId) => {
+    const direct = cleanStr(workspace) || cleanStr(cwd);
+    if (direct) return direct;
+    const wid = cleanStr(workspaceId);
+    if (!wid || !connectors?.harness?.available) return undefined;
+    const baseline = await connectors.harness.workspaceBaseline().catch(() => null);
+    const hit = (baseline?.items ?? []).find((w) => (
+      w?.id === wid || w?.workspaceId === wid || w?.path === wid || w?.rootPath === wid
+    ));
+    return cleanStr(hit?.path ?? hit?.rootPath) || undefined;
+  };
+
+  const createBusinessSession = async (opts = {}) => {
+    if (opts?.agentPreset !== undefined && opts.agentPreset !== null) {
+      assertNonControlPreset(opts.agentPreset);
+    }
+    const router = requireRouter();
+    const workspace = await resolveWorkspacePath(opts?.workspace, opts?.cwd, opts?.workspaceId);
+    const rawWorkspaceId = cleanStr(opts?.workspaceId);
+    const focus = opts?.focus !== false;
+    const created = await router.createBusinessSession({
+      ...(cleanStr(opts?.title) ? { title: cleanStr(opts.title) } : {}),
+      ...(workspace ? { workspace } : (rawWorkspaceId ? { workspaceId: rawWorkspaceId } : {})),
+      ...(opts?.model !== undefined ? { model: opts.model } : {}),
+      ...(opts?.reasoningEffort !== undefined ? { reasoningEffort: opts.reasoningEffort } : {}),
+      ...(opts?.agentPreset !== undefined ? { agentPreset: opts.agentPreset } : {}),
+      ...(opts?.permissionPreset !== undefined ? { permissionPreset: opts.permissionPreset } : {}),
+      focus,
+    });
+    const sessionId = typeof created === 'string' ? created : cleanStr(created?.sessionId);
+    const initialPrompt = cleanStr(opts?.initialPrompt);
+    let promptResult = null;
+    if (initialPrompt && sessionId) {
+      promptResult = await promptSession(sessionId, initialPrompt, { mode: opts?.mode, requestId: opts?.requestId });
+    }
+    return {
+      ...(created && typeof created === 'object' ? created : {}),
+      sessionId,
+      focused: focus,
+      prompted: Boolean(promptResult),
+      ...(promptResult ? { requestId: promptResult.requestId } : {}),
+      bridge: getBridgeStatus(),
+    };
+  };
+
+  const focusSession = async (sessionId, { prompt = '', mode = 'queue', title = null, verify = true, requestId } = {}) => {
+    const sid = cleanStr(sessionId);
+    if (!sid) throw codedError('bad-request', '缺少 sessionId');
+    const cleanPrompt = cleanStr(prompt);
+    if (cleanPrompt && (connectors?.router?.isControlSession?.(sid) || readRouterState(connectors?.router).controlSessionId === sid)) {
+      throw codedError('self_prompt_blocked', '禁止在切换至飞书总控会话时递归发送 prompt');
+    }
+    const router = requireRouter();
+    await router.focusSession(sid, { ...(cleanStr(title) ? { title: cleanStr(title) } : {}), verify });
+    let promptResult = null;
+    if (cleanPrompt) {
+      promptResult = await promptSession(sid, cleanPrompt, { mode, requestId });
+    }
+    const bridge = getBridgeStatus();
+    return {
+      activeSessionId: bridge.activeSessionId,
+      isControl: bridge.activeIsControl,
+      prompted: Boolean(promptResult),
+      ...(promptResult ? { requestId: promptResult.requestId } : {}),
+      bridge,
+    };
+  };
+
+  const goHome = async ({ forceNew = false } = {}) => {
+    const router = requireRouter();
+    const res = typeof router.focusControl === 'function'
+      ? await router.focusControl({ forceNew: forceNew === true })
+      : await router.ensureControlSession({ forceNew: forceNew === true });
+    const bridge = getBridgeStatus();
+    const controlSessionId = (typeof res === 'string' ? res : cleanStr(res?.sessionId ?? res?.controlSessionId))
+      || bridge.controlSessionId;
+    return {
+      controlSessionId,
+      activeSessionId: bridge.activeSessionId || controlSessionId,
+      isControl: true,
+      bridge,
+    };
+  };
+
+  const ensureControlSession = async ({
+    forceNew = false,
+    workspace,
+    cwd,
+    title,
+    model,
+    reasoningEffort,
+  } = {}) => {
+    const router = requireRouter();
+    const res = await router.ensureControlSession({
+      forceNew: forceNew === true,
+      ...(workspace !== undefined ? { workspace } : {}),
+      ...(cwd !== undefined ? { cwd } : {}),
+      ...(title !== undefined ? { title } : {}),
+      ...(model !== undefined ? { model } : {}),
+      ...(reasoningEffort !== undefined ? { reasoningEffort } : {}),
+    });
+    const bridge = getBridgeStatus();
+    const controlSessionId = (typeof res === 'string' ? res : cleanStr(res?.sessionId ?? res?.controlSessionId))
+      || bridge.controlSessionId;
+    return {
+      controlSessionId,
+      activeSessionId: bridge.activeSessionId,
+      bridge,
+    };
+  };
+
+  const renameSession = async (sessionId, title) => {
+    const sid = cleanStr(sessionId);
+    const cleanTitle = cleanStr(title);
+    if (!sid) throw codedError('bad-request', '缺少 sessionId');
+    if (!cleanTitle) throw codedError('bad-request', '缺少新标题');
+    const harness = requireHarness();
+    const updated = await harness.renameSession(sid, cleanTitle);
+    const finalTitle = updated || cleanTitle;
+    await connectors?.router?.updateActiveTitle?.(sid, finalTitle);
+    return { sessionId: sid, title: finalTitle };
+  };
+
+  const archiveSession = async (sessionId, { stopActivity = false } = {}) => {
+    const sid = cleanStr(sessionId);
+    if (!sid) throw codedError('bad-request', '缺少 sessionId');
+    const rState = readRouterState(connectors?.router);
+    if (connectors?.router?.isControlSession?.(sid) || (rState.controlSessionId && sid === rState.controlSessionId)) {
+      throw codedError('bad-request', '不能归档飞书总控会话');
+    }
+    const harness = requireHarness();
+    if (typeof harness.archiveSession === 'function') {
+      await harness.archiveSession(sid, { stopActivity: stopActivity === true });
+    } else {
+      await harness.invoke('workspace', 'archiveSession', {
+        request: { sessionId: sid, ...(stopActivity ? { stopActivity: true } : {}) },
+      });
+    }
+    await connectors?.router?.handleSessionArchived?.(sid);
+    return { sessionId: sid, archived: true, bridge: getBridgeStatus() };
+  };
+
+  const unarchiveSession = async (sessionId) => {
+    const sid = cleanStr(sessionId);
+    if (!sid) throw codedError('bad-request', '缺少 sessionId');
+    const harness = requireHarness();
+    if (typeof harness.unarchiveSession === 'function') {
+      await harness.unarchiveSession(sid);
+    } else {
+      await harness.invoke('workspace', 'unarchiveSession', { request: { sessionId: sid } });
+    }
+    return { sessionId: sid, archived: false };
+  };
+
+  const cancelSession = async (sessionId) => {
+    const sid = cleanStr(sessionId);
+    if (!sid) throw codedError('bad-request', '缺少 sessionId');
+    const harness = requireHarness();
+    await harness.cancel(sid);
+    return { sessionId: sid, cancelled: true };
+  };
+
+  const updateSessionConfig = async (sessionId, { model, reasoningEffort, permissionPreset, planMode } = {}) => {
+    const sid = cleanStr(sessionId);
+    if (!sid) throw codedError('bad-request', '缺少 sessionId');
+    const harness = requireHarness();
+    const rawSelection = {};
+    if (model !== undefined) {
+      if (!model || typeof model !== 'object' || Array.isArray(model)) {
+        throw codedError('bad-request', 'model 必须为包含 provider 和 model 的对象');
+      }
+      const provider = cleanStr(model.provider);
+      const modelId = cleanStr(model.model);
+      if (!provider || !modelId) {
+        throw codedError('bad-request', 'model 必须同时包含非空的 provider 和 model');
+      }
+      rawSelection.provider = provider;
+      rawSelection.model = modelId;
+      if (cleanStr(model.reasoningEffort)) rawSelection.reasoningEffort = cleanStr(model.reasoningEffort);
+    }
+    const cleanEffort = cleanStr(reasoningEffort);
+    if (cleanEffort) rawSelection.reasoningEffort = cleanEffort;
+
+    const cleanPerm = cleanStr(permissionPreset);
+    if (cleanPerm === 'custom') {
+      throw codedError('bad-request', '"custom" 为只读派生状态，不能作为权限预设切换目标');
+    }
+
+    const hasPlanMode = typeof planMode === 'boolean';
+    if (hasPlanMode && (connectors?.router?.isControlSession?.(sid) || readRouterState(connectors?.router).controlSessionId === sid)) {
+      throw codedError('bad-request', '飞书总控会话不支持切换计划模式');
+    }
+
+    if (Object.keys(rawSelection).length === 0 && !cleanPerm && !hasPlanMode) {
+      throw codedError('bad-request', 'session_config 至少需要提供有效的 model、reasoningEffort、permissionPreset 或 planMode');
+    }
+
+    let appliedModel = null;
+    if (Object.keys(rawSelection).length > 0) {
+      const resolved = await resolveSessionModelSelection(harness, sid, rawSelection);
+      if (!resolved) {
+        throw codedError('bad-request', '无法解析会话当前模型，单独修改 reasoningEffort 时请同时提供 model: { provider, model }');
+      }
+      await harness.selectModel(sid, resolved);
+      appliedModel = resolved;
+    }
+    if (cleanPerm) {
+      if (typeof harness.setPermissionPreset === 'function') {
+        await harness.setPermissionPreset(sid, cleanPerm, { silent: true });
+      } else {
+        await harness.setPermission(sid, cleanPerm, { silent: true });
+      }
+    }
+    if (hasPlanMode) {
+      if (typeof harness.executeCommand !== 'function') {
+        throw codedError('unavailable', '当前 DSH Harness 不支持切换计划模式');
+      }
+      const res = await harness.executeCommand(sid, planMode ? '/plan' : '/plan off');
+      if (res?.kind === 'error') {
+        throw codedError('bad-request', res.text || '计划模式切换失败');
+      }
+    }
+    return {
+      sessionId: sid,
+      ...(appliedModel ? { model: appliedModel } : {}),
+      ...(cleanPerm ? { permissionPreset: cleanPerm } : {}),
+      ...(hasPlanMode ? { planActive: planMode } : {}),
+    };
+  };
+
+  const getSystemStatus = async () => {
+    const hasSecret = await core.configStore.resolveSecret().then(Boolean).catch(() => false);
+    return {
+      version,
+      app: core.configStore.app,
+      hasSecret,
+      admin: resolveAdminInfo(),
+      bot: connectors?.bot?.getStatus?.() ?? null,
+      bridge: getBridgeStatus(),
+      userAuth: core.userAuth.status(),
+      avatar: connectors?.avatar?.status?.() ?? null,
+      boundSkills: getBoundSkills(),
+    };
+  };
+
+  const probeAppHealth = async ({ includeSendAsUser = true } = {}) => {
+    const app = core.configStore.app;
+    const hasSecret = Boolean(await core.configStore.resolveSecret().catch(() => null));
+    let apiOk = false;
+    let apiError = null;
+    let botInfo = null;
+
+    if (app && hasSecret) {
+      try {
+        const res = await core.client.request({
+          method: 'GET',
+          path: '/open-apis/bot/v3/info',
+          identity: 'bot',
+        });
+        botInfo = res?.bot ?? res?.data?.bot ?? null;
+        apiOk = true;
+        if (botInfo && (botInfo.app_name || botInfo.open_id)) {
+          await core.configStore.saveApp({
+            ...(botInfo.app_name ? { botName: botInfo.app_name } : {}),
+            ...(botInfo.open_id ? { botOpenId: botInfo.open_id } : {}),
+          }).catch(() => undefined);
+        }
+      } catch (err) {
+        apiOk = false;
+        apiError = err?.message || String(err);
+      }
+    }
+
+    const latestApp = core.configStore.app;
+    return {
+      configured: Boolean(latestApp && hasSecret),
+      apiOk,
+      apiError,
+      botInfo,
+      app: latestApp,
+      admin: resolveAdminInfo(),
+      bot: connectors?.bot?.getStatus?.() ?? null,
+      userAuth: core.userAuth.status(),
+      launcherUrls: buildLauncherLinks(latestApp, { includeSendAsUser: includeSendAsUser !== false }),
+    };
+  };
+
+  const reconnectBot = async () => {
+    if (!connectors?.bot) throw codedError('unavailable', '遥控通道模块未加载');
+    if (core.configStore.bridge?.enabled === false) {
+      throw codedError('bad-request', '遥控通道已暂停，请先开启总开关再重连');
+    }
+    await connectors.bot.reconnect();
+    return { bot: connectors.bot.getStatus() };
+  };
+
+  const updateBridgeConfig = async (input = {}) => {
+    if (Object.hasOwn(input, 'agentPreset') && input.agentPreset !== null) {
+      assertNonControlPreset(input.agentPreset);
+    }
+    const prevBridge = core.configStore.bridge ?? {};
+    const bridgePatch = {};
+    const fields = [
+      'enabled', 'busyMode', 'reactionEnabled', 'reactionEmoji',
+      'workspace', 'model', 'reasoningEffort', 'agentPreset', 'permissionPreset',
+      'controlWorkspace', 'controlTitle', 'controlModel', 'controlReasoningEffort',
+    ];
+    for (const key of fields) {
+      if (Object.hasOwn(input, key)) bridgePatch[key] = input[key];
+    }
+    if (input.clearModel === true) {
+      bridgePatch.model = null;
+      if (!Object.hasOwn(input, 'reasoningEffort')) bridgePatch.reasoningEffort = null;
+    } else if (Object.hasOwn(bridgePatch, 'reasoningEffort') && !cleanStr(bridgePatch.reasoningEffort)) {
+      bridgePatch.reasoningEffort = null;
+      const baseBizModel = Object.hasOwn(bridgePatch, 'model') ? bridgePatch.model : prevBridge.model;
+      if (baseBizModel && typeof baseBizModel === 'object' && baseBizModel.reasoningEffort !== undefined) {
+        bridgePatch.model = stripNestedEffort(baseBizModel);
+      }
+    }
+    if (input.clearControlWorkspace === true) bridgePatch.controlWorkspace = null;
+    if (input.clearControlTitle === true) bridgePatch.controlTitle = null;
+    if (input.clearControlModel === true) {
+      bridgePatch.controlModel = null;
+      if (!Object.hasOwn(input, 'controlReasoningEffort')) bridgePatch.controlReasoningEffort = null;
+    }
+    const clearingCtrlEffort = input.clearControlReasoningEffort === true
+      || (Object.hasOwn(bridgePatch, 'controlReasoningEffort') && !cleanStr(bridgePatch.controlReasoningEffort));
+    if (clearingCtrlEffort) {
+      bridgePatch.controlReasoningEffort = null;
+      const baseModel = Object.hasOwn(bridgePatch, 'controlModel')
+        ? bridgePatch.controlModel
+        : prevBridge.controlModel;
+      if (baseModel && typeof baseModel === 'object' && baseModel.reasoningEffort !== undefined) {
+        bridgePatch.controlModel = stripNestedEffort(baseModel);
+      }
+    }
+
+    if (Object.keys(bridgePatch).length > 0) {
+      await core.configStore.saveBridge(bridgePatch);
+    }
+
+    if (Object.hasOwn(input, 'adminOpenId')) {
+      const nextAdmin = cleanStr(input.adminOpenId);
+      if (core.configStore.app) {
+        await core.configStore.saveApp({ adminOpenId: nextAdmin });
+      } else if (nextAdmin) {
+        throw codedError('bad-request', '请先接入飞书应用，再设置回退管理员 Open ID');
+      }
+    }
+
+    if (core.configStore.bridge?.enabled === false) {
+      await connectors?.bot?.stop?.().catch(() => undefined);
+    } else if (core.configStore.app) {
+      connectors?.bot?.syncPolicy?.();
+      await ensureBotStartedIfReady();
+    } else {
+      connectors?.bot?.syncPolicy?.();
+    }
+
+    const nextBridge = core.configStore.bridge ?? {};
+    let rebuiltControl = false;
+    let controlWorkspaceRequiresRebuild = false;
+    if (input.rebuildControl === true) {
+      const router = requireRouter();
+      await router.ensureControlSession({ forceNew: true });
+      rebuiltControl = true;
+    } else {
+      const controlSid = readRouterState(connectors?.router).controlSessionId;
+      const harness = connectors?.harness;
+      if (controlSid && harness?.available && !harness.isSessionArchived?.(controlSid)) {
+        if (
+          Object.hasOwn(bridgePatch, 'controlWorkspace')
+          && (cleanStr(prevBridge.controlWorkspace) || null) !== (cleanStr(nextBridge.controlWorkspace) || null)
+        ) {
+          controlWorkspaceRequiresRebuild = true;
+        }
+        const prevTitle = cleanStr(prevBridge.controlTitle) || CONTROL_SESSION_TITLE;
+        const nextTitle = cleanStr(nextBridge.controlTitle) || CONTROL_SESSION_TITLE;
+        if (Object.hasOwn(bridgePatch, 'controlTitle') && nextTitle !== prevTitle) {
+          await harness.renameSession?.(controlSid, nextTitle).catch(() => undefined);
+          await connectors?.router?.updateActiveTitle?.(controlSid, nextTitle).catch(() => undefined);
+        }
+
+        const modelTouched = Object.hasOwn(bridgePatch, 'controlModel')
+          || Object.hasOwn(bridgePatch, 'controlReasoningEffort');
+        if (modelTouched) {
+          const prevCtrlModel = prevBridge.controlModel ?? null;
+          const nextCtrlModel = nextBridge.controlModel ?? null;
+          const prevCtrlEffort = cleanStr(prevBridge.controlReasoningEffort)
+            || cleanStr(prevBridge.controlModel?.reasoningEffort)
+            || '';
+          const nextCtrlEffort = cleanStr(nextBridge.controlReasoningEffort)
+            || cleanStr(nextBridge.controlModel?.reasoningEffort)
+            || '';
+          const changed = (prevCtrlModel?.provider ?? '') !== (nextCtrlModel?.provider ?? '')
+            || (prevCtrlModel?.model ?? '') !== (nextCtrlModel?.model ?? '')
+            || prevCtrlEffort !== nextCtrlEffort;
+          if (changed) {
+            const selection = {};
+            if (cleanStr(nextCtrlModel?.provider)) selection.provider = cleanStr(nextCtrlModel.provider);
+            if (cleanStr(nextCtrlModel?.model)) selection.model = cleanStr(nextCtrlModel.model);
+            if (nextCtrlEffort) selection.reasoningEffort = nextCtrlEffort;
+            if (selection.provider || selection.model || selection.reasoningEffort) {
+              const resolved = await resolveSessionModelSelection(harness, controlSid, selection);
+              if (resolved) {
+                await harness.selectModel?.(controlSid, resolved).catch(() => undefined);
+              }
+            }
+          }
+        }
+      }
+    }
+
+    const bridge = getBridgeStatus();
+    return {
+      bridge,
+      bot: connectors?.bot?.getStatus?.() ?? null,
+      admin: resolveAdminInfo(),
+      app: core.configStore.app,
+      ...(rebuiltControl ? { controlSessionId: bridge.controlSessionId, rebuiltControl: true } : {}),
+      ...(controlWorkspaceRequiresRebuild ? { controlWorkspaceRequiresRebuild: true } : {}),
+    };
+  };
+
+  const listSkills = async () => {
+    const list = await skills.listAll();
+    return {
+      ...list,
+      customDir: skills.customDir,
+      boundSkills: getBoundSkills(),
+    };
+  };
+
+  const bindSkills = async ({ avatarDefault } = {}) => {
+    const boundSkills = await core.configStore.updateBoundSkills((prev) => ({
+      avatarDefault: Array.isArray(avatarDefault) ? avatarDefault : (prev?.avatarDefault ?? []),
     }));
+    return { boundSkills };
+  };
+
+  const avatarUpdateConfig = async (input = {}) => {
+    const avatar = requireAvatar();
+    const flatWorkerKeys = ['workspace', 'model', 'reasoningEffort', 'agentPreset', 'permissionPreset'];
+    const hasFlatWorker = flatWorkerKeys.some((k) => Object.hasOwn(input, k)) || input.clearModel === true;
+    let workerPatch = input.worker && typeof input.worker === 'object' ? { ...input.worker } : undefined;
+    if (hasFlatWorker) {
+      workerPatch = { ...(workerPatch ?? {}) };
+      for (const k of flatWorkerKeys) {
+        if (Object.hasOwn(input, k)) workerPatch[k] = input[k];
+      }
+      if (input.clearModel === true) {
+        workerPatch.model = null;
+        if (!Object.hasOwn(input, 'reasoningEffort') && !Object.hasOwn(input.worker ?? {}, 'reasoningEffort')) {
+          workerPatch.reasoningEffort = null;
+        }
+      }
+    }
+    if (workerPatch && Object.hasOwn(workerPatch, 'reasoningEffort') && !cleanStr(workerPatch.reasoningEffort)) {
+      workerPatch.reasoningEffort = null;
+      const baseAvatarModel = Object.hasOwn(workerPatch, 'model')
+        ? workerPatch.model
+        : avatar.status?.()?.worker?.model;
+      if (baseAvatarModel && typeof baseAvatarModel === 'object' && baseAvatarModel.reasoningEffort !== undefined) {
+        workerPatch.model = stripNestedEffort(baseAvatarModel);
+      }
+    }
+    if (workerPatch && Object.hasOwn(workerPatch, 'agentPreset') && workerPatch.agentPreset !== null) {
+      assertNonControlPreset(workerPatch.agentPreset);
+    }
+    const patch = { ...input };
+    delete patch.clearModel;
+    for (const k of flatWorkerKeys) delete patch[k];
+    if (workerPatch) patch.worker = workerPatch;
+    return avatar.updateConfig(patch);
+  };
+
+  const avatarUpdateChatWorker = async (chatId, worker) => {
+    const avatar = requireAvatar();
+    if (worker && typeof worker === 'object' && Object.hasOwn(worker, 'agentPreset') && worker.agentPreset !== null) {
+      assertNonControlPreset(worker.agentPreset);
+    }
+    return avatar.updateChatWorker(chatId, worker && typeof worker === 'object' ? worker : null);
+  };
+
+  return {
+    resolveAdminInfo,
+    fetchCatalogs,
+    listSessions,
+    getSessionState,
+    createBusinessSession,
+    focusSession,
+    goHome,
+    ensureControlSession,
+    renameSession,
+    archiveSession,
+    unarchiveSession,
+    cancelSession,
+    promptSession,
+    updateSessionConfig,
+    getSystemStatus,
+    probeAppHealth,
+    reconnectBot,
+    getBridgeStatus,
+    updateBridgeConfig,
+    listSkills,
+    bindSkills,
+    avatarStatus: () => requireAvatar().status(),
+    avatarUpdateConfig,
+    avatarPoll: async ({ forceAll = true } = {}) => {
+      const avatar = requireAvatar();
+      const result = await avatar.pollOnce({ forceAll: forceAll !== false });
+      return { result, avatar: avatar.status() };
+    },
+    avatarFlush: async (chatId = null) => {
+      const avatar = requireAvatar();
+      const result = await avatar.flush(cleanStr(chatId) || null);
+      return { result, avatar: avatar.status() };
+    },
+    avatarSuspend: async (target) => {
+      const avatar = requireAvatar();
+      const norm = normalizeAvatarTarget(target);
+      if (!norm.chatId && !norm.sessionId) throw codedError('bad-request', '缺少 chatId 或 sessionId');
+      return avatar.suspendChat(norm);
+    },
+    avatarResume: async (target) => {
+      const avatar = requireAvatar();
+      const norm = normalizeAvatarTarget(target);
+      if (!norm.chatId && !norm.sessionId) throw codedError('bad-request', '缺少 chatId 或 sessionId');
+      return avatar.resumeChat(norm);
+    },
+    avatarResumeAll: async ({ includeOwnerInitiated = false } = {}) => (
+      requireAvatar().resumeAllSuspended({ includeOwnerInitiated: includeOwnerInitiated === true })
+    ),
+    avatarDiscoverGroups: async ({ query = '', limit } = {}) => (
+      requireAvatar().discoverGroups({ query: cleanStr(query), limit })
+    ),
+    avatarAddGroup: async (input = {}) => (
+      requireAvatar().addGroup({
+        chatId: input.chatId,
+        title: cleanStr(input.title),
+        mode: cleanStr(input.mode) || 'mention',
+        keywords: Array.isArray(input.keywords) ? input.keywords : [],
+        replyToBots: input.replyToBots === true,
+      })
+    ),
+    avatarUpdateGroup: async (chatId, patch = {}) => requireAvatar().updateGroup(chatId, patch),
+    avatarRemoveGroup: async (chatId) => requireAvatar().removeGroup(chatId),
+    avatarUpdateChatWorker,
+  };
+}
+
+function mapKnownError(err) {
+  if (err && typeof err.code === 'string' && KNOWN_ERROR_CODES.has(err.code)) {
+    return fail(err.code, err.message || err.code);
+  }
+  return null;
+}
+
+export function createConsoleRpcHandler({
+  core,
+  skills,
+  connectors,
+  controlService = null,
+  listAgentPresets = null,
+  version = '0.1.0',
+  logger = console,
+}) {
+  const svc = controlService ?? createControlService({
+    core,
+    skills,
+    connectors,
+    listAgentPresets,
+    version,
+    logger,
+  });
+
+  async function ensureBotStartedIfReady() {
+    if (!core.configStore.app || core.configStore.bridge?.enabled === false) return;
+    const botStatus = connectors.bot.getStatus();
+    if (botStatus.state === 'stopped' || botStatus.state === 'unconfigured') {
+      await connectors.bot.start().catch((err) => {
+        logger.warn?.('[feishu-im] auto-start bridge failed:', err?.message);
+      });
+    }
   }
 
   return async function handle(method, payload) {
@@ -225,25 +1069,17 @@ export function createConsoleRpcHandler({
 
     switch (method) {
       case RPC_METHODS.CONSOLE_SNAPSHOT: {
-        const [hasSecret, skillList, catalogs] = await Promise.all([
-          core.configStore.resolveSecret().then(Boolean).catch(() => false),
+        const [sys, skillList, catalogs] = await Promise.all([
+          svc.getSystemStatus(),
           skills.listAll(),
-          fetchCatalogs(connectors.harness, listAgentPresets),
+          svc.fetchCatalogs(),
         ]);
-        await enrichBindingTitles(catalogs.sessions);
-        const app = core.configStore.app;
         return ok({
-          version,
-          app,
-          hasSecret,
-          bot: connectors.bot.getStatus(),
-          avatar: connectors.avatar?.status?.() ?? null,
+          ...sys,
           registration: core.registration.status(),
-          userAuth: core.userAuth.status(),
-          bindings: connectors.router.listBindings(),
           skills: { ...skillList, customDir: skills.customDir },
           presets: summarizePresets(),
-          launcherUrls: buildLauncherLinks(app),
+          launcherUrls: buildLauncherLinks(sys.app),
           catalogs,
         });
       }
@@ -268,11 +1104,13 @@ export function createConsoleRpcHandler({
         if (action === 'poll') {
           const reg = core.registration.status();
           if (reg.state === 'succeeded') {
+            connectors.bot?.syncPolicy?.();
             await ensureBotStartedIfReady();
           }
           return ok({
             registration: reg,
             app: core.configStore.app,
+            admin: svc.resolveAdminInfo(),
             bot: connectors.bot.getStatus(),
             launcherUrls: buildLauncherLinks(core.configStore.app),
           });
@@ -287,7 +1125,14 @@ export function createConsoleRpcHandler({
           await core.userAuth.revoke().catch(() => undefined);
           await core.configStore.clearApp();
           core.client.invalidate();
-          return ok({ app: null, hasSecret: false, bot: connectors.bot.getStatus() });
+          return ok({
+            app: null,
+            hasSecret: false,
+            admin: svc.resolveAdminInfo(),
+            bridge: svc.getBridgeStatus(),
+            bot: connectors.bot.getStatus(),
+            boundSkills: core.configStore.boundSkills ?? { avatarDefault: [] },
+          });
         }
 
         const existing = core.configStore.app;
@@ -304,12 +1149,7 @@ export function createConsoleRpcHandler({
         );
 
         const patch = { appId };
-        const copyFields = [
-          'brand', 'botName', 'workspace', 'model', 'reasoningEffort', 'agentPreset',
-          'permissionPreset', 'busyMode', 'reactionEnabled', 'reactionEmoji',
-          'respondToBotMessages', 'access', 'boundSkills',
-        ];
-        for (const key of copyFields) {
+        for (const key of ['brand', 'botName', 'adminOpenId']) {
           if (Object.hasOwn(input, key)) patch[key] = input[key];
         }
         if (!existing) {
@@ -319,11 +1159,15 @@ export function createConsoleRpcHandler({
         const saved = await core.configStore.saveApp(patch, { appSecret });
         if (credentialChanged) {
           core.client.invalidate();
-          await connectors.bot.start().catch((err) => {
-            logger.warn?.('[feishu-im] bot start after app.update failed:', err?.message);
-          });
+          if (core.configStore.bridge?.enabled !== false) {
+            await connectors.bot.start().catch((err) => {
+              logger.warn?.('[feishu-im] bridge start after app.update failed:', err?.message);
+            });
+          } else {
+            connectors.bot.syncPolicy?.();
+          }
         } else {
-          connectors.bot.syncPolicy();
+          connectors.bot.syncPolicy?.();
           await ensureBotStartedIfReady();
         }
 
@@ -331,56 +1175,24 @@ export function createConsoleRpcHandler({
         return ok({
           app: saved,
           hasSecret,
+          admin: svc.resolveAdminInfo(),
           bot: connectors.bot.getStatus(),
           launcherUrls: buildLauncherLinks(saved),
         });
       }
 
       case RPC_METHODS.APP_RECONNECT: {
-        await connectors.bot.reconnect();
-        return ok({ bot: connectors.bot.getStatus() });
+        try {
+          return ok(await svc.reconnectBot());
+        } catch (err) {
+          const mapped = mapKnownError(err);
+          if (mapped) return mapped;
+          throw err;
+        }
       }
 
       case RPC_METHODS.APP_HEALTH: {
-        const app = core.configStore.app;
-        const hasSecret = Boolean(await core.configStore.resolveSecret().catch(() => null));
-        const includeSendAsUser = input.includeSendAsUser !== false;
-        let apiOk = false;
-        let apiError = null;
-        let botInfo = null;
-
-        if (app && hasSecret) {
-          try {
-            const res = await core.client.request({
-              method: 'GET',
-              path: '/open-apis/bot/v3/info',
-              identity: 'bot',
-            });
-            botInfo = res?.bot ?? res?.data?.bot ?? null;
-            apiOk = true;
-            if (botInfo && (botInfo.app_name || botInfo.open_id)) {
-              await core.configStore.saveApp({
-                ...(botInfo.app_name ? { botName: botInfo.app_name } : {}),
-                ...(botInfo.open_id ? { botOpenId: botInfo.open_id } : {}),
-              }).catch(() => undefined);
-            }
-          } catch (err) {
-            apiOk = false;
-            apiError = err?.message || String(err);
-          }
-        }
-
-        const latestApp = core.configStore.app;
-        return ok({
-          configured: Boolean(latestApp && hasSecret),
-          apiOk,
-          apiError,
-          botInfo,
-          app: latestApp,
-          bot: connectors.bot.getStatus(),
-          userAuth: core.userAuth.status(),
-          launcherUrls: buildLauncherLinks(latestApp, { includeSendAsUser }),
-        });
+        return ok(await svc.probeAppHealth({ includeSendAsUser: input.includeSendAsUser !== false }));
       }
 
       case RPC_METHODS.USER_AUTH: {
@@ -392,85 +1204,101 @@ export function createConsoleRpcHandler({
             extraScopes: Array.isArray(input.extraScopes) ? input.extraScopes : [],
             includeSendAsUser: input.includeSendAsUser !== false,
           });
-          return ok({ userAuth: status });
+          return ok({ userAuth: status, admin: svc.resolveAdminInfo() });
         }
         if (action === 'poll') {
-          return ok({ userAuth: core.userAuth.status() });
+          const status = core.userAuth.status();
+          if (status?.login?.state === 'succeeded') {
+            connectors.bot?.syncPolicy?.();
+          }
+          return ok({ userAuth: status, admin: svc.resolveAdminInfo() });
         }
         if (action === 'cancel') {
           core.userAuth.cancelLogin();
-          return ok({ userAuth: core.userAuth.status() });
+          return ok({ userAuth: core.userAuth.status(), admin: svc.resolveAdminInfo() });
         }
         if (action === 'refresh') {
           await core.userAuth.refreshAccessToken({ force: true });
-          return ok({ userAuth: core.userAuth.status() });
+          connectors.bot?.syncPolicy?.();
+          return ok({ userAuth: core.userAuth.status(), admin: svc.resolveAdminInfo() });
         }
         if (action === 'revoke') {
           await connectors.avatar?.updateConfig?.({ enabled: false, directEnabled: false }).catch(() => undefined);
           const status = await core.userAuth.revoke();
-          return ok({ userAuth: status, avatar: connectors.avatar?.status?.() ?? null });
+          connectors.bot?.syncPolicy?.();
+          return ok({
+            userAuth: status,
+            admin: svc.resolveAdminInfo(),
+            avatar: connectors.avatar?.status?.() ?? null,
+          });
         }
         return fail('bad-request', `未知 user.auth action: ${action}`);
       }
 
-      case RPC_METHODS.BINDING_LIST: {
-        const action = cleanStr(input.action) || 'list';
-        if (action === 'discover') {
-          if (typeof connectors?.bot?.discoverBindTargets !== 'function') {
-            return ok({ targets: [] });
+      case RPC_METHODS.BRIDGE_MANAGE: {
+        const action = cleanStr(input.action) || 'status';
+        try {
+          if (action === 'status') {
+            const listed = await svc.listSessions({
+              query: input.query,
+              includeArchived: input.includeArchived === true,
+              includeBlank: input.includeBlank === true,
+              limit: input.limit ?? 100,
+            });
+            return ok({
+              bridge: svc.getBridgeStatus(),
+              bot: connectors.bot?.getStatus?.() ?? null,
+              admin: svc.resolveAdminInfo(),
+              sessions: listed.items,
+            });
           }
-          const targets = await connectors.bot.discoverBindTargets({ query: cleanStr(input.query) });
-          return ok({ targets });
+          if (action === 'config') {
+            return ok(await svc.updateBridgeConfig(input));
+          }
+          if (action === 'focus') {
+            return ok(await svc.focusSession(input.sessionId, {
+              prompt: input.prompt,
+              mode: input.mode,
+              title: input.title,
+              verify: input.verify !== false,
+            }));
+          }
+          if (action === 'home') {
+            return ok(await svc.goHome({ forceNew: input.forceNew === true }));
+          }
+          if (action === 'create_session') {
+            return ok(await svc.createBusinessSession(input));
+          }
+          if (action === 'ensure_control') {
+            const res = await svc.ensureControlSession({
+              forceNew: input.forceNew === true,
+              ...(Object.hasOwn(input, 'workspace') ? { workspace: input.workspace } : {}),
+              ...(Object.hasOwn(input, 'cwd') ? { cwd: input.cwd } : {}),
+              ...(Object.hasOwn(input, 'title') ? { title: input.title } : {}),
+              ...(Object.hasOwn(input, 'model') ? { model: input.model } : {}),
+              ...(Object.hasOwn(input, 'reasoningEffort') ? { reasoningEffort: input.reasoningEffort } : {}),
+            });
+            const listed = await svc.listSessions({ limit: 100 });
+            return ok({ ...res, sessions: listed.items });
+          }
+          if (action === 'archive_session') {
+            return ok(await svc.archiveSession(input.sessionId, { stopActivity: input.stopActivity === true }));
+          }
+          if (action === 'unarchive_session') {
+            return ok(await svc.unarchiveSession(input.sessionId));
+          }
+          return fail('bad-request', `未知 bridge.manage action: ${action}`);
+        } catch (err) {
+          const mapped = mapKnownError(err);
+          if (mapped) return mapped;
+          throw err;
         }
-        const [rawSessions, baseline] = connectors.harness?.available
-          ? await Promise.all([
-            connectors.harness.listSessions().catch(() => []),
-            connectors.harness.workspaceBaseline().catch(() => ({})),
-          ])
-          : [[], {}];
-        const archivedIds = new Set(Array.isArray(baseline?.archivedSessionIds) ? baseline.archivedSessionIds : []);
-        const sessions = normalizeSessions(rawSessions, archivedIds);
-        await enrichBindingTitles(sessions);
-        return ok({
-          bindings: connectors.router.listBindings(),
-          sessions,
-        });
-      }
-
-      case RPC_METHODS.BINDING_SET: {
-        const action = cleanStr(input.action);
-        const chatId = cleanStr(input.chatId);
-        if (!chatId) return fail('bad-request', '缺少 chatId');
-
-        if (action === 'bind') {
-          const sessionId = cleanStr(input.sessionId);
-          if (!sessionId) return fail('bad-request', '缺少 sessionId');
-          const binding = await connectors.router.bind(chatId, sessionId, {
-            chatType: cleanStr(input.chatType) || undefined,
-            title: cleanStr(input.title) || undefined,
-          });
-          return ok({ binding, bindings: connectors.router.listBindings() });
-        }
-        if (action === 'unbind') {
-          const binding = await connectors.router.unbind(chatId);
-          return ok({ binding, bindings: connectors.router.listBindings() });
-        }
-        if (action === 'worker') {
-          const binding = await connectors.router.setChatWorker(chatId, input.worker ?? null, { busyMode: input.busyMode });
-          return ok({ binding, bindings: connectors.router.listBindings() });
-        }
-        return fail('bad-request', `未知 binding.set action: ${action}`);
       }
 
       case RPC_METHODS.SKILL_MANAGE: {
         const action = cleanStr(input.action) || 'list';
         if (action === 'list') {
-          const list = await skills.listAll();
-          return ok({
-            ...list,
-            customDir: skills.customDir,
-            boundSkills: core.configStore.app?.boundSkills ?? { default: [], avatarDefault: [], chats: {} },
-          });
+          return ok(await svc.listSkills());
         }
         if (action === 'read') {
           const name = cleanStr(input.name);
@@ -499,27 +1327,9 @@ export function createConsoleRpcHandler({
           return ok({ ...result, ...list, customDir: skills.customDir });
         }
         if (action === 'bind') {
-          const app = core.configStore.app;
-          if (!app) {
-            return fail('bad-request', '请先完成飞书应用接入，再绑定会话默认技能');
-          }
-          const chatId = cleanStr(input.chatId);
-          const boundSkills = await core.configStore.updateBoundSkills((prev) => {
-            const next = {
-              default: Array.isArray(input.defaultSkills) ? input.defaultSkills : prev.default,
-              avatarDefault: Array.isArray(input.avatarDefaultSkills) ? input.avatarDefaultSkills : prev.avatarDefault,
-              chats: { ...prev.chats },
-            };
-            if (chatId) {
-              if (Array.isArray(input.chatSkills) && input.chatSkills.length > 0) {
-                next.chats[chatId] = input.chatSkills;
-              } else {
-                delete next.chats[chatId];
-              }
-            }
-            return next;
-          });
-          return ok({ boundSkills });
+          return ok(await svc.bindSkills({
+            avatarDefault: input.avatarDefault,
+          }));
         }
         return fail('bad-request', `未知 skill.manage action: ${action}`);
       }
@@ -528,55 +1338,76 @@ export function createConsoleRpcHandler({
         const avatar = connectors.avatar;
         if (!avatar) return fail('unavailable', '分身轮询模块未加载');
         const action = cleanStr(input.action) || 'status';
-        if (action === 'status') {
-          return ok({ avatar: avatar.status() });
+        try {
+          if (action === 'status') {
+            return ok({ avatar: svc.avatarStatus() });
+          }
+          if (action === 'config') {
+            return ok({ avatar: await svc.avatarUpdateConfig(input) });
+          }
+          if (action === 'poll') {
+            return ok(await svc.avatarPoll({ forceAll: true }));
+          }
+          if (action === 'flush') {
+            return ok(await svc.avatarFlush(input.chatId));
+          }
+          if (action === 'discover') {
+            return ok({ groups: await svc.avatarDiscoverGroups({ query: input.query, limit: input.limit }) });
+          }
+          if (action === 'add_group') {
+            return ok({ avatar: await svc.avatarAddGroup(input) });
+          }
+          if (action === 'update_group') {
+            return ok({ avatar: await svc.avatarUpdateGroup(input.chatId, input) });
+          }
+          if (action === 'chat_worker') {
+            return ok({ avatar: await svc.avatarUpdateChatWorker(input.chatId, input.worker ?? null) });
+          }
+          if (action === 'remove_group') {
+            return ok({ avatar: await svc.avatarRemoveGroup(input.chatId) });
+          }
+          if (action === 'session_status') {
+            const info = avatar.sessionStatus(cleanStr(input.sessionId));
+            const isAvatarSession = info?.isAvatarSession === true;
+            const chat = info?.chat ?? null;
+            const configured = isAvatarSession && info?.configured !== false && chat?.configured !== false;
+            return ok({
+              ...info,
+              isAvatarSession,
+              configured,
+              enabled: isAvatarSession && configured && info?.enabled === true,
+              chat,
+            });
+          }
+          if (action === 'suspend_chat') {
+            const target = normalizeAvatarTarget(input);
+            if (!target.chatId && !target.sessionId) return fail('bad-request', '缺少 chatId 或 sessionId');
+            const updated = await svc.avatarSuspend(target);
+            const sessionInfo = target.sessionId ? avatar.sessionStatus(target.sessionId) : null;
+            return ok({
+              avatar: updated,
+              ...(sessionInfo ? { session: sessionInfo } : {}),
+            });
+          }
+          if (action === 'resume_chat') {
+            const target = normalizeAvatarTarget(input);
+            if (!target.chatId && !target.sessionId) return fail('bad-request', '缺少 chatId 或 sessionId');
+            const updated = await svc.avatarResume(target);
+            const sessionInfo = target.sessionId ? avatar.sessionStatus(target.sessionId) : null;
+            return ok({
+              avatar: updated,
+              ...(sessionInfo ? { session: sessionInfo } : {}),
+            });
+          }
+          if (action === 'resume_all') {
+            return ok(await svc.avatarResumeAll({ includeOwnerInitiated: input.includeOwnerInitiated === true }));
+          }
+          return fail('bad-request', `未知 avatar.manage action: ${action}`);
+        } catch (err) {
+          const mapped = mapKnownError(err);
+          if (mapped) return mapped;
+          throw err;
         }
-        if (action === 'config') {
-          const updated = await avatar.updateConfig(input);
-          return ok({ avatar: updated });
-        }
-        if (action === 'poll') {
-          const result = await avatar.pollOnce({ forceAll: true });
-          return ok({ result, avatar: avatar.status() });
-        }
-        if (action === 'flush') {
-          const result = await avatar.flush(cleanStr(input.chatId) || null);
-          return ok({ result, avatar: avatar.status() });
-        }
-        if (action === 'discover') {
-          const groups = await avatar.discoverGroups({
-            query: cleanStr(input.query),
-            limit: input.limit,
-          });
-          return ok({ groups });
-        }
-        if (action === 'add_group') {
-          const updated = await avatar.addGroup({
-            chatId: input.chatId,
-            title: cleanStr(input.title),
-            mode: cleanStr(input.mode) || 'mention',
-            keywords: Array.isArray(input.keywords) ? input.keywords : [],
-            replyToBots: input.replyToBots === true,
-          });
-          return ok({ avatar: updated });
-        }
-        if (action === 'update_group') {
-          const updated = await avatar.updateGroup(input.chatId, input);
-          return ok({ avatar: updated });
-        }
-        if (action === 'chat_worker') {
-          const updated = await avatar.updateChatWorker(input.chatId, input.worker ?? null);
-          return ok({ avatar: updated });
-        }
-        if (action === 'remove_group') {
-          const updated = await avatar.removeGroup(input.chatId);
-          return ok({ avatar: updated });
-        }
-        if (action === 'resume_chat') {
-          const updated = await avatar.resumeChat(input.chatId);
-          return ok({ avatar: updated });
-        }
-        return fail('bad-request', `未知 avatar.manage action: ${action}`);
       }
 
       default:
@@ -632,4 +1463,166 @@ export function installConsoleRpc(ctx, handler) {
       }
     },
   });
+}
+
+const DEFAULT_MAX_SSE_CLIENTS = 32;
+const DEFAULT_SSE_HEARTBEAT_MS = 25_000;
+
+/**
+ * Register an owner-authenticated Server-Sent Events stream at `/api/feishu-im/events`
+ * pushing lightweight state-change notifications:
+ *   - `event: avatar` from `avatar.onStateChange`
+ *   - `event: bridge` from `bridge.onStateChange` (optional)
+ *
+ * Subscribes lazily (only while >= 1 client stream is open) and closes every active
+ * stream cleanly on plugin dispose so host shutdown never hangs.
+ */
+export function installConsoleEvents(
+  ctx,
+  avatar,
+  { bridge = null, maxClients = DEFAULT_MAX_SSE_CLIENTS, heartbeatMs = DEFAULT_SSE_HEARTBEAT_MS } = {},
+) {
+  const hasAvatar = typeof avatar?.onStateChange === 'function';
+  const hasBridge = typeof bridge?.onStateChange === 'function';
+  if (typeof ctx?.connection?.fetch?.register !== 'function' || (!hasAvatar && !hasBridge)) {
+    return () => {};
+  }
+
+  const encoder = new TextEncoder();
+  const connectedChunk = encoder.encode(': connected\n\n');
+  const pingChunk = encoder.encode(': ping\n\n');
+  const clients = new Set();
+  let unsubscribeAvatar = null;
+  let unsubscribeBridge = null;
+  let disposed = false;
+
+  const broadcast = (eventName, event) => {
+    if (clients.size === 0) return;
+    let payload;
+    try {
+      payload = encoder.encode(`event: ${eventName}\ndata: ${JSON.stringify(event ?? {})}\n\n`);
+    } catch {
+      return;
+    }
+    for (const client of [...clients]) {
+      client.push(payload);
+    }
+  };
+
+  const ensureSourcesSubscribed = () => {
+    if (disposed) return;
+    if (hasAvatar && !unsubscribeAvatar) {
+      unsubscribeAvatar = avatar.onStateChange((event) => broadcast('avatar', event));
+    }
+    if (hasBridge && !unsubscribeBridge) {
+      unsubscribeBridge = bridge.onStateChange((event) => broadcast('bridge', event));
+    }
+  };
+
+  const releaseSourcesIfIdle = () => {
+    if (clients.size > 0) return;
+    if (unsubscribeAvatar) {
+      const unsub = unsubscribeAvatar;
+      unsubscribeAvatar = null;
+      try { unsub(); } catch {}
+    }
+    if (unsubscribeBridge) {
+      const unsub = unsubscribeBridge;
+      unsubscribeBridge = null;
+      try { unsub(); } catch {}
+    }
+  };
+
+  const unregister = ctx.connection.fetch.register({
+    path: EVENTS_PATH,
+    methods: ['GET'],
+    requestBody: 'buffered',
+    async fetch(request) {
+      if (request.method !== 'GET') {
+        return new Response('method not allowed', { status: 405 });
+      }
+      if (disposed) {
+        return new Response('service unavailable', { status: 503 });
+      }
+      if (clients.size >= maxClients) {
+        return new Response('too many event subscribers', { status: 503 });
+      }
+      if (request.signal?.aborted) {
+        return new Response(null, { status: 204 });
+      }
+
+      let cleanup = () => {};
+      const stream = new ReadableStream({
+        start(controller) {
+          let closed = false;
+          let heartbeat = null;
+
+          const close = (alreadyCancelled = false) => {
+            if (closed) return;
+            closed = true;
+            if (heartbeat) {
+              clearInterval(heartbeat);
+              heartbeat = null;
+            }
+            clients.delete(client);
+            request.signal?.removeEventListener?.('abort', onAbort);
+            releaseSourcesIfIdle();
+            if (!alreadyCancelled) {
+              try { controller.close(); } catch {}
+            }
+          };
+
+          const onAbort = () => close(false);
+
+          const client = {
+            push(chunk) {
+              if (closed) return;
+              try {
+                controller.enqueue(chunk);
+              } catch {
+                close(false);
+              }
+            },
+            close() {
+              close(false);
+            },
+          };
+
+          cleanup = () => close(true);
+          clients.add(client);
+          ensureSourcesSubscribed();
+          request.signal?.addEventListener?.('abort', onAbort, { once: true });
+
+          client.push(connectedChunk);
+          if (!closed && heartbeatMs > 0) {
+            heartbeat = setInterval(() => {
+              client.push(pingChunk);
+            }, heartbeatMs);
+            heartbeat.unref?.();
+          }
+        },
+        cancel() {
+          cleanup();
+        },
+      });
+
+      return new Response(stream, {
+        status: 200,
+        headers: {
+          'Content-Type': 'text/event-stream; charset=utf-8',
+          'Cache-Control': 'no-cache, no-transform',
+          'X-Accel-Buffering': 'no',
+        },
+      });
+    },
+  });
+
+  return () => {
+    disposed = true;
+    for (const client of [...clients]) {
+      client.close();
+    }
+    releaseSourcesIfIdle();
+    return unregister?.();
+  };
 }

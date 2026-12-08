@@ -175,10 +175,18 @@ export class AppRegistrationService {
       .then(async (result) => {
         if (session.controller.signal.aborted) return;
         const resolvedBrand = normalizeBrand(result?.user_info?.tenant_brand ?? brand);
+        const existing = this.#configStore.app;
+        const rawAdmin = result?.user_info?.open_id ?? result?.user_info?.openId ?? '';
+        const scannedAdminOpenId = typeof rawAdmin === 'string' && rawAdmin.trim() ? rawAdmin.trim() : '';
+        const shouldSeedAdmin = Boolean(
+          scannedAdminOpenId
+          && (!existing?.adminOpenId || existing.appId !== result.client_id),
+        );
         const saved = await this.#configStore.saveApp(
           {
             appId: result.client_id,
             brand: resolvedBrand,
+            ...(shouldSeedAdmin ? { adminOpenId: scannedAdminOpenId } : {}),
             connectedAt: new Date().toISOString(),
           },
           { appSecret: result.client_secret },

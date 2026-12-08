@@ -72,6 +72,8 @@ export async function createCoreRuntime({
     registration,
     client,
     contactCache,
+    resolveAdmin: () => configStore.resolveAdmin(userAuth),
+    resolveAdminOpenId: () => configStore.resolveAdminOpenId(userAuth),
     dispose() {
       registration.dispose();
       userAuth.dispose();

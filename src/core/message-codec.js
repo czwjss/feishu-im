@@ -112,82 +112,158 @@ function unwrapCardPayload(parsed) {
   return parsed;
 }
 
-function collectCardText(node, out = [], imageKeys = null, includeKeys = false) {
-  if (!node) return out;
+const MAX_CARD_DEPTH = 32;
+const MAX_CARD_TEXT_PARTS = 512;
+
+/**
+ * Strip generic `[图片]` / `[图片 image_key=...]` placeholders emitted by `collectCardText`
+ * so image-only cards yield `''` instead of colliding with unrelated plain image messages.
+ */
+export function stripCardImagePlaceholders(text) {
+  return String(text ?? '')
+    .replace(/\[图片(?:\s+image_key=[^\]]+)?\]/g, '')
+    .replace(/\s+/g, ' ')
+    .trim();
+}
+
+function collectTableCell(cell, out, imageKeys, includeKeys, seen, depth) {
+  if (cell == null || out.length >= MAX_CARD_TEXT_PARTS) return;
+  if (typeof cell === 'string') {
+    const s = cell.trim();
+    if (s) out.push(s);
+    return;
+  }
+  if (typeof cell === 'number' && Number.isFinite(cell)) {
+    out.push(String(cell));
+    return;
+  }
+  if (typeof cell === 'object') {
+    collectCardText(cell, out, imageKeys, includeKeys, seen, depth + 1);
+  }
+}
+
+function collectCardText(node, out = [], imageKeys = null, includeKeys = false, seen = new WeakSet(), depth = 0) {
+  if (!node || depth > MAX_CARD_DEPTH || out.length >= MAX_CARD_TEXT_PARTS) return out;
   if (typeof node === 'string') {
     const s = node.trim();
     if (s) out.push(s);
     return out;
   }
-  if (Array.isArray(node)) {
-    for (const item of node) collectCardText(item, out, imageKeys, includeKeys);
-    return out;
-  }
   if (typeof node !== 'object') return out;
+  if (seen.has(node)) return out;
+  seen.add(node);
 
-  const tag = node.tag;
-  const props = node.property && typeof node.property === 'object' ? node.property : null;
-  if (tag === 'button') return out;
-
-  if (tag === 'img') {
-    const key = node.img_key ?? props?.img_key ?? node.image_key ?? props?.image_key ?? '';
-    if (key) {
-      if (imageKeys) imageKeys.push(key);
-      out.push(includeKeys ? `[图片 image_key=${key}]` : '[图片]');
-    }
-    return out;
-  }
-
-  if (tag === 'markdown' || tag === 'plain_text' || tag === 'lark_md') {
-    const content = typeof node.content === 'string'
-      ? node.content
-      : (typeof props?.content === 'string' ? props.content : '');
-    if (content.trim()) {
-      out.push(content.trim());
+  try {
+    if (Array.isArray(node)) {
+      for (const item of node) {
+        if (out.length >= MAX_CARD_TEXT_PARTS) break;
+        collectCardText(item, out, imageKeys, includeKeys, seen, depth + 1);
+      }
       return out;
     }
-    if (props?.elements) collectCardText(props.elements, out, imageKeys, includeKeys);
-    if (props?.markdownElements) collectCardText(props.markdownElements, out, imageKeys, includeKeys);
-    if (node.elements) collectCardText(node.elements, out, imageKeys, includeKeys);
-    return out;
-  }
-  if (tag === 'text') {
-    const text = typeof node.text === 'string'
-      ? node.text
-      : (typeof props?.text === 'string' ? props.text : '');
-    if (text.trim()) out.push(text.trim());
-    return out;
-  }
-  if (tag === 'a') {
-    const text = typeof node.text === 'string' ? node.text : (typeof props?.text === 'string' ? props.text : '');
-    const href = typeof node.href === 'string' ? node.href : (typeof props?.href === 'string' ? props.href : '');
-    const label = text || href;
-    if (label) out.push(href ? `[${label}](${href})` : label);
-    return out;
-  }
-  if (tag === 'at') {
-    const who = node.user_name ?? props?.user_name ?? node.user_id ?? props?.user_id ?? '';
-    out.push(`@${who}`);
-    return out;
-  }
 
-  if (node.title) collectCardText(node.title, out, imageKeys, includeKeys);
-  if (node.header?.title) collectCardText(node.header.title, out, imageKeys, includeKeys);
-  if (node.header?.property?.title) collectCardText(node.header.property.title, out, imageKeys, includeKeys);
-  if (node.text) collectCardText(node.text, out, imageKeys, includeKeys);
-  if (node.fields) collectCardText(node.fields, out, imageKeys, includeKeys);
-  if (node.body?.elements) collectCardText(node.body.elements, out, imageKeys, includeKeys);
-  if (node.body?.property?.elements) collectCardText(node.body.property.elements, out, imageKeys, includeKeys);
-  if (node.elements) collectCardText(node.elements, out, imageKeys, includeKeys);
-  if (node.columns) collectCardText(node.columns, out, imageKeys, includeKeys);
-  if (props) {
-    if (props.title) collectCardText(props.title, out, imageKeys, includeKeys);
-    if (props.text) collectCardText(props.text, out, imageKeys, includeKeys);
-    if (props.fields) collectCardText(props.fields, out, imageKeys, includeKeys);
-    if (props.elements) collectCardText(props.elements, out, imageKeys, includeKeys);
-    if (props.columns) collectCardText(props.columns, out, imageKeys, includeKeys);
+    const tag = node.tag;
+    const props = node.property && typeof node.property === 'object' ? node.property : null;
+    if (tag === 'button') return out;
+
+    if (tag === 'img') {
+      const key = node.img_key ?? props?.img_key ?? node.image_key ?? props?.image_key ?? '';
+      if (key) {
+        if (imageKeys) imageKeys.push(key);
+        out.push(includeKeys ? `[图片 image_key=${key}]` : '[图片]');
+      }
+      return out;
+    }
+
+    if (tag === 'table') {
+      const cols = Array.isArray(node.columns) ? node.columns : (Array.isArray(props?.columns) ? props.columns : []);
+      const colNames = [];
+      for (const col of cols) {
+        if (out.length >= MAX_CARD_TEXT_PARTS) break;
+        if (col && typeof col === 'object') {
+          if (typeof col.name === 'string' && col.name) colNames.push(col.name);
+          if (typeof col.display_name === 'string' && col.display_name.trim()) {
+            out.push(col.display_name.trim());
+          }
+        }
+      }
+      const rows = Array.isArray(node.rows) ? node.rows : (Array.isArray(props?.rows) ? props.rows : []);
+      for (const row of rows) {
+        if (out.length >= MAX_CARD_TEXT_PARTS) break;
+        if (!row || typeof row !== 'object') continue;
+        const visitedKeys = new Set();
+        for (const name of colNames) {
+          if (Object.hasOwn(row, name)) {
+            visitedKeys.add(name);
+            collectTableCell(row[name], out, imageKeys, includeKeys, seen, depth);
+          }
+        }
+        for (const [k, v] of Object.entries(row)) {
+          if (!visitedKeys.has(k)) {
+            collectTableCell(v, out, imageKeys, includeKeys, seen, depth);
+          }
+        }
+      }
+      return out;
+    }
+
+    if (tag === 'markdown' || tag === 'plain_text' || tag === 'lark_md') {
+      const content = typeof node.content === 'string'
+        ? node.content
+        : (typeof props?.content === 'string' ? props.content : '');
+      if (content.trim()) {
+        out.push(content.trim());
+        return out;
+      }
+      if (props?.elements) collectCardText(props.elements, out, imageKeys, includeKeys, seen, depth + 1);
+      if (props?.markdownElements) collectCardText(props.markdownElements, out, imageKeys, includeKeys, seen, depth + 1);
+      if (node.elements) collectCardText(node.elements, out, imageKeys, includeKeys, seen, depth + 1);
+      return out;
+    }
+    if (tag === 'text') {
+      const text = typeof node.text === 'string'
+        ? node.text
+        : (typeof props?.text === 'string' ? props.text : '');
+      if (text.trim()) out.push(text.trim());
+      return out;
+    }
+    if (tag === 'a') {
+      const text = typeof node.text === 'string' ? node.text : (typeof props?.text === 'string' ? props.text : '');
+      const href = typeof node.href === 'string' ? node.href : (typeof props?.href === 'string' ? props.href : '');
+      const label = text || href;
+      if (label) out.push(href ? `[${label}](${href})` : label);
+      return out;
+    }
+    if (tag === 'at') {
+      const who = node.user_name ?? props?.user_name ?? node.user_id ?? props?.user_id ?? '';
+      out.push(`@${who}`);
+      return out;
+    }
+
+    if (node.title) collectCardText(node.title, out, imageKeys, includeKeys, seen, depth + 1);
+    if (node.header?.title) collectCardText(node.header.title, out, imageKeys, includeKeys, seen, depth + 1);
+    if (node.header?.property?.title) collectCardText(node.header.property.title, out, imageKeys, includeKeys, seen, depth + 1);
+    if (node.header?.subtitle) collectCardText(node.header.subtitle, out, imageKeys, includeKeys, seen, depth + 1);
+    if (node.header?.property?.subtitle) collectCardText(node.header.property.subtitle, out, imageKeys, includeKeys, seen, depth + 1);
+    if (node.text) collectCardText(node.text, out, imageKeys, includeKeys, seen, depth + 1);
+    if (node.extra) collectCardText(node.extra, out, imageKeys, includeKeys, seen, depth + 1);
+    if (node.fields) collectCardText(node.fields, out, imageKeys, includeKeys, seen, depth + 1);
+    if (node.body?.elements) collectCardText(node.body.elements, out, imageKeys, includeKeys, seen, depth + 1);
+    if (node.body?.property?.elements) collectCardText(node.body.property.elements, out, imageKeys, includeKeys, seen, depth + 1);
+    if (node.elements) collectCardText(node.elements, out, imageKeys, includeKeys, seen, depth + 1);
+    if (node.columns) collectCardText(node.columns, out, imageKeys, includeKeys, seen, depth + 1);
+    if (props) {
+      if (props.title) collectCardText(props.title, out, imageKeys, includeKeys, seen, depth + 1);
+      if (props.text) collectCardText(props.text, out, imageKeys, includeKeys, seen, depth + 1);
+      if (props.extra) collectCardText(props.extra, out, imageKeys, includeKeys, seen, depth + 1);
+      if (props.fields) collectCardText(props.fields, out, imageKeys, includeKeys, seen, depth + 1);
+      if (props.elements) collectCardText(props.elements, out, imageKeys, includeKeys, seen, depth + 1);
+      if (props.columns) collectCardText(props.columns, out, imageKeys, includeKeys, seen, depth + 1);
+    }
+    return out;
+  } finally {
+    seen.delete(node);
   }
-  return out;
 }
 
 function extractCardTitle(card) {
@@ -204,14 +280,21 @@ function extractCardTitle(card) {
   return '';
 }
 
-function extractInteractiveCardText(parsed, raw = '', maxChars = 1200, { imageKeys = null, includeKeys = false } = {}) {
+export function extractInteractiveCardText(parsed, raw = '', maxChars = 1200, { imageKeys = null, includeKeys = false } = {}) {
   if (!parsed || typeof parsed !== 'object') return String(raw).slice(0, 800);
   const card = unwrapCardPayload(parsed);
+  if (!card || typeof card !== 'object') return String(raw).slice(0, 800);
   const title = extractCardTitle(card);
   const parts = [];
+  if (card.header?.subtitle) collectCardText(card.header.subtitle, parts, imageKeys, includeKeys);
+  else if (card.header?.property?.subtitle) collectCardText(card.header.property.subtitle, parts, imageKeys, includeKeys);
   if (card.body?.elements) collectCardText(card.body.elements, parts, imageKeys, includeKeys);
   else if (card.body?.property?.elements) collectCardText(card.body.property.elements, parts, imageKeys, includeKeys);
   else if (card.elements) collectCardText(card.elements, parts, imageKeys, includeKeys);
+  else if (card.i18n_elements && typeof card.i18n_elements === 'object') {
+    const locEls = card.i18n_elements.zh_cn ?? card.i18n_elements.en_us ?? Object.values(card.i18n_elements)[0];
+    if (locEls) collectCardText(locEls, parts, imageKeys, includeKeys);
+  }
   const bodyText = [...new Set(parts)].join('\n').trim();
   if (title && bodyText) return `[卡片: ${title}]\n${bodyText}`.slice(0, maxChars);
   if (bodyText) return bodyText.slice(0, maxChars);
@@ -223,7 +306,7 @@ function extractInteractiveCardText(parsed, raw = '', maxChars = 1200, { imageKe
 
 /**
  * Parse any Feishu OpenAPI message item into normalized plain text, embedded
- * image keys, and a streaming-card indicator.
+ * image keys, file key, and a streaming-card indicator.
  */
 export function extractMessageContent(msg, { includeKeys = false } = {}) {
   const msgType = msg?.msg_type ?? 'unknown';
@@ -232,6 +315,7 @@ export function extractMessageContent(msg, { includeKeys = false } = {}) {
   try { parsed = raw ? JSON.parse(raw) : null; } catch {}
 
   const imageKeys = [];
+  let fileKey = '';
   let text = '';
   let streamingCard = false;
 
@@ -259,12 +343,15 @@ export function extractMessageContent(msg, { includeKeys = false } = {}) {
     if (parsed?.image_key) imageKeys.push(parsed.image_key);
     text = includeKeys ? `[图片 image_key=${parsed?.image_key ?? ''}]` : '[图片]';
   } else if (msgType === 'file') {
+    if (typeof parsed?.file_key === 'string' && parsed.file_key) fileKey = parsed.file_key;
     text = includeKeys
       ? `[文件 ${parsed?.file_name ?? ''} file_key=${parsed?.file_key ?? ''}]`
       : `[文件: ${parsed?.file_name ?? parsed?.file_key ?? ''}]`;
   } else if (msgType === 'audio') {
+    if (typeof parsed?.file_key === 'string' && parsed.file_key) fileKey = parsed.file_key;
     text = includeKeys ? `[语音 file_key=${parsed?.file_key ?? ''}]` : '[语音消息]';
   } else if (msgType === 'media') {
+    if (typeof parsed?.file_key === 'string' && parsed.file_key) fileKey = parsed.file_key;
     text = includeKeys
       ? `[视频 ${parsed?.file_name ?? ''} file_key=${parsed?.file_key ?? ''}]`
       : `[视频: ${parsed?.file_name ?? ''}]`;
@@ -289,7 +376,7 @@ export function extractMessageContent(msg, { includeKeys = false } = {}) {
     }
   }
 
-  return { text: text.trim(), imageKeys: [...new Set(imageKeys)], streamingCard };
+  return { text: text.trim(), imageKeys: [...new Set(imageKeys)], fileKey, streamingCard };
 }
 
 /**

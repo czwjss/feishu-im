@@ -3,13 +3,15 @@
  *
  * Keeps two small 0600 JSON stores:
  *   - `avatar-config.json`: switches, polling/debounce cadence, worker overrides, monitored groups
- *   - `avatar-state.json`:  durable per-chat cursors, recent dedup IDs (<=100), worker sessionId,
- *                           pending batch, and persisted owner takeover timestamps
+ *   - `avatar-state.json`:  durable per-chat cursors + exact same-ms boundary IDs, recent dedup
+ *                           IDs (<=250), worker sessionId, pending batch, pending resume context
+ *                           sync window, explicit suspend state (`suspendedAt`, `suspendReason`),
+ *                           and persisted bot/app P2P filter cache (`botP2pIds`, <=200)
  *
  * Also provides `withChatLock(chatId, fn)` to serialize per-chat poll / preflight / dispatch
  * critical sections so concurrent operations never clobber each other's state.
  */
-import { JsonStore } from '../core/store.js';
+import { assertNonControlPreset, JsonStore } from '../core/store.js';
 import { normalizeWorkerDefaults, normalizeWorkerOverride } from './worker-session.js';
 
 export const AVATAR_DEFAULT_POLL_MS = 30_000;
@@ -17,13 +19,21 @@ export const AVATAR_MIN_POLL_MS = 5_000;
 export const AVATAR_MAX_POLL_MS = 120_000;
 export const AVATAR_DEFAULT_DEBOUNCE_MS = 5_000;
 export const AVATAR_DEFAULT_MAX_WAIT_MS = 60_000;
-export const AVATAR_DEFAULT_OWNER_COOLDOWN_MS = 120_000;
 export const AVATAR_MAX_BATCH_SIZE = 10;
 export const AVATAR_MAX_GROUPS = 20;
-export const AVATAR_MAX_RECENT_IDS = 100;
+export const AVATAR_MAX_RECENT_IDS = 250;
+export const AVATAR_MAX_CURSOR_IDS = 100;
+export const AVATAR_MAX_BOT_P2P_IDS = 200;
 export const AVATAR_MAX_PENDING_PER_CHAT = 50;
 
+export const AVATAR_SUSPEND_REASONS = Object.freeze({
+  OWNER_TAKEOVER: 'owner_takeover',
+  OWNER_INITIATED: 'owner_initiated',
+  MANUAL: 'manual',
+});
+
 const VALID_MODES = new Set(['mention', 'keyword', 'all']);
+const VALID_SUSPEND_REASONS = new Set(Object.values(AVATAR_SUSPEND_REASONS));
 
 function cleanStr(v) {
   return typeof v === 'string' && v.trim() ? v.trim() : '';
@@ -86,7 +96,6 @@ function normalizeConfig(raw) {
     pollIntervalMs: clampInt(s.pollIntervalMs, AVATAR_DEFAULT_POLL_MS, AVATAR_MIN_POLL_MS, AVATAR_MAX_POLL_MS),
     debounceMs: clampInt(s.debounceMs, AVATAR_DEFAULT_DEBOUNCE_MS, 0, 60_000),
     maxWaitMs: clampInt(s.maxWaitMs, AVATAR_DEFAULT_MAX_WAIT_MS, 10_000, 300_000),
-    ownerCooldownMs: clampInt(s.ownerCooldownMs, AVATAR_DEFAULT_OWNER_COOLDOWN_MS, 0, 3_600_000),
     worker: normalizeWorkerDefaults(s.worker),
     chatWorkers: Object.freeze(chatWorkers),
     groups: Object.freeze(groups),
@@ -110,24 +119,50 @@ function normalizePendingItem(raw) {
   });
 }
 
+function normalizePendingContextSync(raw) {
+  if (!raw || typeof raw !== 'object') return null;
+  const toMs = cleanEpochMs(raw.toMs);
+  if (!toMs) return null;
+  return Object.freeze({
+    reason: 'resume',
+    fromMs: cleanEpochMs(raw.fromMs),
+    toMs,
+  });
+}
+
 function normalizeChatState(chatId, raw) {
   const s = raw && typeof raw === 'object' ? raw : {};
+  const cursorMs = cleanEpochMs(s.cursorMs) ?? 0;
+  const cursorIds = cursorMs > 0 && Array.isArray(s.cursorIds)
+    ? [...new Set(s.cursorIds.map(cleanStr).filter(Boolean))].slice(-AVATAR_MAX_CURSOR_IDS)
+    : [];
   const recentIds = Array.isArray(s.recentIds)
     ? [...new Set(s.recentIds.map(cleanStr).filter(Boolean))].slice(-AVATAR_MAX_RECENT_IDS)
     : [];
-  const pending = Array.isArray(s.pending)
-    ? s.pending.map(normalizePendingItem).filter(Boolean).slice(-AVATAR_MAX_PENDING_PER_CHAT)
-    : [];
+  const suspendedAt = cleanEpochMs(s.suspendedAt);
+  const suspendReason = suspendedAt && VALID_SUSPEND_REASONS.has(s.suspendReason)
+    ? s.suspendReason
+    : (suspendedAt ? AVATAR_SUSPEND_REASONS.OWNER_TAKEOVER : null);
+  const pending = suspendedAt
+    ? []
+    : (Array.isArray(s.pending)
+      ? s.pending.map(normalizePendingItem).filter(Boolean).slice(-AVATAR_MAX_PENDING_PER_CHAT)
+      : []);
+  const pendingContextSync = suspendedAt ? null : normalizePendingContextSync(s.pendingContextSync);
   return Object.freeze({
     chatId,
     chatType: s.chatType === 'group' ? 'group' : 'p2p',
     title: cleanStr(s.title),
-    cursorMs: cleanEpochMs(s.cursorMs) ?? 0,
+    cursorMs,
+    cursorIds: Object.freeze(cursorIds),
     recentIds: Object.freeze(recentIds),
     sessionId: cleanStr(s.sessionId) || null,
     lastDispatchAt: cleanEpochMs(s.lastDispatchAt),
     ownerSpokeAt: cleanEpochMs(s.ownerSpokeAt),
-    ownerTakeoverUntil: cleanEpochMs(s.ownerTakeoverUntil),
+    suspendedAt,
+    suspendReason,
+    resumedAt: cleanEpochMs(s.resumedAt),
+    pendingContextSync,
     pending: Object.freeze(pending),
     firstPendingAt: pending.length > 0
       ? (cleanEpochMs(s.firstPendingAt) ?? Date.now())
@@ -145,9 +180,13 @@ function normalizeState(raw) {
       chats[cleanId] = normalizeChatState(cleanId, entry);
     }
   }
+  const botP2pIds = Array.isArray(s.botP2pIds)
+    ? [...new Set(s.botP2pIds.map(cleanStr).filter(Boolean))].slice(-AVATAR_MAX_BOT_P2P_IDS)
+    : [];
   return Object.freeze({
     version: 1,
     ownerOpenId: cleanStr(s.ownerOpenId),
+    botP2pIds: Object.freeze(botP2pIds),
     chats: Object.freeze(chats),
   });
 }
@@ -182,8 +221,13 @@ export class AvatarStore {
     return run;
   }
 
-  /** Whether `chatId` is currently eligible for avatar scheduling/dispatch. */
-  isChatMonitored(chatId) {
+  /** Whether `chatId` is currently suspended (owner took over or manually paused). */
+  isChatSuspended(chatId) {
+    return Boolean(chatId && this.state.chats[chatId]?.suspendedAt);
+  }
+
+  /** Whether `chatId` is currently covered by managed avatar configuration. */
+  isChatConfigured(chatId) {
     if (!chatId) return false;
     const cfg = this.config;
     if (cfg.groups[chatId]) return true;
@@ -191,8 +235,22 @@ export class AvatarStore {
     return Boolean(cfg.directEnabled && st?.chatType === 'p2p');
   }
 
+  /** Whether `chatId` is currently actively eligible for avatar polling/dispatch. */
+  isChatMonitored(chatId) {
+    return this.isChatConfigured(chatId) && !this.isChatSuspended(chatId);
+  }
+
   async updateConfig(mutator) {
-    return this.#configStore.update((prev) => mutator(prev));
+    return this.#configStore.update((prev) => {
+      const next = mutator(prev);
+      assertNonControlPreset(next?.worker?.agentPreset);
+      if (next?.chatWorkers && typeof next.chatWorkers === 'object') {
+        for (const entry of Object.values(next.chatWorkers)) {
+          assertNonControlPreset(entry?.agentPreset);
+        }
+      }
+      return next;
+    });
   }
 
   async updateState(mutator) {
@@ -219,7 +277,12 @@ export class AvatarStore {
   }
 
   async resetForOwner(ownerOpenId) {
-    await this.#stateStore.update(() => ({ version: 1, ownerOpenId: cleanStr(ownerOpenId), chats: {} }));
+    await this.#stateStore.update(() => ({
+      version: 1,
+      ownerOpenId: cleanStr(ownerOpenId),
+      botP2pIds: [],
+      chats: {},
+    }));
     await this.#configStore.update((prev) => ({
       ...prev,
       directEnabled: false,

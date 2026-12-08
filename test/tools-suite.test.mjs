@@ -6,15 +6,22 @@ import { pathToFileURL } from 'node:url';
 import { tmpdir } from 'node:os';
 
 import {
+  createControlTool,
   createFeishuTools,
   normalizeMentions,
   normalizeSearchUserItem,
   parseFeishuResourceRef,
   registerFeishuTools,
+  resolveActionIdentity,
+  resolveErrorIdentity,
   sanitizeCardMarkdown,
 } from '../src/tools/index.js';
 import { FeishuError } from '../src/core/errors.js';
-import { extractMessageContent } from '../src/core/message-codec.js';
+import {
+  extractInteractiveCardText,
+  extractMessageContent,
+  stripCardImagePlaceholders,
+} from '../src/core/message-codec.js';
 
 function createMockCore(handlers = {}) {
   const calls = [];
@@ -27,10 +34,9 @@ function createMockCore(handlers = {}) {
       status: () => ({ authorized: userAuthorized, user: userAuthorized ? { openId: 'ou_me', name: '我' } : null }),
     },
     client: {
-      resolveIdentity: (req = 'auto', { defaultIdentity = 'bot' } = {}) => {
+      resolveIdentity: (req = 'auto', { defaultIdentity = 'user' } = {}) => {
         if (req === 'bot' || req === 'user') return req;
-        if (defaultIdentity === 'user' && userAuthorized) return 'user';
-        return 'bot';
+        return defaultIdentity === 'bot' ? 'bot' : 'user';
       },
       async call(op, opts) {
         calls.push({ kind: 'call', opts });
@@ -48,6 +54,12 @@ function createMockCore(handlers = {}) {
               },
               messageResource: {
                 get: async (p) => (handlers.imResource ? handlers.imResource(p, opts) : Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0, 0, 0, 0])),
+              },
+              image: {
+                create: async (p) => (handlers.imImageCreate ? handlers.imImageCreate(p, opts) : { code: 0, data: { image_key: 'img_up_default' } }),
+              },
+              file: {
+                create: async (p) => (handlers.imFileCreate ? handlers.imFileCreate(p, opts) : { code: 0, data: { file_key: 'file_up_default' } }),
               },
             },
           },
@@ -104,14 +116,114 @@ async function assertToolError(promise, expectedSubtype) {
   });
 }
 
-test('tools: DSH schema & tool definition contract compliance across all 4 tools', () => {
+function createFakeAvatarTracker({
+  sessionMap = { sess_av: 'oc_src' },
+  manualSessions = new Set(),
+  suspended = new Map(),
+  preflightFn = null,
+} = {}) {
+  const chains = new Map();
+  const recordedSelf = [];
+  const ambiguous = [];
+  const guardCalls = [];
+  const selfSendEvents = [];
+
+  const withSortedLocks = async (ids, fn) => {
+    const unique = [...new Set(ids.filter(Boolean))].sort();
+    const runAt = async (idx) => {
+      if (idx >= unique.length) return fn();
+      const cid = unique[idx];
+      const prev = chains.get(cid) ?? Promise.resolve();
+      let release;
+      const gate = new Promise((r) => { release = r; });
+      const chained = prev.then(() => gate);
+      chains.set(cid, chained);
+      await prev;
+      try {
+        return await runAt(idx + 1);
+      } finally {
+        release();
+        if (chains.get(cid) === chained) chains.delete(cid);
+      }
+    };
+    return runAt(0);
+  };
+
+  const tracker = {
+    recordedSelf,
+    ambiguous,
+    guardCalls,
+    selfSendEvents,
+    setSuspended(chatId, info) {
+      if (!info) suspended.delete(chatId);
+      else suspended.set(chatId, info);
+    },
+    setManual(sessionId, isManual) {
+      if (isManual) manualSessions.add(sessionId);
+      else manualSessions.delete(sessionId);
+    },
+    isAvatarSession: (sid) => Boolean(sid && Object.hasOwn(sessionMap, sid)),
+    chatIdForSession: (sid) => (sid ? (sessionMap[sid] ?? '') : ''),
+    isManualTurn: (session) => Boolean(session?.id && manualSessions.has(session.id)),
+    isAvatarAutoTurn: (session) => Boolean(session?.id && Object.hasOwn(sessionMap, session.id) && !manualSessions.has(session.id)),
+    isChatSuspended: (cid) => suspended.has(cid),
+    async checkSendAllowed(cid, { preflight = true } = {}) {
+      const local = suspended.get(cid);
+      if (local) return { allowed: false, reason: 'owner_takeover', chatId: cid, ...local };
+      if (preflight && preflightFn) {
+        const res = await preflightFn(cid);
+        if (res && res.allowed === false) return { chatId: cid, ...res };
+      }
+      const after = suspended.get(cid);
+      if (after) return { allowed: false, reason: 'owner_takeover', chatId: cid, ...after };
+      return { allowed: true };
+    },
+    async guardAvatarOutbound(session, { targetChatId = '', preflight = true } = {}) {
+      guardCalls.push({ sessionId: session?.id ?? '', targetChatId, preflight });
+      if (!tracker.isAvatarAutoTurn(session)) return { allowed: true };
+      const sourceChatId = tracker.chatIdForSession(session.id);
+      const ids = [...new Set([sourceChatId, targetChatId].filter(Boolean))];
+      for (const cid of ids) {
+        const check = await tracker.checkSendAllowed(cid, { preflight });
+        if (check.allowed === false) return check;
+      }
+      return { allowed: true };
+    },
+    async runWithAvatarOutboundGuard(session, { targetChatId = '', trackSelfSend = false, selfSendChatId = '', preflight = true } = {}, fn) {
+      const sourceChatId = tracker.chatIdForSession(session?.id);
+      return withSortedLocks([sourceChatId, targetChatId, selfSendChatId], async () => {
+        if (tracker.isAvatarAutoTurn(session)) {
+          const check = await tracker.guardAvatarOutbound(session, { targetChatId, preflight });
+          if (check.allowed === false) return { blocked: true, check };
+        }
+        if (trackSelfSend && selfSendChatId) selfSendEvents.push({ op: 'begin', chatId: selfSendChatId });
+        try {
+          return { blocked: false, value: await fn() };
+        } finally {
+          if (trackSelfSend && selfSendChatId) selfSendEvents.push({ op: 'release', chatId: selfSendChatId });
+        }
+      });
+    },
+    async recordSelfMessage(chatId, messageId) {
+      recordedSelf.push({ chatId, messageId });
+    },
+    recordAmbiguousSelfSend(chatId, payload) {
+      ambiguous.push({ chatId, payload });
+    },
+  };
+  return tracker;
+}
+
+test('tools contract & registration: schema strictness, helpers, and per-tool isolation', async () => {
+  {
   const ALLOWED_TOP_KEYS = new Set([
     'name', 'description', 'timeoutMs', 'isConcurrencySafe', 'presentCall', 'parameters', 'execute', 'output',
   ]);
   const tools = createFeishuTools({ core: createMockCore() });
   assert.deepEqual(tools.map((t) => t.name), ['feishu_contact', 'feishu_im', 'feishu_docs', 'feishu_api']);
+  const allTools = [...tools, createControlTool()];
 
-  for (const tool of tools) {
+  for (const tool of allTools) {
     // No leaked private fields such as errorContext
     for (const key of Object.keys(tool)) {
       assert.ok(ALLOWED_TOP_KEYS.has(key), `${tool.name} has unexpected top-level key: ${key}`);
@@ -164,9 +276,199 @@ test('tools: DSH schema & tool definition contract compliance across all 4 tools
     email: 'zhangsan@corp.com',
     displayInfo: '张三\n研发部\n[3天前联系]',
   });
+  }
+
+  {
+  const core = createMockCore();
+  const errors = [];
+  const registered = [];
+  const disposed = [];
+  const fakeRegistry = {
+    register(tool) {
+      if (tool.name === 'feishu_contact') {
+        throw new TypeError('simulated DSH host schema rejection');
+      }
+      registered.push(tool.name);
+      return () => { disposed.push(tool.name); };
+    },
+  };
+  const okTools = registerFeishuTools(fakeRegistry, {
+    core,
+    logger: { error: (msg) => errors.push(msg) },
+  });
+  assert.deepEqual(registered, ['feishu_im', 'feishu_docs', 'feishu_api']);
+  assert.equal(okTools.length, 3);
+  assert.equal(errors.length, 1);
+  assert.ok(errors[0].includes('feishu_contact'));
+  assert.ok(errors[0].includes('simulated DSH host schema rejection'));
+
+  okTools.dispose();
+  assert.deepEqual(disposed, ['feishu_api', 'feishu_docs', 'feishu_im']);
+  // Idempotent second dispose call
+  okTools.dispose();
+  assert.deepEqual(disposed, ['feishu_api', 'feishu_docs', 'feishu_im']);
+  }
 });
 
-test('tools: feishu_contact searches users (meta_data unpack + user-only), validates array items, looks up emails, and reads me', async () => {
+test('tools: live DSH @deepseek-ai/dsh-tools host contract smoke check (when DSH is installed)', async (t) => {
+  const candidates = [
+    '/opt/homebrew/bin/dsh',
+    '/usr/local/bin/dsh',
+  ];
+  let dshToolsMod = null;
+  for (const bin of candidates) {
+    try {
+      const binReal = await realpath(bin);
+      const pkgDir = dirname(dirname(binReal));
+      const toolsEntry = join(pkgDir, 'node_modules', '@deepseek-ai', 'dsh-tools', 'lib', 'index.js');
+      dshToolsMod = await import(pathToFileURL(toolsEntry).href);
+      break;
+    } catch {}
+  }
+  if (!dshToolsMod?.assertSupportedJsonSchema || !dshToolsMod?.validateJsonSchemaValue) {
+    t.skip('local DSH installation not found');
+    return;
+  }
+
+  const tools = [...createFeishuTools({ core: createMockCore() }), createControlTool()];
+  for (const tool of tools) {
+    assert.equal(typeof tool.output?.render, 'function', `${tool.name} missing output.render`);
+    dshToolsMod.assertSupportedJsonSchema(tool.parameters);
+    dshToolsMod.assertSupportedJsonSchema(tool.output.schema);
+    const sampleValue = { ok: true, action: 'smoke', summary: 'ok', items: [] };
+    const violations = dshToolsMod.validateJsonSchemaValue(tool.output.schema, sampleValue, 'value');
+    assert.deepEqual(violations, [], `${tool.name} output.schema rejected sample: ${violations.join('; ')}`);
+    const rendered = tool.output.render({}, sampleValue);
+    assert.ok(Array.isArray(rendered) && rendered.length > 0 && rendered[0].type === 'text');
+  }
+});
+
+test('codec: CardKit 2.0 json_card unwrapping and interactive card text extraction', async () => {
+  {
+  const innerCard = {
+    schema: '2.0',
+    header: { property: { title: { property: { content: '联调回执' } } } },
+    body: {
+      tag: 'body',
+      property: {
+        elements: [{
+          id: 'stream_md',
+          tag: 'markdown',
+          property: {
+            elements: [{ id: 'stream_md_0', tag: 'plain_text', property: { content: '联调测试收到' } }],
+            markdownElements: [],
+          },
+        }],
+      },
+    },
+    config: { streamingMode: true, summary: { content: '联调测试收到' } },
+  };
+  const msg = {
+    msg_type: 'interactive',
+    body: { content: JSON.stringify({ json_card: JSON.stringify(innerCard) }) },
+  };
+  const parsed = extractMessageContent(msg);
+  assert.equal(parsed.streamingCard, true);
+  assert.equal(parsed.text, '[卡片: 联调回执]\n联调测试收到');
+
+  // Non-streaming CardKit 2.0 without header
+  const doneCard = {
+    schema: '2.0',
+    body: innerCard.body,
+    config: { streamingMode: false, summary: { content: '联调测试收到' } },
+  };
+  const doneParsed = extractMessageContent({
+    msg_type: 'interactive',
+    body: { content: JSON.stringify({ json_card: JSON.stringify(doneCard) }) },
+  });
+  assert.equal(doneParsed.streamingCard, false);
+  assert.equal(doneParsed.text, '联调测试收到');
+  }
+
+  {
+  const shared = { tag: 'plain_text', content: '共享标签' };
+  const richCard = {
+    schema: '2.0',
+    header: {
+      title: { tag: 'plain_text', content: '发布评审' },
+      subtitle: { tag: 'plain_text', content: '灰度批次 A' },
+    },
+    body: {
+      elements: [
+        { tag: 'button', text: { tag: 'plain_text', content: '忽略按钮' } },
+        {
+          tag: 'div',
+          text: { tag: 'lark_md', content: '主状态正常' },
+          extra: { tag: 'plain_text', content: '附加徽标' },
+        },
+        {
+          tag: 'table',
+          columns: [
+            { name: 'item', display_name: '核验项' },
+            { name: 'count', display_name: '数量' },
+          ],
+          rows: [
+            { item: '私聊送达', count: 3, extra_note: shared },
+            { item: '群聊回退', count: 1, extra_note: { tag: 'markdown', content: '已通过' } },
+          ],
+        },
+      ],
+    },
+  };
+  const extracted = extractInteractiveCardText(richCard, '');
+  assert.ok(extracted.includes('[卡片: 发布评审]'));
+  assert.ok(extracted.includes('灰度批次 A'));
+  assert.ok(extracted.includes('主状态正常'));
+  assert.ok(extracted.includes('附加徽标'));
+  assert.ok(extracted.includes('核验项'));
+  assert.ok(extracted.includes('私聊送达'));
+  assert.ok(extracted.includes('3'));
+  assert.ok(extracted.includes('共享标签'));
+  assert.ok(extracted.includes('已通过'));
+  assert.ok(!extracted.includes('忽略按钮'));
+
+  // Image-only card produces empty text after stripCardImagePlaceholders while collecting imageKeys
+  const imgKeys = [];
+  const imgOnlyText = extractInteractiveCardText(
+    { schema: '2.0', body: { elements: [{ tag: 'img', img_key: 'img_v3_solo' }] } },
+    '',
+    1200,
+    { imageKeys: imgKeys },
+  );
+  assert.equal(imgOnlyText, '[图片]');
+  assert.deepEqual(imgKeys, ['img_v3_solo']);
+  assert.equal(stripCardImagePlaceholders(imgOnlyText), '');
+  assert.equal(stripCardImagePlaceholders('标题\n[图片 image_key=img_1]\n说明'), '标题 说明');
+
+  // Empty card with raw='' returns '' (no raw JSON dump)
+  assert.equal(extractInteractiveCardText({ schema: '2.0', body: { elements: [{ tag: 'hr' }] } }, ''), '');
+
+  // Cyclic card object does not overflow stack
+  const cyclic = { schema: '2.0', body: { elements: [] } };
+  cyclic.body.elements.push({ tag: 'plain_text', content: '循环前正文' }, cyclic);
+  assert.equal(extractInteractiveCardText(cyclic, ''), '循环前正文');
+
+  // extractMessageContent returns fileKey for file/audio/media and '' otherwise
+  assert.equal(
+    extractMessageContent({ msg_type: 'file', body: { content: JSON.stringify({ file_key: 'file_v3_a', file_name: 'a.pdf' }) } }).fileKey,
+    'file_v3_a',
+  );
+  assert.equal(
+    extractMessageContent({ msg_type: 'audio', body: { content: JSON.stringify({ file_key: 'file_aud_1' }) } }).fileKey,
+    'file_aud_1',
+  );
+  assert.equal(
+    extractMessageContent({ msg_type: 'media', body: { content: JSON.stringify({ file_key: 'file_vid_1' }) } }).fileKey,
+    'file_vid_1',
+  );
+  assert.equal(
+    extractMessageContent({ msg_type: 'text', body: { content: JSON.stringify({ text: 'hi' }) } }).fileKey,
+    '',
+  );
+  }
+});
+
+test('feishu_contact: user search, email lookup, and me', async () => {
   const seen = [];
   const core = createMockCore({
     request: async (req) => {
@@ -212,7 +514,8 @@ test('tools: feishu_contact searches users (meta_data unpack + user-only), valid
   assert.equal(parseEnvelope(me).user.open_id, 'ou_me');
 });
 
-test('tools: feishu_im handles send/reply, search, P2P history, meta_data chats search, and media', async () => {
+test('feishu_im: messaging, media, idempotency, ambiguous fingerprints, and outbound guards', async () => {
+  {
   const ws = await mkdtemp(join(tmpdir(), 'feishu-im-unified-'));
   let lastCreate = null;
   let lastReply = null;
@@ -388,9 +691,299 @@ test('tools: feishu_im handles send/reply, search, P2P history, meta_data chats 
   } finally {
     await rm(ws, { recursive: true, force: true });
   }
+  }
+
+  {
+  const created = [];
+  const replied = [];
+  let failFirstCreate = false;
+  const core = createMockCore({
+    imCreate: (p) => {
+      created.push(p.data);
+      if (failFirstCreate) {
+        failFirstCreate = false;
+        throw new FeishuError({ type: 'api', subtype: 'business_error', code: 230002 });
+      }
+      return { code: 0, data: { message_id: `om_c_${created.length}`, chat_id: 'oc_1' } };
+    },
+    imReply: (p) => {
+      replied.push(p.data);
+      return { code: 0, data: { message_id: `om_r_${replied.length}`, thread_id: 'omt_1' } };
+    },
+  });
+  const im = createFeishuTools({ core }).find((t) => t.name === 'feishu_im');
+
+  const uuidRe = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+  await im.execute({ action: 'send', chatId: 'oc_1', content: 'first' });
+  await im.execute({ action: 'send', chatId: 'oc_1', content: 'second' });
+  assert.match(created[0].uuid, uuidRe);
+  assert.match(created[1].uuid, uuidRe);
+  assert.notEqual(created[0].uuid, created[1].uuid);
+  assert.ok(created[0].uuid.length <= 50);
+
+  await im.execute({ action: 'send', replyToMessageId: 'om_p1', content: 'reply auto' });
+  assert.match(replied[0].uuid, uuidRe);
+
+  const longKey = 'k'.repeat(80);
+  await im.execute({ action: 'send', chatId: 'oc_1', content: 'explicit', idempotencyKey: longKey });
+  assert.equal(created[2].uuid, 'k'.repeat(50));
+
+  // Auto-generated uuid appends -post on interactive -> post fallback (<=50 chars)
+  failFirstCreate = true;
+  await im.execute({ action: 'send', chatId: 'oc_1', content: 'fallback auto' });
+  assert.equal(created[3].msg_type, 'interactive');
+  assert.equal(created[4].msg_type, 'post');
+  assert.equal(created[4].uuid, `${created[3].uuid}-post`);
+  assert.ok(created[4].uuid.length <= 50);
+
+  // Explicit idempotencyKey preserved on fallback
+  failFirstCreate = true;
+  await im.execute({ action: 'send', chatId: 'oc_1', content: 'fallback explicit', idempotencyKey: 'idem-keep' });
+  assert.equal(created[5].uuid, 'idem-keep');
+  assert.equal(created[6].uuid, 'idem-keep');
+  }
+
+  {
+  const ws = await mkdtemp(join(tmpdir(), 'feishu-im-p02-'));
+  const imgPath = join(ws, 'photo.png');
+  const filePath = join(ws, 'spec.pdf');
+  await writeFile(imgPath, Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 1, 2, 3, 4]));
+  await writeFile(filePath, Buffer.from('%PDF-1.4 test'));
+
+  let sendErr = new Error('ETIMEDOUT');
+  let createCalls = 0;
+  const tracker = createFakeAvatarTracker();
+  const core = createMockCore({
+    imImageCreate: async () => ({ code: 0, data: { image_key: 'img_up_99' } }),
+    imFileCreate: async () => ({ code: 0, data: { file_key: 'file_up_77' } }),
+    imCreate: async () => {
+      createCalls += 1;
+      if (typeof sendErr === 'function') throw sendErr(createCalls);
+      throw sendErr;
+    },
+  });
+  const im = createFeishuTools({ core, avatarSendTracker: tracker }).find((t) => t.name === 'feishu_im');
+  const ctx = { agent: { session: { id: 'sess_av', header: { cwd: ws } } } };
+
+  try {
+    // 1. Custom card with table & markdown
+    await assert.rejects(im.execute({
+      action: 'send',
+      identity: 'user',
+      chatId: 'oc_src',
+      card: {
+        schema: '2.0',
+        header: { title: { tag: 'plain_text', content: '状态卡' } },
+        body: { elements: [{ tag: 'table', columns: [{ name: 'k', display_name: '项' }], rows: [{ k: '构建完成' }] }] },
+      },
+    }, ctx));
+    assert.equal(tracker.ambiguous.at(-1).chatId, 'oc_src');
+    assert.equal(tracker.ambiguous.at(-1).payload.msgType, 'interactive');
+    assert.ok(tracker.ambiguous.at(-1).payload.text.includes('构建完成'));
+
+    // 2. Image-only custom card -> text='' + imageKey/imageKeys
+    await assert.rejects(im.execute({
+      action: 'send',
+      identity: 'user',
+      chatId: 'oc_src',
+      card: { schema: '2.0', body: { elements: [{ tag: 'img', img_key: 'img_v3_card' }] } },
+    }, ctx));
+    assert.equal(tracker.ambiguous.at(-1).payload.msgType, 'interactive');
+    assert.equal(tracker.ambiguous.at(-1).payload.text, '');
+    assert.equal(tracker.ambiguous.at(-1).payload.imageKey, 'img_v3_card');
+    assert.deepEqual(tracker.ambiguous.at(-1).payload.imageKeys, ['img_v3_card']);
+
+    // 3. Empty custom card -> text='' (never raw JSON)
+    await assert.rejects(im.execute({
+      action: 'send',
+      identity: 'user',
+      chatId: 'oc_src',
+      card: { schema: '2.0', body: { elements: [{ tag: 'hr' }] } },
+    }, ctx));
+    assert.equal(tracker.ambiguous.at(-1).payload.text, '');
+    assert.equal(tracker.ambiguous.at(-1).payload.imageKey, undefined);
+
+    // 4. Image send timeout
+    await assert.rejects(im.execute({ action: 'send', identity: 'user', chatId: 'oc_src', format: 'image', filePath: imgPath }, ctx));
+    assert.deepEqual(
+      { msgType: tracker.ambiguous.at(-1).payload.msgType, imageKey: tracker.ambiguous.at(-1).payload.imageKey, text: tracker.ambiguous.at(-1).payload.text },
+      { msgType: 'image', imageKey: 'img_up_99', text: '' },
+    );
+
+    // 5. File send timeout
+    await assert.rejects(im.execute({ action: 'send', identity: 'user', chatId: 'oc_src', format: 'file', filePath }, ctx));
+    assert.deepEqual(
+      { msgType: tracker.ambiguous.at(-1).payload.msgType, fileKey: tracker.ambiguous.at(-1).payload.fileKey, text: tracker.ambiguous.at(-1).payload.text },
+      { msgType: 'file', fileKey: 'file_up_77', text: '' },
+    );
+
+    // 6. Generated card business_error -> post fallback timeout records msgType='post' with placeholders stripped
+    createCalls = 0;
+    sendErr = (n) => (n === 1 ? new FeishuError({ type: 'api', subtype: 'business_error', code: 230002 }) : new Error('ECONNRESET'));
+    await assert.rejects(im.execute({ action: 'send', identity: 'user', chatId: 'oc_src', content: '回退 [图片] 正文' }, ctx));
+    assert.equal(tracker.ambiguous.at(-1).payload.msgType, 'post');
+    assert.equal(tracker.ambiguous.at(-1).payload.text, '回退 正文');
+
+    // Placeholder-only post fallback yields empty text (never matches plain owner photo)
+    createCalls = 0;
+    await assert.rejects(im.execute({ action: 'send', identity: 'user', chatId: 'oc_src', content: '[图片]' }, ctx));
+    assert.equal(tracker.ambiguous.at(-1).payload.msgType, 'post');
+    assert.equal(tracker.ambiguous.at(-1).payload.text, '');
+
+    // 7. Definite pre-delivery reject skips ambiguous recording
+    const beforeCount = tracker.ambiguous.length;
+    sendErr = new FeishuError({ type: 'permission', subtype: 'forbidden', code: 99991672 });
+    await assert.rejects(im.execute({ action: 'send', identity: 'user', chatId: 'oc_src', format: 'text', content: 'nope' }, ctx));
+    assert.equal(tracker.ambiguous.length, beforeCount);
+  } finally {
+    await rm(ws, { recursive: true, force: true });
+  }
+  }
+
+  {
+  const ws = await mkdtemp(join(tmpdir(), 'feishu-im-p12-'));
+  const imgPath = join(ws, 'a.png');
+  const filePath = join(ws, 'b.bin');
+  await writeFile(imgPath, Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0, 0, 0, 0]));
+  await writeFile(filePath, Buffer.from('hello'));
+
+  let imgUploads = 0;
+  let fileUploads = 0;
+  let sends = 0;
+  let p2pLookupTarget = 'oc_other_p2p';
+  let onUpload = null;
+  let sendDelayFn = null;
+  let preflightResult = null;
+
+  const tracker = createFakeAvatarTracker({
+    preflightFn: async () => preflightResult,
+  });
+  const core = createMockCore({
+    imImageCreate: async () => {
+      imgUploads += 1;
+      await onUpload?.();
+      return { code: 0, data: { image_key: 'img_1' } };
+    },
+    imFileCreate: async () => {
+      fileUploads += 1;
+      return { code: 0, data: { file_key: 'file_1' } };
+    },
+    imCreate: async (p) => {
+      sends += 1;
+      if (sendDelayFn) await sendDelayFn(sends, p);
+      return { code: 0, data: { message_id: `om_${sends}`, chat_id: p.params.receive_id_type === 'chat_id' ? p.data.receive_id : 'oc_resolved_server' } };
+    },
+    request: async (req) => {
+      if (req.path === '/open-apis/im/v1/chat_p2p/batch_query') {
+        return { data: { p2p_chats: p2pLookupTarget ? [{ chat_id: p2pLookupTarget }] : [] } };
+      }
+      return { data: {} };
+    },
+  });
+  const im = createFeishuTools({ core, avatarSendTracker: tracker }).find((t) => t.name === 'feishu_im');
+  const ctx = { agent: { session: { id: 'sess_av', header: { cwd: ws } } } };
+
+  try {
+    // 1. Suspended chat blocks image/file BEFORE upload (0 uploads!)
+    tracker.setSuspended('oc_src', { suspendedAt: 1000, suspendReason: 'owner_takeover' });
+    const blockedImg = await im.execute({ action: 'send', identity: 'user', chatId: 'oc_src', format: 'image', filePath: imgPath }, ctx);
+    const blockedFile = await im.execute({ action: 'send', identity: 'user', chatId: 'oc_src', format: 'file', filePath }, ctx);
+    assert.equal(blockedImg.blocked, true);
+    assert.equal(blockedImg.reason, 'owner_takeover');
+    assert.equal(blockedFile.blocked, true);
+    assert.equal(imgUploads, 0);
+    assert.equal(fileUploads, 0);
+    assert.equal(sends, 0);
+
+    // 2. Bot handoff card (identity="bot", openId=owner) blocked on suspended auto turn
+    const blockedBot = await im.execute({ action: 'send', identity: 'bot', openId: 'ou_owner', content: '请主人确认' }, ctx);
+    assert.equal(blockedBot.blocked, true);
+    assert.equal(blockedBot.reason, 'owner_takeover');
+    assert.equal(sends, 0);
+
+    // 3. react / unreact / recall blocked on suspended auto turn
+    assert.equal((await im.execute({ action: 'react', identity: 'user', messageId: 'om_x', emoji: 'THUMBSUP' }, ctx)).blocked, true);
+    assert.equal((await im.execute({ action: 'unreact', identity: 'user', messageId: 'om_x', reactionId: 'r_1' }, ctx)).blocked, true);
+    assert.equal((await im.execute({ action: 'recall', identity: 'user', messageId: 'om_x' }, ctx)).blocked, true);
+
+    // 4. Takeover DURING media upload still blocks message.create (and upload ran outside beginSelfSend)
+    tracker.setSuspended('oc_src', null);
+    let selfSendDuringUpload = false;
+    onUpload = () => {
+      selfSendDuringUpload = tracker.selfSendEvents.length > 0;
+      tracker.setSuspended('oc_src', { suspendedAt: 2000, suspendReason: 'manual' });
+    };
+    const midTakeover = await im.execute({ action: 'send', identity: 'user', chatId: 'oc_src', format: 'image', filePath: imgPath }, ctx);
+    onUpload = null;
+    assert.equal(imgUploads, 1);
+    assert.equal(selfSendDuringUpload, false, 'media upload must run outside beginSelfSend');
+    assert.equal(midTakeover.blocked, true);
+    assert.equal(midTakeover.suspendReason, 'manual');
+    assert.match(midTakeover.summary, /手动挂起/);
+    assert.equal(sends, 0);
+
+    // 5. preflight_unavailable blocks bot handoff & image pre-upload with retryAfterMs
+    tracker.setSuspended('oc_src', null);
+    preflightResult = { allowed: false, reason: 'preflight_unavailable', retryAfterMs: 12_000 };
+    const preBlocked = await im.execute({ action: 'send', identity: 'bot', openId: 'ou_owner', content: '转交' }, ctx);
+    assert.equal(preBlocked.blocked, true);
+    assert.equal(preBlocked.reason, 'preflight_unavailable');
+    assert.equal(preBlocked.retryAfterMs, 12_000);
+    const preImgBlocked = await im.execute({ action: 'send', identity: 'user', chatId: 'oc_src', format: 'image', filePath: imgPath }, ctx);
+    assert.equal(preImgBlocked.blocked, true);
+    assert.equal(preImgBlocked.reason, 'preflight_unavailable');
+    assert.equal(imgUploads, 1, 'image upload skipped when preflight_unavailable');
+    preflightResult = null;
+
+    // 6. Active bot handoff allowed WITHOUT self-send tracking
+    const botOk = await im.execute({ action: 'send', identity: 'bot', openId: 'ou_owner', content: '转交成功' }, ctx);
+    assert.equal(botOk.ok, true);
+    assert.equal(tracker.recordedSelf.length, 0);
+    assert.equal(tracker.selfSendEvents.length, 0);
+
+    // 7. Cross-chat user send via openId resolves target chat & checks target suspension
+    tracker.setSuspended('oc_other_p2p', { suspendedAt: 3000, suspendReason: 'owner_initiated' });
+    const crossBlocked = await im.execute({ action: 'send', identity: 'user', openId: 'ou_other', content: '你好' }, ctx);
+    assert.equal(crossBlocked.blocked, true);
+    assert.equal(crossBlocked.chatId, 'oc_other_p2p');
+    assert.equal(crossBlocked.suspendReason, 'owner_initiated');
+    tracker.setSuspended('oc_other_p2p', null);
+
+    // When P2P lookup returns empty, do NOT pollute oc_src with selfSendEvents, still record server data.chat_id
+    p2pLookupTarget = '';
+    const unresolvedOk = await im.execute({ action: 'send', identity: 'user', openId: 'ou_new', content: 'hi' }, ctx);
+    assert.equal(unresolvedOk.ok, true);
+    assert.equal(tracker.selfSendEvents.length, 0);
+    assert.deepEqual(tracker.recordedSelf.at(-1), { chatId: 'oc_resolved_server', messageId: unresolvedOk.messageId });
+
+    // 8. Parallel sends serialize: first suspends chat during flight, second is blocked
+    const sendsBefore = sends;
+    sendDelayFn = async () => {
+      await new Promise((r) => setTimeout(r, 20));
+      tracker.setSuspended('oc_src', { suspendedAt: 4000, suspendReason: 'owner_takeover' });
+    };
+    const [p1, p2] = await Promise.all([
+      im.execute({ action: 'send', identity: 'user', chatId: 'oc_src', content: 'msg1' }, ctx),
+      im.execute({ action: 'send', identity: 'user', chatId: 'oc_src', content: 'msg2' }, ctx),
+    ]);
+    sendDelayFn = null;
+    assert.equal(p1.ok, true);
+    assert.equal(p2.blocked, true);
+    assert.equal(sends, sendsBefore + 1);
+
+    // 9. Manual turn allowed even while suspended
+    tracker.setManual('sess_av', true);
+    const manualRes = await im.execute({ action: 'send', identity: 'user', chatId: 'oc_src', content: '主人手动发' }, ctx);
+    assert.equal(manualRes.ok, true);
+    assert.equal((await im.execute({ action: 'react', identity: 'user', messageId: 'om_x', emoji: 'DONE' }, ctx)).ok, true);
+  } finally {
+    await rm(ws, { recursive: true, force: true });
+  }
+  }
 });
 
-test('tools: feishu_docs combines docs_ai/v1, wiki my_library, and drive with delete confirmation', async () => {
+test('feishu_docs & ContactNameCache: docs/wiki/drive ops, URL parsing, uploads, and LRU dedup', async () => {
+  {
   const seen = [];
   const core = createMockCore({
     request: async (req) => {
@@ -420,17 +1013,17 @@ test('tools: feishu_docs combines docs_ai/v1, wiki my_library, and drive with de
   assert.equal(updReq.data.block_id, '-1');
 
   const created = await docs.execute({ action: 'create', title: '周报', content: '内容', identity: 'bot' });
-  assert.equal(parseEnvelope(created).autoGranted, true);
-  assert.ok(seen.some((r) => r.path === '/open-apis/drive/v1/permissions/doxcn_new/members'));
+  assert.equal(parseEnvelope(created).autoGranted, undefined);
+  assert.ok(!seen.some((r) => r.path.includes('/drive/v1/permissions/')), 'autoGrantOwnerDrivePerm must be deleted');
 
   const myLib = await docs.execute({ action: 'list', target: 'my_library' });
   assert.equal(parseEnvelope(myLib).spaceId, 'sp_my_lib');
 
   await assertToolError(docs.execute({ action: 'fetch', doc: 'https://x.feishu.cn/wiki/wik_file_1' }), 'unsupported_doc_type');
   await assertToolError(docs.execute({ action: 'delete', target: 'file:box_1' }), 'confirmation_required');
-});
+  }
 
-test('tools: feishu_docs supports uploading files directly into Wiki, move_docs_to_wiki, move_wiki_to_docs, replace, and wiki task_type', async () => {
+  {
   const ws = await mkdtemp(join(tmpdir(), 'feishu-docs-wiki-'));
   const sampleFile = join(ws, 'report.pdf');
   await writeFile(sampleFile, 'fake-pdf-content');
@@ -502,7 +1095,7 @@ test('tools: feishu_docs supports uploading files directly into Wiki, move_docs_
     assert.equal(upWikiNode.parentType, 'wiki');
     assert.equal(upWikiNode.fileToken, 'box_up_1');
     assert.equal(upWikiNode.url, 'https://x.feishu.cn/file/box_up_1');
-    assert.equal(upWikiNode.autoGranted, true);
+    assert.equal(upWikiNode.autoGranted, undefined);
 
     // 2. Upload to Wiki space root (`my_library`) -> uploads to Drive then auto-calls move_docs_to_wiki + polls task_type=move
     const upWikiRoot = parseEnvelope(await docs.execute({
@@ -586,162 +1179,9 @@ test('tools: feishu_docs supports uploading files directly into Wiki, move_docs_
   } finally {
     await rm(ws, { recursive: true, force: true });
   }
-});
-
-test('tools: session read-only mode automatically blocks Feishu write actions across all tools', async () => {
-  const core = createMockCore({
-    request: async () => ({ data: { items: [] } }),
-  });
-  const harness = {
-    sandboxModeOf: () => 'read-only',
-  };
-  const tools = createFeishuTools({ core, harness });
-  const contact = tools.find((t) => t.name === 'feishu_contact');
-  const im = tools.find((t) => t.name === 'feishu_im');
-  const docs = tools.find((t) => t.name === 'feishu_docs');
-  const api = tools.find((t) => t.name === 'feishu_api');
-  const ctx = { agent: { session: { id: 'sess_ro' } } };
-
-  // Reads stay allowed (including explicit read-only POST query endpoints)
-  assert.equal((await contact.execute({ action: 'me' }, ctx)).ok, true);
-  assert.equal((await im.execute({ action: 'chats' }, ctx)).ok, true);
-  assert.equal((await docs.execute({ action: 'list' }, ctx)).ok, true);
-  assert.equal((await api.execute({ method: 'GET', path: 'calendar/v4/calendars', pageAll: true }, ctx)).ok, true);
-  assert.equal((await api.execute({ method: 'POST', path: 'calendar/v4/calendars/primary' }, ctx)).ok, true);
-  assert.equal((await api.execute({ method: 'POST', path: 'calendar/v4/freebusy/list', body: {} }, ctx)).ok, true);
-  assert.equal((await api.execute({ method: 'POST', path: 'bitable/v1/apps/app1/tables/tbl1/records/search', body: {} }, ctx)).ok, true);
-  assert.equal((await api.execute({ method: 'POST', path: 'vc/v1/rooms/search', body: { keyword: 'A' } }, ctx)).ok, true);
-  assert.equal(api.isConcurrencySafe({ method: 'POST', path: 'calendar/v4/freebusy/list' }), true);
-  assert.equal(api.isConcurrencySafe({ method: 'POST', path: 'task/v2/tasks' }), false);
-
-  // Writes throw DSH-native Error with session_read_only
-  await assertToolError(im.execute({ action: 'send', chatId: 'oc_1', content: 'hi' }, ctx), 'session_read_only');
-  await assertToolError(im.execute({ action: 'recall', messageId: 'om_1' }, ctx), 'session_read_only');
-  await assertToolError(docs.execute({ action: 'create', title: 'x', content: 'y' }, ctx), 'session_read_only');
-  await assertToolError(docs.execute({ action: 'mkdir', name: 'dir' }, ctx), 'session_read_only');
-  await assertToolError(api.execute({ method: 'POST', path: 'task/v2/tasks', body: {} }, ctx), 'session_read_only');
-  await assertToolError(api.execute({ method: 'POST', path: 'calendar/v4/calendars/cal1/events', body: {} }, ctx), 'session_read_only');
-  await assertToolError(api.execute({ method: 'POST', path: 'bitable/v1/apps/app1/tables/tbl1/records', body: {} }, ctx), 'session_read_only');
-});
-
-test('tools: feishu_api enforces DELETE confirmation gate and validates unknown params', async () => {
-  const core = createMockCore();
-  const rawApi = createFeishuTools({ core }).find((t) => t.name === 'feishu_api');
-
-  await assertToolError(rawApi.execute({ method: 'DELETE', path: 'task/v2/tasks/t1' }), 'confirmation_required');
-
-  const paged = await rawApi.execute({ method: 'GET', path: 'calendar/v4/calendars', pageAll: true });
-  assert.equal(parseEnvelope(paged).items.length, 2);
-
-  await assertToolError(rawApi.execute({ path: 'im/v1/chats', nonexistent: 123 }), 'unknown_param');
-});
-
-test('codec: extractMessageContent unwraps CardKit 2.0 json_card and detects camelCase streamingMode', () => {
-  const innerCard = {
-    schema: '2.0',
-    header: { property: { title: { property: { content: '联调回执' } } } },
-    body: {
-      tag: 'body',
-      property: {
-        elements: [{
-          id: 'stream_md',
-          tag: 'markdown',
-          property: {
-            elements: [{ id: 'stream_md_0', tag: 'plain_text', property: { content: '联调测试收到' } }],
-            markdownElements: [],
-          },
-        }],
-      },
-    },
-    config: { streamingMode: true, summary: { content: '联调测试收到' } },
-  };
-  const msg = {
-    msg_type: 'interactive',
-    body: { content: JSON.stringify({ json_card: JSON.stringify(innerCard) }) },
-  };
-  const parsed = extractMessageContent(msg);
-  assert.equal(parsed.streamingCard, true);
-  assert.equal(parsed.text, '[卡片: 联调回执]\n联调测试收到');
-
-  // Non-streaming CardKit 2.0 without header
-  const doneCard = {
-    schema: '2.0',
-    body: innerCard.body,
-    config: { streamingMode: false, summary: { content: '联调测试收到' } },
-  };
-  const doneParsed = extractMessageContent({
-    msg_type: 'interactive',
-    body: { content: JSON.stringify({ json_card: JSON.stringify(doneCard) }) },
-  });
-  assert.equal(doneParsed.streamingCard, false);
-  assert.equal(doneParsed.text, '联调测试收到');
-});
-
-test('tools: registerFeishuTools isolates per-tool failures, logs loudly, and disposes cleanly', () => {
-  const core = createMockCore();
-  const errors = [];
-  const registered = [];
-  const disposed = [];
-  const fakeRegistry = {
-    register(tool) {
-      if (tool.name === 'feishu_contact') {
-        throw new TypeError('simulated DSH host schema rejection');
-      }
-      registered.push(tool.name);
-      return () => { disposed.push(tool.name); };
-    },
-  };
-  const okTools = registerFeishuTools(fakeRegistry, {
-    core,
-    logger: { error: (msg) => errors.push(msg) },
-  });
-  assert.deepEqual(registered, ['feishu_im', 'feishu_docs', 'feishu_api']);
-  assert.equal(okTools.length, 3);
-  assert.equal(errors.length, 1);
-  assert.ok(errors[0].includes('feishu_contact'));
-  assert.ok(errors[0].includes('simulated DSH host schema rejection'));
-
-  okTools.dispose();
-  assert.deepEqual(disposed, ['feishu_api', 'feishu_docs', 'feishu_im']);
-  // Idempotent second dispose call
-  okTools.dispose();
-  assert.deepEqual(disposed, ['feishu_api', 'feishu_docs', 'feishu_im']);
-});
-
-test('tools: live DSH @deepseek-ai/dsh-tools host contract smoke check (when DSH is installed)', async (t) => {
-  const candidates = [
-    '/opt/homebrew/bin/dsh',
-    '/usr/local/bin/dsh',
-  ];
-  let dshToolsMod = null;
-  for (const bin of candidates) {
-    try {
-      const binReal = await realpath(bin);
-      const pkgDir = dirname(dirname(binReal));
-      const toolsEntry = join(pkgDir, 'node_modules', '@deepseek-ai', 'dsh-tools', 'lib', 'index.js');
-      dshToolsMod = await import(pathToFileURL(toolsEntry).href);
-      break;
-    } catch {}
-  }
-  if (!dshToolsMod?.assertSupportedJsonSchema || !dshToolsMod?.validateJsonSchemaValue) {
-    t.skip('local DSH installation not found');
-    return;
   }
 
-  const tools = createFeishuTools({ core: createMockCore() });
-  for (const tool of tools) {
-    assert.equal(typeof tool.output?.render, 'function', `${tool.name} missing output.render`);
-    dshToolsMod.assertSupportedJsonSchema(tool.parameters);
-    dshToolsMod.assertSupportedJsonSchema(tool.output.schema);
-    const sampleValue = { ok: true, action: 'smoke', summary: 'ok', items: [] };
-    const violations = dshToolsMod.validateJsonSchemaValue(tool.output.schema, sampleValue, 'value');
-    assert.deepEqual(violations, [], `${tool.name} output.schema rejected sample: ${violations.join('; ')}`);
-    const rendered = tool.output.render({}, sampleValue);
-    assert.ok(Array.isArray(rendered) && rendered.length > 0 && rendered[0].type === 'text');
-  }
-});
-
-test('feishu_docs create parses Feishu folder/wiki URL in parentToken and ContactNameCache deduplicates & bounds LRU', async () => {
+  {
   const { ContactNameCache } = await import('../src/core/contact-cache.js');
   const calls = [];
   const core = createMockCore({
@@ -786,4 +1226,707 @@ test('feishu_docs create parses Feishu folder/wiki URL in parentToken and Contac
   assert.equal(n1, '用户_ou_same');
   assert.equal(n2, '用户_ou_same');
   assert.equal(calls.filter((c) => c.path.includes('ou_same')).length, 1, 'inflight concurrent lookups must dedupe');
+  }
+});
+
+test('feishu_api: DELETE gate, IM write guard, manual self-send tracking, and read-only reactions', async () => {
+  {
+  const core = createMockCore();
+  const rawApi = createFeishuTools({ core }).find((t) => t.name === 'feishu_api');
+
+  await assertToolError(rawApi.execute({ method: 'DELETE', path: 'task/v2/tasks/t1' }), 'confirmation_required');
+
+  const paged = await rawApi.execute({ method: 'GET', path: 'calendar/v4/calendars', pageAll: true });
+  assert.equal(parseEnvelope(paged).items.length, 2);
+
+  await assertToolError(rawApi.execute({ path: 'im/v1/chats', nonexistent: 123 }), 'unknown_param');
+  }
+
+  {
+  const requests = [];
+  let failNext = false;
+  const tracker = createFakeAvatarTracker();
+  const core = createMockCore({
+    request: async (req) => {
+      requests.push(req);
+      if (failNext) {
+        failNext = false;
+        throw new Error('ETIMEDOUT');
+      }
+      if (req.path.includes('merge_forward')) {
+        return { data: { message: { message_id: 'om_mf_1', chat_id: 'oc_dst' } } };
+      }
+      return { data: { message_id: 'om_api_1', chat_id: req.data?.receive_id || 'oc_src' } };
+    },
+  });
+  const api = createFeishuTools({ core, avatarSendTracker: tracker }).find((t) => t.name === 'feishu_api');
+  const roApi = createFeishuTools({ core, harness: { sandboxModeOf: () => 'read-only' }, avatarSendTracker: tracker }).find((t) => t.name === 'feishu_api');
+  const ctx = { agent: { session: { id: 'sess_av' } } };
+
+  // reactions/batch_query is read-only
+  assert.equal(api.isConcurrencySafe({ method: 'POST', path: 'im/v1/messages/reactions/batch_query' }), true);
+  assert.equal((await roApi.execute({ method: 'POST', path: 'im/v1/messages/reactions/batch_query', body: { message_ids: ['om_1'] } }, ctx)).ok, true);
+
+  // Active avatar auto turn: Option A blocks feishu_im-covered paths (incl. URL-encoded path)
+  requests.length = 0;
+  for (const call of [
+    { method: 'POST', path: 'im/v1/messages', body: { receive_id: 'oc_src', msg_type: 'text', content: '{"text":"hi"}' } },
+    { method: 'POST', path: 'im/v1/messages#frag', body: { receive_id: 'oc_src', msg_type: 'text', content: '{"text":"hi"}' } },
+    { method: 'POST', path: 'im/v1/messages?receive_id_type=chat_id#frag', body: {} },
+    { method: 'POST', path: '/open-apis/im/v1/%6dessages', body: {} },
+    { method: 'POST', path: 'im/v1/messages/om_1/reply', body: {} },
+    { method: 'DELETE', path: 'im/v1/messages/om_1' },
+    { method: 'POST', path: 'im/v1/messages/om_1/reactions', body: {} },
+    { method: 'DELETE', path: 'im/v1/messages/om_1/reactions/r_1' },
+  ]) {
+    const res = await api.execute(call, ctx);
+    assert.equal(res.blocked, true, `expected blocked for ${call.method} ${call.path}`);
+    assert.equal(res.reason, 'use_feishu_im');
+  }
+  assert.equal(requests.length, 0);
+
+  // Active avatar auto turn: non-feishu_im IM message writes (merge_forward / urgent_app / patch) allowed via guard & track user self-send
+  const mf = await api.execute({
+    method: 'POST',
+    identity: 'user',
+    path: 'im/v1/messages/merge_forward',
+    params: { receive_id_type: 'chat_id' },
+    body: { receive_id: 'oc_dst', message_id_list: ['om_1'] },
+  }, ctx);
+  assert.equal(mf.ok, true);
+  assert.deepEqual(tracker.recordedSelf.at(-1), { chatId: 'oc_dst', messageId: 'om_mf_1' });
+  assert.equal(tracker.guardCalls.some((g) => g.preflight === true && g.targetChatId === 'oc_dst'), true);
+
+  // Suspended avatar auto turn: blocks IM & non-IM writes immediately (before use_feishu_im & DELETE confirm), allows reads
+  tracker.setSuspended('oc_src', { suspendedAt: 5000, suspendReason: 'owner_takeover' });
+  requests.length = 0;
+  assert.equal((await api.execute({ method: 'POST', path: 'im/v1/messages', body: {} }, ctx)).reason, 'owner_takeover');
+  assert.equal((await api.execute({ method: 'POST', path: 'im/v1/messages/om_1/forward', body: {} }, ctx)).reason, 'owner_takeover');
+  assert.equal((await api.execute({ method: 'POST', path: 'message/v4/batch_send', body: {} }, ctx)).reason, 'owner_takeover');
+  assert.equal((await api.execute({ method: 'POST', path: 'task/v2/tasks', body: {} }, ctx)).reason, 'owner_takeover');
+  assert.equal((await api.execute({ method: 'DELETE', path: 'task/v2/tasks/t1' }, ctx)).reason, 'owner_takeover');
+  assert.equal(requests.length, 0);
+  // Read-only sandbox still takes precedence over suspended guard
+  await assertToolError(roApi.execute({ method: 'POST', path: 'task/v2/tasks', body: {} }, ctx), 'session_read_only');
+  // Reads stay allowed while suspended
+  assert.equal((await api.execute({ method: 'GET', path: 'calendar/v4/calendars' }, ctx)).ok, true);
+  assert.equal((await api.execute({ method: 'POST', path: 'im/v1/messages/reactions/batch_query', body: {} }, ctx)).ok, true);
+
+  // Manual turn: allowed even when suspended, and user message-create calls record self-send & ambiguous fingerprint
+  tracker.setManual('sess_av', true);
+  const manualSend = await api.execute({
+    method: 'POST',
+    identity: 'user',
+    path: 'im/v1/messages?receive_id_type=chat_id#anchor',
+    body: { receive_id: 'oc_src', msg_type: 'text', content: JSON.stringify({ text: '手动发送' }) },
+  }, ctx);
+  assert.equal(manualSend.ok, true);
+  assert.deepEqual(tracker.recordedSelf.at(-1), { chatId: 'oc_src', messageId: 'om_api_1' });
+  assert.equal(tracker.selfSendEvents.at(-1)?.chatId, 'oc_src');
+
+  // Manual turn timeout with post containing image strips [图片] and records imageKey/imageKeys
+  failNext = true;
+  await assert.rejects(api.execute({
+    method: 'POST',
+    identity: 'user',
+    path: 'im/v1/messages?receive_id_type=chat_id#post',
+    body: {
+      receive_id: 'oc_src',
+      msg_type: 'post',
+      content: JSON.stringify({
+        zh_cn: {
+          title: '汇报',
+          content: [[{ tag: 'text', text: '见图' }, { tag: 'img', image_key: 'img_post_1' }, { tag: 'text', text: '完毕' }]],
+        },
+      }),
+    },
+  }, ctx));
+  assert.equal(tracker.ambiguous.at(-1).chatId, 'oc_src');
+  assert.equal(tracker.ambiguous.at(-1).payload.msgType, 'post');
+  assert.equal(tracker.ambiguous.at(-1).payload.text, '汇报 见图完毕');
+  assert.equal(tracker.ambiguous.at(-1).payload.imageKey, 'img_post_1');
+  assert.deepEqual(tracker.ambiguous.at(-1).payload.imageKeys, ['img_post_1']);
+
+  // Manual turn timeout with image-only post yields text='' + imageKey/imageKeys
+  failNext = true;
+  await assert.rejects(api.execute({
+    method: 'POST',
+    identity: 'user',
+    path: 'im/v1/messages',
+    params: { receive_id_type: 'chat_id' },
+    body: {
+      receive_id: 'oc_src',
+      msg_type: 'post',
+      content: JSON.stringify({
+        zh_cn: { content: [[{ tag: 'img', image_key: 'img_post_only' }]] },
+      }),
+    },
+  }, ctx));
+  assert.equal(tracker.ambiguous.at(-1).payload.msgType, 'post');
+  assert.equal(tracker.ambiguous.at(-1).payload.text, '');
+  assert.equal(tracker.ambiguous.at(-1).payload.imageKey, 'img_post_only');
+  assert.deepEqual(tracker.ambiguous.at(-1).payload.imageKeys, ['img_post_only']);
+
+  // Empty post records nothing (no raw JSON fallback)
+  const postAmbBefore = tracker.ambiguous.length;
+  failNext = true;
+  await assert.rejects(api.execute({
+    method: 'POST',
+    identity: 'user',
+    path: 'im/v1/messages',
+    params: { receive_id_type: 'chat_id' },
+    body: {
+      receive_id: 'oc_src',
+      msg_type: 'post',
+      content: JSON.stringify({ zh_cn: { content: [[]] } }),
+    },
+  }, ctx));
+  assert.equal(tracker.ambiguous.length, postAmbBefore, 'empty post must not record raw JSON fingerprint');
+
+  // Manual turn timeout with custom card records extracted text; empty card records nothing (no raw JSON)
+  failNext = true;
+  await assert.rejects(api.execute({
+    method: 'POST',
+    identity: 'user',
+    path: 'im/v1/messages',
+    params: { receive_id_type: 'chat_id' },
+    body: {
+      receive_id: 'oc_src',
+      msg_type: 'interactive',
+      content: JSON.stringify({ schema: '2.0', body: { elements: [{ tag: 'markdown', content: '手动卡片正文' }] } }),
+    },
+  }, ctx));
+  assert.equal(tracker.ambiguous.at(-1).payload.msgType, 'interactive');
+  assert.equal(tracker.ambiguous.at(-1).payload.text, '手动卡片正文');
+
+  const ambBefore = tracker.ambiguous.length;
+  failNext = true;
+  await assert.rejects(api.execute({
+    method: 'POST',
+    identity: 'user',
+    path: 'im/v1/messages',
+    params: { receive_id_type: 'chat_id' },
+    body: {
+      receive_id: 'oc_src',
+      msg_type: 'interactive',
+      content: JSON.stringify({ schema: '2.0', body: { elements: [{ tag: 'hr' }] } }),
+    },
+  }, ctx));
+  assert.equal(tracker.ambiguous.length, ambBefore, 'empty interactive card must not record raw JSON fingerprint');
+  }
+});
+
+test('tools security & identity: read-only sandbox, suspended auto-turn blocks, and UAT-first zero fallback', async () => {
+  {
+  const core = createMockCore({
+    request: async () => ({ data: { items: [] } }),
+  });
+  const harness = {
+    sandboxModeOf: () => 'read-only',
+  };
+  const tools = createFeishuTools({ core, harness });
+  const contact = tools.find((t) => t.name === 'feishu_contact');
+  const im = tools.find((t) => t.name === 'feishu_im');
+  const docs = tools.find((t) => t.name === 'feishu_docs');
+  const api = tools.find((t) => t.name === 'feishu_api');
+  const ctx = { agent: { session: { id: 'sess_ro' } } };
+
+  // Reads stay allowed (including explicit read-only POST query endpoints)
+  assert.equal((await contact.execute({ action: 'me' }, ctx)).ok, true);
+  assert.equal((await im.execute({ action: 'chats' }, ctx)).ok, true);
+  assert.equal((await docs.execute({ action: 'list' }, ctx)).ok, true);
+  assert.equal((await api.execute({ method: 'GET', path: 'calendar/v4/calendars', pageAll: true }, ctx)).ok, true);
+  assert.equal((await api.execute({ method: 'POST', path: 'calendar/v4/calendars/primary' }, ctx)).ok, true);
+  assert.equal((await api.execute({ method: 'POST', path: 'calendar/v4/freebusy/list', body: {} }, ctx)).ok, true);
+  assert.equal((await api.execute({ method: 'POST', path: 'bitable/v1/apps/app1/tables/tbl1/records/search', body: {} }, ctx)).ok, true);
+  assert.equal((await api.execute({ method: 'POST', path: 'vc/v1/rooms/search', body: { keyword: 'A' } }, ctx)).ok, true);
+  assert.equal(api.isConcurrencySafe({ method: 'POST', path: 'calendar/v4/freebusy/list' }), true);
+  assert.equal(api.isConcurrencySafe({ method: 'POST', path: 'task/v2/tasks' }), false);
+
+  // Writes throw DSH-native Error with session_read_only
+  await assertToolError(im.execute({ action: 'send', chatId: 'oc_1', content: 'hi' }, ctx), 'session_read_only');
+  await assertToolError(im.execute({ action: 'recall', messageId: 'om_1' }, ctx), 'session_read_only');
+  await assertToolError(docs.execute({ action: 'create', title: 'x', content: 'y' }, ctx), 'session_read_only');
+  await assertToolError(docs.execute({ action: 'mkdir', name: 'dir' }, ctx), 'session_read_only');
+  await assertToolError(api.execute({ method: 'POST', path: 'task/v2/tasks', body: {} }, ctx), 'session_read_only');
+  await assertToolError(api.execute({ method: 'POST', path: 'calendar/v4/calendars/cal1/events', body: {} }, ctx), 'session_read_only');
+  await assertToolError(api.execute({ method: 'POST', path: 'bitable/v1/apps/app1/tables/tbl1/records', body: {} }, ctx), 'session_read_only');
+  }
+
+  {
+  const ws = await mkdtemp(join(tmpdir(), 'feishu-im-d4-'));
+  const requests = [];
+  let resourceGets = 0;
+  const tracker = createFakeAvatarTracker({
+    suspended: new Map([['oc_src', { suspendedAt: 9000, suspendReason: 'owner_takeover' }]]),
+  });
+  const core = createMockCore({
+    imResource: async () => {
+      resourceGets += 1;
+      return Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 1, 2, 3, 4]);
+    },
+    request: async (req) => {
+      requests.push(req);
+      if (req.path === '/open-apis/docs_ai/v1/documents') return { data: { document: { document_id: 'dox_1' } } };
+      return { data: { items: [] } };
+    },
+  });
+  const tools = createFeishuTools({ core, avatarSendTracker: tracker });
+  const docs = tools.find((t) => t.name === 'feishu_docs');
+  const im = tools.find((t) => t.name === 'feishu_im');
+  const contact = tools.find((t) => t.name === 'feishu_contact');
+  const roDocs = createFeishuTools({ core, harness: { sandboxModeOf: () => 'read-only' }, avatarSendTracker: tracker }).find((t) => t.name === 'feishu_docs');
+  const ctx = { agent: { session: { id: 'sess_av', header: { cwd: ws } } } };
+
+  try {
+    // Suspended auto turn: docs remote writes + download + im.download_file all blocked with 0 HTTP calls & preflight:false
+    for (const actionArgs of [
+      { action: 'create', title: 'T', content: 'C' },
+      { action: 'update', doc: 'dox_1', command: 'append', content: 'X' },
+      { action: 'mkdir', name: 'dir' },
+      { action: 'delete', target: 'file:f1', confirm: true },
+      { action: 'download', target: 'file:f1', localPath: 'doc.bin' },
+    ]) {
+      const res = await docs.execute(actionArgs, ctx);
+      assert.equal(res.blocked, true, `docs.${actionArgs.action} should be blocked`);
+      assert.equal(res.reason, 'owner_takeover');
+    }
+    const dlBlocked = await im.execute({ action: 'download_file', messageId: 'om_1', fileKey: 'fk_1', savePath: 'att.bin' }, ctx);
+    assert.equal(dlBlocked.blocked, true);
+    assert.equal(dlBlocked.reason, 'owner_takeover');
+    assert.equal(requests.length, 0);
+    assert.equal(resourceGets, 0);
+    assert.ok(tracker.guardCalls.every((g) => g.preflight === false), 'D4 checks must be in-memory (preflight: false)');
+
+    // Read-only sandbox error precedence preserved
+    await assertToolError(roDocs.execute({ action: 'create', title: 'T', content: 'C' }, ctx), 'session_read_only');
+    await assertToolError(roDocs.execute({ action: 'download', target: 'file:f1', localPath: 'doc.bin' }, ctx), 'read_only_sandbox');
+
+    // Reads stay allowed while suspended
+    assert.equal((await docs.execute({ action: 'list' }, ctx)).ok, true);
+    assert.equal((await im.execute({ action: 'chats' }, ctx)).ok, true);
+    assert.equal((await im.execute({ action: 'read_image', messageId: 'om_1', fileKey: 'img_1' }, ctx)).ok, true);
+    assert.equal((await contact.execute({ action: 'me' }, ctx)).ok, true);
+
+    // Manual turn allowed while suspended
+    tracker.setManual('sess_av', true);
+    assert.equal((await docs.execute({ action: 'create', title: 'M', content: 'ok' }, ctx)).ok, true);
+    assert.equal((await im.execute({ action: 'download_file', messageId: 'om_1', fileKey: 'fk_1', savePath: 'manual.bin' }, ctx)).ok, true);
+
+    // Active auto turn allowed with zero IM preflight calls
+    tracker.setManual('sess_av', false);
+    tracker.setSuspended('oc_src', null);
+    assert.equal((await docs.execute({ action: 'create', title: 'A', content: 'ok' }, ctx)).ok, true);
+    assert.equal((await docs.execute({ action: 'download', target: 'file:f1', localPath: 'active.bin' }, ctx)).ok, true);
+    assert.ok(tracker.guardCalls.every((g) => g.preflight === false));
+  } finally {
+    await rm(ws, { recursive: true, force: true });
+  }
+  }
+
+  {
+  const ws = await mkdtemp(join(tmpdir(), 'feishu-im-uat-'));
+  const seen = [];
+  const core = createMockCore({
+    imCreate: (p, opts) => {
+      seen.push({ op: 'imCreate', identity: opts.identity, params: p.params, data: p.data });
+      return { code: 0, data: { message_id: 'om_u1', chat_id: p.data.receive_id } };
+    },
+    imResource: async (_p, opts) => {
+      seen.push({ op: 'imResource', identity: opts.identity });
+      return Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 1, 2, 3, 4]);
+    },
+    request: async (req) => {
+      seen.push({ op: 'request', path: req.path, identity: req.identity });
+      if (req.path === '/open-apis/contact/v3/users/batch_get_id') {
+        return { data: { user_list: [{ user_id: 'ou_1', email: 'a@b.com' }] } };
+      }
+      if (req.path === '/open-apis/im/v1/messages' && req.params?.container_id === 'oc_err_scope') {
+        throw new FeishuError({ type: 'permission', subtype: 'user_scope_missing', code: 99991679, message: 'missing scope' });
+      }
+      return { data: { items: [] } };
+    },
+  });
+  core.configStore.app.adminOpenId = 'ou_manual_admin';
+
+  const tools = createFeishuTools({ core });
+  const im = tools.find((t) => t.name === 'feishu_im');
+  const docs = tools.find((t) => t.name === 'feishu_docs');
+  const contact = tools.find((t) => t.name === 'feishu_contact');
+  const api = tools.find((t) => t.name === 'feishu_api');
+  const ctx = { agent: { session: { id: 'sess_biz', header: { cwd: ws } } } };
+
+  try {
+    // 1. All 4 tools default to 'user' when identity omitted or 'auto'
+    assert.equal((await im.execute({ action: 'send', chatId: 'oc_1', content: 'hi' }, ctx)).identity, 'user');
+    assert.equal((await im.execute({ action: 'recall', messageId: 'om_1' }, ctx)).identity, 'user');
+    assert.equal((await im.execute({ action: 'react', messageId: 'om_1', emoji: 'DONE' }, ctx)).identity, 'user');
+    assert.equal((await im.execute({ action: 'unreact', messageId: 'om_1', reactionId: 'r_1' }, ctx)).identity, 'user');
+    assert.equal((await im.execute({ action: 'read_image', messageId: 'om_1', fileKey: 'img_1' }, ctx)).identity, 'user');
+    assert.equal((await im.execute({ action: 'download_file', messageId: 'om_1', fileKey: 'f_1', savePath: 'd.bin' }, ctx)).identity, 'user');
+    assert.equal((await docs.execute({ action: 'list' }, ctx)).identity, 'user');
+    assert.equal((await contact.execute({ action: 'lookup', emails: ['a@b.com'] }, ctx)).identity, 'user');
+    assert.equal((await api.execute({ method: 'GET', path: 'calendar/v4/calendars' }, ctx)).identity, 'user');
+
+    // Pure helpers match runtime behavior
+    assert.equal(resolveErrorIdentity('auto'), 'user');
+    assert.equal(resolveErrorIdentity(undefined), 'user');
+    assert.equal(resolveErrorIdentity('bot'), 'bot');
+    assert.equal(resolveErrorIdentity('bot', { requireUser: true }), 'user');
+    assert.equal(resolveActionIdentity(core, 'auto'), 'user');
+
+    // 2. When UAT is authorized, im.send(identity="bot") without target defaults to userAuth openId ('ou_me')
+    seen.length = 0;
+    const botAutoAuth = await im.execute({ action: 'send', identity: 'bot', content: '通知主人' }, ctx);
+    assert.equal(botAutoAuth.ok, true);
+    assert.equal(botAutoAuth.identity, 'bot');
+    assert.deepEqual(seen.at(-1).params, { receive_id_type: 'open_id' });
+    assert.equal(seen.at(-1).data.receive_id, 'ou_me');
+
+    // 3. When UAT is unauthorized: zero silent fallback to bot -> user_not_authorized with 0 HTTP calls
+    core.setUserAuthorized(false);
+    seen.length = 0;
+    await assertToolError(im.execute({ action: 'send', chatId: 'oc_1', content: 'hi' }, ctx), 'user_not_authorized');
+    await assertToolError(im.execute({ action: 'history', chatId: 'oc_1' }, ctx), 'user_not_authorized');
+    await assertToolError(im.execute({ action: 'read_image', messageId: 'om_1', fileKey: 'img_1' }, ctx), 'user_not_authorized');
+    await assertToolError(docs.execute({ action: 'list' }, ctx), 'user_not_authorized');
+    await assertToolError(contact.execute({ action: 'lookup', emails: ['a@b.com'] }, ctx), 'user_not_authorized');
+    await assertToolError(contact.execute({ action: 'get', userId: 'ou_1' }, ctx), 'user_not_authorized');
+    await assertToolError(api.execute({ method: 'GET', path: 'calendar/v4/calendars' }, ctx), 'user_not_authorized');
+    assert.equal(seen.length, 0, 'unauthorized UAT must fail fast without firing HTTP requests');
+
+    // 4. Explicit identity="bot" still succeeds when UAT unauthorized; defaults target to manual adminOpenId
+    const botManual = await im.execute({ action: 'send', identity: 'bot', content: '手动管理员通知' }, ctx);
+    assert.equal(botManual.ok, true);
+    assert.equal(seen.at(-1).data.receive_id, 'ou_manual_admin');
+    assert.equal((await contact.execute({ action: 'lookup', identity: 'bot', emails: ['a@b.com'] }, ctx)).identity, 'bot');
+    assert.equal((await api.execute({ identity: 'bot', method: 'GET', path: 'bot/v3/info' }, ctx)).identity, 'bot');
+    assert.equal((await im.execute({ identity: 'bot', action: 'read_image', messageId: 'om_1', fileKey: 'img_1' }, ctx)).identity, 'bot');
+
+    // Prefer core.resolveAdminOpenId() when provided
+    core.resolveAdminOpenId = () => 'ou_core_resolved';
+    await im.execute({ action: 'send', identity: 'bot', content: 'via core' }, ctx);
+    assert.equal(seen.at(-1).data.receive_id, 'ou_core_resolved');
+
+    // Missing adminOpenId with identity="bot" and no target -> missing_target
+    core.resolveAdminOpenId = () => '';
+    core.configStore.app.adminOpenId = '';
+    await assertToolError(im.execute({ action: 'send', identity: 'bot', content: 'no admin' }, ctx), 'missing_target');
+
+    // User-only actions still reject explicit identity="bot"
+    await assertToolError(im.execute({ action: 'search', identity: 'bot', query: 'x' }, ctx), 'user_identity_required');
+    await assertToolError(contact.execute({ action: 'me', identity: 'bot' }, ctx), 'user_identity_required');
+    await assertToolError(docs.execute({ action: 'search', identity: 'bot', query: 'x' }, ctx), 'user_identity_required');
+
+    // Error envelope on im.history with 99991679 uses user identity (no admin consoleUrl leak)
+    core.setUserAuthorized(true);
+    await assert.rejects(
+      im.execute({ action: 'history', chatId: 'oc_err_scope' }, ctx),
+      (err) => err.code === 'user_scope_missing' && !err.envelope?.error?.consoleUrl,
+    );
+
+    // docs.upload omits autoGranted & does not touch drive permissions API
+    const upFile = join(ws, 'up.txt');
+    await writeFile(upFile, 'hello');
+    seen.length = 0;
+    const upRes = await docs.execute({ action: 'upload', localPath: upFile, identity: 'bot' }, ctx);
+    assert.equal(upRes.autoGranted, undefined);
+    assert.ok(!seen.some((s) => s.path?.includes('/drive/v1/permissions/')));
+  } finally {
+    await rm(ws, { recursive: true, force: true });
+  }
+  }
+});
+
+test('feishu_control: bidirectional isolation, all 29 actions, guards, and validation', async () => {
+  {
+  const core = createMockCore();
+  const entries = new Map();
+  const fakeRegistry = {
+    register(tool, opts) {
+      entries.set(tool.name, { tool, when: opts?.when });
+      return () => entries.delete(tool.name);
+    },
+  };
+  const tracker = createFakeAvatarTracker({ sessionMap: { sess_avatar: 'oc_av' } });
+  const isControlAgent = (agent) => {
+    if (agent?.throwMe) throw new Error('boom');
+    return agent?.preset === 'feishu-control';
+  };
+  const controlDeps = {
+    getSystemStatus: async () => ({ ready: true }),
+  };
+
+  const registered = registerFeishuTools(fakeRegistry, {
+    core,
+    avatarSendTracker: tracker,
+    controlDeps,
+    isControlAgent,
+  });
+  assert.deepEqual(
+    registered.map((t) => t.name),
+    ['feishu_contact', 'feishu_im', 'feishu_docs', 'feishu_api', 'feishu_control'],
+  );
+
+  const bizAgent = { preset: 'standard', session: { id: 'sess_biz' } };
+  const ctrlAgent = { preset: 'feishu-control', session: { id: 'sess_ctrl' } };
+  const avatarSpoofAgent = { preset: 'feishu-control', session: { id: 'sess_avatar' } };
+  const throwingAgent = { throwMe: true, session: { id: 'sess_err' } };
+
+  // Normal business session: 4 business tools visible, feishu_control hidden
+  for (const name of ['feishu_contact', 'feishu_im', 'feishu_docs', 'feishu_api']) {
+    assert.equal(entries.get(name).when({ agent: bizAgent }), true);
+    assert.equal(entries.get(name).when({ agent: ctrlAgent }), false);
+    assert.equal(entries.get(name).when({ agent: avatarSpoofAgent }), true);
+    assert.equal(entries.get(name).when({ agent: throwingAgent }), true, 'throwing predicate must fail safely');
+    assert.equal(entries.get(name).when(), true, 'zero-arg when() compatibility');
+  }
+  assert.equal(entries.get('feishu_control').when({ agent: bizAgent }), false);
+  assert.equal(entries.get('feishu_control').when({ agent: ctrlAgent }), true);
+  assert.equal(entries.get('feishu_control').when({ agent: avatarSpoofAgent }), false, 'Avatar session must NEVER see feishu_control');
+  assert.equal(entries.get('feishu_control').when({ agent: throwingAgent }), false);
+
+  // Unconfigured app: business tools hidden, feishu_control STILL visible on Web control sessions
+  core.configStore.app = null;
+  assert.equal(entries.get('feishu_im').when({ agent: bizAgent }), false);
+  assert.equal(entries.get('feishu_control').when({ agent: ctrlAgent }), true);
+  core.configStore.app = { appId: 'cli_t1', brand: 'feishu' };
+
+  // Runtime defense-in-depth execute guards
+  for (const name of ['feishu_contact', 'feishu_im', 'feishu_docs', 'feishu_api']) {
+    await assertToolError(
+      entries.get(name).tool.execute({ action: 'me', path: 'bot/v3/info' }, { agent: ctrlAgent }),
+      'tool_not_available_in_control_session',
+    );
+  }
+  await assertToolError(
+    entries.get('feishu_control').tool.execute({ action: 'system_status' }, { agent: bizAgent }),
+    'control_preset_required',
+  );
+  await assertToolError(
+    entries.get('feishu_control').tool.execute({ action: 'system_status' }, { agent: avatarSpoofAgent }),
+    'control_preset_required',
+  );
+  const okCtrl = await entries.get('feishu_control').tool.execute({ action: 'system_status' }, { agent: ctrlAgent });
+  assert.equal(okCtrl.ok, true);
+  assert.equal(okCtrl.ready, true);
+
+  registered.dispose();
+  assert.equal(entries.size, 0);
+  }
+
+  {
+  const calls = [];
+  const svc = {
+    listSessions: async (opts) => { calls.push(['listSessions', opts]); return [{ sessionId: 's1' }]; },
+    getSessionState: async (sid) => { calls.push(['getSessionState', sid]); return { running: false }; },
+    fetchCatalogs: async () => { calls.push(['fetchCatalogs']); return { agentPresets: [{ id: 'standard' }] }; },
+    createBusinessSession: async (opts) => { calls.push(['createBusinessSession', opts]); return { sessionId: 's_new' }; },
+    focusSession: async (sid, opts) => {
+      calls.push(['focusSession', sid, opts]);
+      if (sid === 's_archived') throw Object.assign(new Error('session archived'), { code: 'session_archived' });
+      if (sid === 's_invalid') throw Object.assign(new Error('invalid session'), { code: 'invalid_session' });
+      if (sid === 's_missing_us') throw Object.assign(new Error('missing session'), { code: 'session_not_found' });
+      if (sid === 's_missing_slash') throw Object.assign(new Error('missing session'), { code: 'session/not-found' });
+      return { activeSessionId: sid };
+    },
+    goHome: async () => { calls.push(['goHome']); return { activeSessionId: 'sess_ctrl_singleton' }; },
+    renameSession: async (sid, title) => { calls.push(['renameSession', sid, title]); return { title }; },
+    archiveSession: async (sid, opts) => {
+      calls.push(opts ? ['archiveSession', sid, opts] : ['archiveSession', sid]);
+      if (sid === 's_running') throw Object.assign(new Error('session active'), { code: 'workspace/session-active' });
+      return { archived: true };
+    },
+    unarchiveSession: async (sid) => { calls.push(['unarchiveSession', sid]); return { unarchived: true }; },
+    cancelSession: async (sid) => { calls.push(['cancelSession', sid]); return { cancelled: true }; },
+    promptSession: async (sid, text, opts) => { calls.push(['promptSession', sid, text, opts]); return { accepted: true }; },
+    updateSessionConfig: async (sid, patch) => { calls.push(['updateSessionConfig', sid, patch]); return { updated: true }; },
+    getSystemStatus: async () => { calls.push(['getSystemStatus']); return { admin: { openId: 'ou_1', source: 'user_auth' } }; },
+    probeAppHealth: async (opts) => { calls.push(['probeAppHealth', opts]); return { apiOk: true }; },
+    reconnectBot: async () => { calls.push(['reconnectBot']); return { state: 'connected' }; },
+    getBridgeStatus: () => ({ controlSessionId: 'sess_ctrl_singleton', activeSessionId: 's1' }),
+    updateBridgeConfig: async (patch) => { calls.push(['updateBridgeConfig', patch]); return { bridge: patch }; },
+    listSkills: async () => { calls.push(['listSkills']); return { bundled: [], custom: [], boundSkills: { avatarDefault: [] } }; },
+    bindSkills: async (patch) => { calls.push(['bindSkills', patch]); return { boundSkills: patch }; },
+    avatarStatus: async () => { calls.push(['avatarStatus']); return { enabled: true }; },
+    avatarUpdateConfig: async (patch) => { calls.push(['avatarUpdateConfig', patch]); return { config: patch }; },
+    avatarPoll: async () => { calls.push(['avatarPoll']); return { polledChats: 2 }; },
+    avatarFlush: async (cid) => { calls.push(['avatarFlush', cid]); return { dispatched: 1 }; },
+    avatarSuspend: async (target) => {
+      calls.push(['avatarSuspend', target]);
+      if (target.chatId === 'oc_removed') throw Object.assign(new Error('not configured'), { code: 'not_configured' });
+      return { suspended: true };
+    },
+    avatarResume: async (target) => { calls.push(['avatarResume', target]); return { resumed: true }; },
+    avatarResumeAll: async (opts) => { calls.push(['avatarResumeAll', opts]); return { resumedCount: 1 }; },
+    avatarDiscoverGroups: async (opts) => { calls.push(['avatarDiscoverGroups', opts]); return [{ chatId: 'oc_g1' }]; },
+    avatarAddGroup: async (opts) => { calls.push(['avatarAddGroup', opts]); return { added: true }; },
+    avatarUpdateGroup: async (cid, patch) => { calls.push(['avatarUpdateGroup', cid, patch]); return { updated: true }; },
+    avatarRemoveGroup: async (cid) => { calls.push(['avatarRemoveGroup', cid]); return { removed: true }; },
+    avatarUpdateChatWorker: async (cid, worker) => { calls.push(['avatarUpdateChatWorker', cid, worker]); return { worker }; },
+  };
+  let mode = 'workspace-write';
+  const ctrl = createControlTool({
+    controlService: svc,
+    harness: { sandboxModeOf: () => mode },
+    isControlAgent: (agent) => agent?.preset === 'feishu-control',
+  });
+  const ctx = { agent: { preset: 'feishu-control', session: { id: 'sess_ctrl_active' } } };
+
+  // Credential-destructive actions strictly absent from schema enum; bridgeDefault removed from schema
+  const enumActions = ctrl.parameters.properties.action.enum;
+  assert.equal(enumActions.length, 29);
+  for (const forbidden of ['app_clear', 'clear_app', 'user_revoke', 'revoke_user', 'app_register']) {
+    assert.ok(!enumActions.includes(forbidden));
+    await assertToolError(ctrl.execute({ action: forbidden }, ctx), 'invalid_enum');
+  }
+
+  // Read vs write concurrency flags
+  const readActions = ['session_list', 'session_state', 'catalogs', 'system_status', 'app_health', 'avatar_status', 'avatar_discover_groups', 'skill_list'];
+  for (const a of enumActions) {
+    assert.equal(ctrl.isConcurrencySafe({ action: a }), readActions.includes(a), `isConcurrencySafe mismatch for ${a}`);
+  }
+
+  // Read-only sandbox allows reads and blocks writes
+  mode = 'read-only';
+  assert.equal((await ctrl.execute({ action: 'session_list', query: 'dev', includeArchived: true, limit: 10 }, ctx)).ok, true);
+  assert.equal(calls.at(-1)[1].includeBlank, false);
+  assert.equal((await ctrl.execute({ action: 'session_list', includeBlank: true }, ctx)).ok, true);
+  assert.equal(calls.at(-1)[1].includeBlank, true);
+  assert.equal((await ctrl.execute({ action: 'session_state', sessionId: 's1' }, ctx)).ok, true);
+  assert.equal((await ctrl.execute({ action: 'catalogs' }, ctx)).ok, true);
+  assert.equal((await ctrl.execute({ action: 'system_status' }, ctx)).ok, true);
+  assert.equal((await ctrl.execute({ action: 'app_health', includeSendAsUser: false }, ctx)).ok, true);
+  assert.equal((await ctrl.execute({ action: 'avatar_status' }, ctx)).ok, true);
+  assert.equal((await ctrl.execute({ action: 'avatar_discover_groups', query: '研发', limit: 5 }, ctx)).ok, true);
+  assert.equal((await ctrl.execute({ action: 'skill_list' }, ctx)).ok, true);
+  await assertToolError(ctrl.execute({ action: 'session_create', title: 'X' }, ctx), 'session_read_only');
+  await assertToolError(ctrl.execute({ action: 'avatar_poll' }, ctx), 'session_read_only');
+  mode = 'workspace-write';
+
+  // Reserved preset blocked on all worker/preset endpoints
+  await assertToolError(ctrl.execute({ action: 'session_create', agentPreset: 'feishu-control' }, ctx), 'reserved_preset');
+  await assertToolError(ctrl.execute({ action: 'bridge_config', agentPreset: 'feishu-control' }, ctx), 'reserved_preset');
+  await assertToolError(ctrl.execute({ action: 'avatar_config', agentPreset: 'feishu-control' }, ctx), 'reserved_preset');
+  await assertToolError(ctrl.execute({ action: 'avatar_chat_worker', chatId: 'oc_1', worker: { agentPreset: 'feishu-control' } }, ctx), 'reserved_preset');
+
+  // Self-prompt & control-session archive guards
+  await assertToolError(ctrl.execute({ action: 'session_prompt', sessionId: 'sess_ctrl_active', prompt: 'loop' }, ctx), 'self_prompt_blocked');
+  await assertToolError(ctrl.execute({ action: 'session_prompt', sessionId: 'sess_ctrl_singleton', prompt: 'loop' }, ctx), 'self_prompt_blocked');
+  await assertToolError(ctrl.execute({ action: 'session_focus', home: true, prompt: 'loop' }, ctx), 'self_prompt_blocked');
+  await assertToolError(ctrl.execute({ action: 'session_focus', sessionId: 'sess_ctrl_singleton', prompt: 'loop' }, ctx), 'self_prompt_blocked');
+  await assertToolError(ctrl.execute({ action: 'session_archive', sessionId: 'sess_ctrl_singleton' }, ctx), 'cannot_archive_control_session');
+  await assertToolError(ctrl.execute({ action: 'session_archive', sessionId: 'sess_ctrl_active' }, ctx), 'cannot_archive_control_session');
+
+  // Delegated prompts all carry `feishu-bridge-ctrl-` requestId
+  await ctrl.execute({ action: 'session_create', title: '新任务', focus: true, initialPrompt: '开始', promptMode: 'steer' }, ctx);
+  const createCall = calls.at(-1);
+  assert.equal(createCall[0], 'createBusinessSession');
+  assert.equal(createCall[1].mode, 'steer');
+  assert.match(createCall[1].requestId, /^feishu-bridge-ctrl-/);
+
+  await ctrl.execute({ action: 'session_focus', sessionId: 's1', prompt: '继续', promptMode: 'queue' }, ctx);
+  assert.match(calls.at(-1)[2].requestId, /^feishu-bridge-ctrl-/);
+  assert.equal((await ctrl.execute({ action: 'session_focus', home: true }, ctx)).home, true);
+
+  const pr = await ctrl.execute({ action: 'session_prompt', sessionId: 's1', prompt: '查日志' }, ctx);
+  assert.match(pr.requestId, /^feishu-bridge-ctrl-/);
+  assert.equal(calls.at(-1)[3].requestId, pr.requestId);
+
+  // Remaining write actions
+  assert.equal((await ctrl.execute({ action: 'session_rename', sessionId: 's1', title: '改名' }, ctx)).ok, true);
+  assert.equal((await ctrl.execute({ action: 'session_archive', sessionId: 's1' }, ctx)).ok, true);
+  assert.equal((await ctrl.execute({ action: 'session_unarchive', sessionId: 's1' }, ctx)).ok, true);
+  assert.equal((await ctrl.execute({ action: 'session_cancel', sessionId: 's1' }, ctx)).ok, true);
+  assert.equal((await ctrl.execute({ action: 'session_config', sessionId: 's1', reasoningEffort: 'high' }, ctx)).ok, true);
+  assert.equal((await ctrl.execute({ action: 'app_reconnect' }, ctx)).ok, true);
+  assert.equal((await ctrl.execute({
+    action: 'bridge_config',
+    enabled: true,
+    clearModel: true,
+    busyMode: 'steer',
+    controlWorkspace: '/tmp/ctrl-ws',
+    controlTitle: '我的总控',
+    controlModel: { provider: 'openai', model: 'gpt-5' },
+    controlReasoningEffort: 'medium',
+    rebuildControl: true,
+  }, ctx)).ok, true);
+  assert.deepEqual(calls.at(-1)[1], {
+    enabled: true,
+    clearModel: true,
+    busyMode: 'steer',
+    controlWorkspace: '/tmp/ctrl-ws',
+    controlTitle: '我的总控',
+    controlModel: { provider: 'openai', model: 'gpt-5' },
+    controlReasoningEffort: 'medium',
+    rebuildControl: true,
+  });
+  assert.equal((await ctrl.execute({
+    action: 'bridge_config',
+    clearControlWorkspace: true,
+    clearControlTitle: true,
+    clearControlModel: true,
+    clearControlReasoningEffort: true,
+  }, ctx)).ok, true);
+  assert.deepEqual(calls.at(-1)[1], {
+    clearControlWorkspace: true,
+    clearControlTitle: true,
+    clearControlModel: true,
+    clearControlReasoningEffort: true,
+  });
+  await assertToolError(ctrl.execute({ action: 'bridge_config' }, ctx), 'missing_param');
+  assert.equal((await ctrl.execute({ action: 'avatar_config', directEnabled: true, clearModel: true, replyToBots: true }, ctx)).ok, true);
+  assert.equal('replyToBots' in calls.at(-1)[1], false, 'avatar_config must not forward phantom replyToBots');
+  await assertToolError(ctrl.execute({ action: 'avatar_config', replyToBots: true }, ctx), 'missing_param');
+  assert.equal((await ctrl.execute({ action: 'avatar_poll' }, ctx)).ok, true);
+  assert.equal((await ctrl.execute({ action: 'avatar_flush', chatId: 'oc_1' }, ctx)).ok, true);
+  assert.equal((await ctrl.execute({ action: 'avatar_suspend', chatId: 'oc_1' }, ctx)).ok, true);
+  await assertToolError(ctrl.execute({ action: 'avatar_suspend', chatId: 'oc_removed' }, ctx), 'not_configured');
+  assert.equal((await ctrl.execute({ action: 'avatar_resume', sessionId: 's_av' }, ctx)).ok, true);
+  assert.equal((await ctrl.execute({ action: 'avatar_resume_all', includeOwnerInitiated: true }, ctx)).ok, true);
+  assert.equal((await ctrl.execute({ action: 'avatar_add_group', chatId: 'oc_g1', groupMode: 'keyword', keywords: ['发布'], replyToBots: true }, ctx)).ok, true);
+  assert.equal(calls.at(-1)[1].mode, 'keyword');
+  assert.equal(calls.at(-1)[1].replyToBots, true);
+  assert.equal((await ctrl.execute({ action: 'avatar_update_group', chatId: 'oc_g1', groupMode: 'all', replyToBots: false, enabled: false }, ctx)).ok, true);
+  assert.deepEqual(calls.at(-1)[2], { mode: 'all', replyToBots: false });
+  await assertToolError(ctrl.execute({ action: 'avatar_update_group', chatId: 'oc_g1', enabled: false }, ctx), 'missing_param');
+  assert.equal((await ctrl.execute({ action: 'avatar_remove_group', chatId: 'oc_g1' }, ctx)).ok, true);
+  assert.equal((await ctrl.execute({ action: 'avatar_chat_worker', chatId: 'oc_1', worker: { reasoningEffort: 'low' } }, ctx)).ok, true);
+  assert.equal((await ctrl.execute({ action: 'avatar_chat_worker', chatId: 'oc_1', clearWorker: true }, ctx)).cleared, true);
+  assert.equal(calls.at(-1)[2], null);
+  const bindRes = await ctrl.execute({ action: 'skill_bind', avatarDefault: ['feishu-im-reply', 'feishu-docs'] }, ctx);
+  assert.equal(bindRes.ok, true);
+  assert.deepEqual(bindRes.boundSkills, { avatarDefault: ['feishu-im-reply', 'feishu-docs'] });
+  assert.deepEqual(calls.at(-1)[1], { avatarDefault: ['feishu-im-reply', 'feishu-docs'] });
+  await assertToolError(ctrl.execute({ action: 'skill_bind' }, ctx), 'missing_param');
+
+  // Error code mapping for session_archived, invalid_session, session_not_found, session/not-found, workspace/session-active
+  await assertToolError(ctrl.execute({ action: 'session_focus', sessionId: 's_archived' }, ctx), 'session_archived');
+  await assertToolError(ctrl.execute({ action: 'session_focus', sessionId: 's_invalid' }, ctx), 'invalid_session');
+  await assertToolError(ctrl.execute({ action: 'session_focus', sessionId: 's_missing_us' }, ctx), 'not_found');
+  await assertToolError(ctrl.execute({ action: 'session_focus', sessionId: 's_missing_slash' }, ctx), 'not_found');
+  await assertToolError(ctrl.execute({ action: 'session_archive', sessionId: 's_running' }, ctx), 'session_active');
+  assert.equal((await ctrl.execute({ action: 'session_archive', sessionId: 's1', stopActivity: true }, ctx)).ok, true);
+  assert.deepEqual(calls.at(-1), ['archiveSession', 's1', { stopActivity: true }]);
+
+  // Self-cancel guard, session_config strict validation & planMode, model object check, worker validation, discover limit clamp
+  await assertToolError(ctrl.execute({ action: 'session_cancel', sessionId: 'sess_ctrl_singleton' }, ctx), 'self_cancel_blocked');
+  await assertToolError(ctrl.execute({ action: 'session_cancel', sessionId: 'sess_ctrl_active' }, ctx), 'self_cancel_blocked');
+  await assertToolError(ctrl.execute({ action: 'session_config', sessionId: 's1', workspace: '/tmp/x' }, ctx), 'unsupported_param');
+  await assertToolError(ctrl.execute({ action: 'session_config', sessionId: 's1', agentPreset: 'coder', reasoningEffort: 'high' }, ctx), 'unsupported_param');
+  await assertToolError(ctrl.execute({ action: 'session_config', sessionId: 's1', model: { model: 'deepseek-chat' } }, ctx), 'bad_request');
+  await assertToolError(ctrl.execute({ action: 'session_config', sessionId: 's1', reasoningEffort: '' }, ctx), 'bad_request');
+  await assertToolError(ctrl.execute({ action: 'session_config', sessionId: 's1', permissionPreset: 'custom' }, ctx), 'bad_request');
+  await assertToolError(ctrl.execute({ action: 'session_config', sessionId: 'sess_ctrl_singleton', planMode: true }, ctx), 'bad_request');
+  assert.equal((await ctrl.execute({ action: 'session_config', sessionId: 's1', planMode: true }, ctx)).ok, true);
+  assert.deepEqual(calls.at(-1), ['updateSessionConfig', 's1', { planMode: true }]);
+  await assertToolError(ctrl.execute({ action: 'session_create', model: { provider: 'deepseek' } }, ctx), 'bad_request');
+  await assertToolError(ctrl.execute({ action: 'bridge_config', controlModel: {} }, ctx), 'bad_request');
+  await assertToolError(ctrl.execute({ action: 'avatar_config', model: { model: 'x' } }, ctx), 'bad_request');
+  await assertToolError(ctrl.execute({ action: 'avatar_chat_worker', chatId: 'oc_1', worker: {} }, ctx), 'missing_param');
+  await assertToolError(ctrl.execute({ action: 'avatar_chat_worker', chatId: 'oc_1', worker: { unknownKey: 1 } }, ctx), 'missing_param');
+  await assertToolError(ctrl.execute({ action: 'avatar_chat_worker', chatId: 'oc_1', worker: { model: { model: 'x' } } }, ctx), 'bad_request');
+  assert.equal((await ctrl.execute({ action: 'avatar_discover_groups', limit: 99 }, ctx)).ok, true);
+  assert.deepEqual(calls.at(-1), ['avatarDiscoverGroups', { limit: 50 }]);
+  }
 });

@@ -143,3 +143,60 @@ test('client: retries 429 rate limits, auto force-refreshes expired UAT, and pag
     await rm(dir, { recursive: true, force: true });
   }
 });
+
+test('client: defaults identity=auto strictly to user (UAT) with zero silent fallback to bot', async () => {
+  const dir = await mkdtemp(join(tmpdir(), 'feishu-im-cli-uat-'));
+  const creds = createMemoryCredentials();
+  const configStore = await new AppConfigStore({ path: join(dir, 'config.json'), credentials: creds }).load();
+  await configStore.saveApp({ appId: 'cli_u2', brand: 'feishu' }, { appSecret: 'sec_u2' });
+  const tokenStore = await new UserTokenStore({ path: join(dir, 'user-token.json'), credentials: creds }).load();
+  const userAuth = new UserAuthService({ configStore, tokenStore });
+
+  let sdkCalls = 0;
+  const client = new FeishuCoreClient({
+    configStore,
+    userAuth,
+    sdkFactory: () => ({
+      async request() {
+        sdkCalls += 1;
+        return { code: 0, data: { via: 'bot' } };
+      },
+    }),
+  });
+
+  try {
+    // Unauthorized UAT: resolveIdentity stays 'user' (never silently downgrades to 'bot')
+    assert.equal(userAuth.status().authorized, false);
+    assert.equal(client.resolveIdentity(), 'user');
+    assert.equal(client.resolveIdentity('auto'), 'user');
+    assert.equal(client.resolveIdentity('auto', { defaultIdentity: 'user' }), 'user');
+    assert.equal(client.resolveIdentity('auto', { defaultIdentity: 'bot' }), 'bot');
+    assert.equal(client.resolveIdentity('bot'), 'bot');
+
+    // Calling request with default/auto fails loudly with user_not_authorized + actionable hint
+    await assert.rejects(
+      () => client.request({ path: '/im/v1/messages' }),
+      (e) => e instanceof FeishuError
+        && e.type === 'auth'
+        && e.subtype === 'user_not_authorized'
+        && typeof e.hint === 'string'
+        && e.hint.includes('identity="bot"'),
+    );
+    assert.equal(sdkCalls, 0, 'unauthorized auto request must never touch SDK with bot token');
+
+    // Explicit identity='bot' continues to execute via TAT
+    const botRes = await client.request({ path: '/bot/v3/info', identity: 'bot' });
+    assert.equal(botRes.data.via, 'bot');
+    assert.equal(sdkCalls, 1);
+
+    // Missing userAuth instance also fails loudly with user_not_authorized
+    const noAuthClient = new FeishuCoreClient({ configStore, userAuth: null, sdkFactory: () => ({ async request() { return { code: 0 }; } }) });
+    await assert.rejects(
+      () => noAuthClient.request({ path: '/im/v1/messages' }),
+      (e) => e instanceof FeishuError && e.type === 'auth' && e.subtype === 'user_not_authorized',
+    );
+  } finally {
+    userAuth.dispose();
+    await rm(dir, { recursive: true, force: true });
+  }
+});

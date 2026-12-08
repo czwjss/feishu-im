@@ -4,7 +4,7 @@
  */
 import { FeishuError } from '../core/errors.js';
 import { assertWriteAllowed, parseFeishuResourceRef, renderToolResult } from './contract.js';
-import { autoGrantOwnerDrivePerm, resolveDocToken } from './docs-shared.js';
+import { resolveDocToken } from './docs-shared.js';
 
 const VALID_COMMANDS = new Set([
   'str_replace',
@@ -127,9 +127,8 @@ export async function executeOnlineDocAction({ core, args, env, identity, format
     }
 
     const docId = data.document?.document_id;
-    const autoGranted = await autoGrantOwnerDrivePerm(core, docId, 'docx', { identity, signal: env.signal });
     return renderToolResult(
-      { ok: true, action: 'create', identity, autoGranted, ...data },
+      { ok: true, action: 'create', identity, ...data },
       docId ? `已创建文档 ${docId}` : '文档创建任务已提交',
     );
   }

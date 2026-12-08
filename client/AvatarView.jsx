@@ -3,12 +3,10 @@ import { callRpc } from './rpc.js';
 import {
   Icon,
   Select,
-  SkillPicker,
   StatusChip,
   Switch,
   Tip,
   WorkerConfigFields,
-  buildAllSkillNames,
   countWorkerOverrides,
   draftToWorkerPayload,
   formatActiveTime,
@@ -29,17 +27,8 @@ function toWorkerForm(avatar) {
     pollSec: Math.round((avatar?.pollIntervalMs ?? 30_000) / 1000),
     debounceSec: Math.round((avatar?.debounceMs ?? 5_000) / 1000),
     maxWaitSec: Math.round((avatar?.maxWaitMs ?? 60_000) / 1000),
-    ownerCooldownSec: Math.round((avatar?.ownerCooldownMs ?? 120_000) / 1000),
     ...workerToDraft(avatar?.worker),
   };
-}
-
-function formatRemaining(untilMs, nowMs = Date.now()) {
-  if (!untilMs) return '';
-  const sec = Math.max(1, Math.ceil((untilMs - nowMs) / 1000));
-  const m = Math.floor(sec / 60);
-  const s = sec % 60;
-  return m > 0 ? `${m}分${s ? `${s}秒` : ''}` : `${s}秒`;
 }
 
 const GROUP_MODE_OPTIONS = [
@@ -48,22 +37,36 @@ const GROUP_MODE_OPTIONS = [
   { value: 'all', label: '全部消息' },
 ];
 
+const isOwnerInitiatedChat = (c) => c?.suspended === true && c?.suspendReason === 'owner_initiated';
+const isTakeoverSuspendedChat = (c) => c?.suspended === true && c?.suspendReason !== 'owner_initiated';
+
 export function AvatarView({ connection, snapshot, openSession, onRefresh, onNotify }) {
   const avatar = snapshot?.avatar ?? null;
-  const app = snapshot?.app ?? null;
   const catalogs = snapshot?.catalogs ?? { workspaces: [], models: [], defaultModel: null, permissionPresets: [], agentPresets: [] };
   const authorized = avatar?.authorized === true;
   const chats = avatar?.chats ?? [];
   const p2pChats = React.useMemo(() => chats.filter((c) => c.chatType !== 'group'), [chats]);
   const groupChats = React.useMemo(() => chats.filter((c) => c.chatType === 'group'), [chats]);
   const totalPending = chats.reduce((acc, c) => acc + (c.pendingCount || 0), 0);
-  const allSkillNames = React.useMemo(() => buildAllSkillNames(snapshot?.skills), [snapshot?.skills]);
-  const chatBoundSkills = app?.boundSkills?.chats ?? {};
+  // D2: `suspendedCount` counts only mid-conversation takeovers & manual pauses (never `owner_initiated`).
+  const suspendedCount = avatar?.suspendedCount
+    ?? chats.reduce((acc, c) => acc + (isTakeoverSuspendedChat(c) ? 1 : 0), 0);
+  const ownerInitiatedCount = avatar?.ownerInitiatedCount
+    ?? chats.reduce((acc, c) => acc + (isOwnerInitiatedChat(c) ? 1 : 0), 0);
+  const resumableSuspendedCount = chats.reduce(
+    (acc, c) => acc + (isTakeoverSuspendedChat(c) && c.configured !== false ? 1 : 0),
+    0,
+  );
+  const activeCount = chats.reduce((acc, c) => acc + (!c.suspended ? 1 : 0), 0);
+  const hasAnySuspended = suspendedCount > 0 || ownerInitiatedCount > 0;
 
   const [showAdvanced, setShowAdvanced] = React.useState(false);
+  const [statusFilter, setStatusFilter] = React.useState('all'); // all | active | suspended | owner_initiated
   const [form, setForm] = React.useState(() => toWorkerForm(avatar));
   const [dirty, setDirty] = React.useState(false);
 
+  const [showDirectList, setShowDirectList] = React.useState(false);
+  const [showGroupList, setShowGroupList] = React.useState(false);
   const [showAddGroup, setShowAddGroup] = React.useState(false);
   const [groupQuery, setGroupQuery] = React.useState('');
   const [candidates, setCandidates] = React.useState([]);
@@ -71,22 +74,21 @@ export function AvatarView({ connection, snapshot, openSession, onRefresh, onNot
   const [openWorkerId, setOpenWorkerId] = React.useState(null);
   const [workerDrafts, setWorkerDrafts] = React.useState({});
   const [busy, setBusy] = React.useState('');
-  const [nowMs, setNowMs] = React.useState(() => Date.now());
-
-  const hasActiveTakeover = React.useMemo(
-    () => chats.some((c) => c.ownerTakeoverUntil && c.ownerTakeoverUntil > nowMs),
-    [chats, nowMs],
-  );
 
   React.useEffect(() => {
-    setNowMs(Date.now());
-  }, [snapshot]);
+    if (statusFilter === 'suspended' && suspendedCount === 0) setStatusFilter('all');
+    else if (statusFilter === 'owner_initiated' && ownerInitiatedCount === 0) setStatusFilter('all');
+    else if (statusFilter === 'active' && !hasAnySuspended) setStatusFilter('all');
+  }, [statusFilter, suspendedCount, ownerInitiatedCount, hasAnySuspended]);
 
-  React.useEffect(() => {
-    if (!hasActiveTakeover) return undefined;
-    const timer = setInterval(() => setNowMs(Date.now()), 1000);
-    return () => clearInterval(timer);
-  }, [hasActiveTakeover]);
+  const applyStatusFilter = (list, filter) => {
+    if (filter === 'suspended') return list.filter(isTakeoverSuspendedChat);
+    if (filter === 'owner_initiated') return list.filter(isOwnerInitiatedChat);
+    if (filter === 'active') return list.filter((c) => !c.suspended);
+    return list;
+  };
+  const visibleP2pChats = applyStatusFilter(p2pChats, statusFilter);
+  const visibleGroupChats = applyStatusFilter(groupChats, statusFilter);
 
   React.useEffect(() => {
     if (!dirty && avatar) setForm(toWorkerForm(avatar));
@@ -123,7 +125,6 @@ export function AvatarView({ connection, snapshot, openSession, onRefresh, onNot
         pollIntervalMs: Math.max(5, Number(form.pollSec) || 30) * 1000,
         debounceMs: Math.max(0, Number.isFinite(Number(form.debounceSec)) ? Number(form.debounceSec) : 5) * 1000,
         maxWaitMs: Math.max(10, Number(form.maxWaitSec) || 60) * 1000,
-        ownerCooldownMs: Math.max(0, Number.isFinite(Number(form.ownerCooldownSec)) ? Number(form.ownerCooldownSec) : 120) * 1000,
         worker: w,
       });
       setDirty(false);
@@ -160,7 +161,7 @@ export function AvatarView({ connection, snapshot, openSession, onRefresh, onNot
   };
 
   const existingGroupIds = new Set(groupChats.map((c) => c.chatId));
-  const defaultWorkerFallbackModel = avatar?.worker?.model ?? app?.model ?? null;
+  const defaultWorkerFallbackModel = avatar?.worker?.model ?? null;
 
   const renderChatCard = (c) => {
     const isGroup = c.chatType === 'group';
@@ -170,12 +171,22 @@ export function AvatarView({ connection, snapshot, openSession, onRefresh, onNot
     const workerSummary = summarizeWorkerOverrides(c.worker, catalogs).join(' · ');
     const expanded = openWorkerId === c.chatId;
     const draft = workerDrafts[c.chatId] ?? workerToDraft(c.worker);
-    const ownerTakingOver = c.ownerTakeoverUntil > nowMs;
-    const activeLabel = c.lastDispatchAt
-      ? `上次处理 ${formatActiveTime(c.lastDispatchAt)}`
-      : (c.lastActivityAt
-        ? `最近活跃 ${formatActiveTime(c.lastActivityAt)}`
-        : (c.lastPollAt ? `已查 ${shortClock(c.lastPollAt)}` : '待轮询'));
+    const suspended = c.suspended === true;
+    const ownerInitiated = isOwnerInitiatedChat(c);
+    const chatConfigured = c.configured !== false;
+    const suspendReasonLabel = ownerInitiated
+      ? '本人发起'
+      : (c.suspendReason === 'manual' ? '手动挂起' : '本人接管');
+    const suspendTitle = ownerInitiated
+      ? `${c.suspendedAt ? `发起于 ${shortClock(c.suspendedAt)}，` : ''}由本人主动发起的新私聊，分身尚未介入，不计入接管提醒；不活跃超过 14 天将自动清理`
+      : (c.suspendedAt ? `挂起于 ${shortClock(c.suspendedAt)}（${suspendReasonLabel}），已停止监听` : undefined);
+    const activeLabel = suspended && c.suspendedAt
+      ? (ownerInitiated ? `本人发起 ${shortClock(c.suspendedAt)}` : `挂起于 ${shortClock(c.suspendedAt)}`)
+      : (c.lastDispatchAt
+        ? `上次处理 ${formatActiveTime(c.lastDispatchAt)}`
+        : (c.lastActivityAt
+          ? `最近活跃 ${formatActiveTime(c.lastActivityAt)}`
+          : (c.lastPollAt ? `已查 ${shortClock(c.lastPollAt)}` : '待轮询')));
 
     return (
       <article key={c.chatId} className="fim-chat-card" data-expanded={expanded ? 'true' : undefined}>
@@ -184,31 +195,22 @@ export function AvatarView({ connection, snapshot, openSession, onRefresh, onNot
             <span className="fim-chat-title" title={`${c.title || '未命名会话'}\n${c.chatId}`}>{c.title || '未命名会话'}</span>
           </div>
           <span className="fim-muted fim-chat-activity">{activeLabel}</span>
-          {ownerTakingOver && (
-            <span className="fim-chip fim-chip-sm" data-tone="warn">本人接管中 · 剩 {formatRemaining(c.ownerTakeoverUntil, nowMs)}</span>
+          {suspended && (
+            <span
+              className="fim-chip fim-chip-sm"
+              data-tone={ownerInitiated ? undefined : 'warn'}
+              title={suspendTitle}
+            >
+              {ownerInitiated ? '未接入 · 本人发起' : `已挂起 · ${suspendReasonLabel}`}
+            </span>
           )}
-          {c.pendingCount > 0 && (
+          {!suspended && c.pendingCount > 0 && (
             <span className="fim-chip fim-chip-sm" data-tone="brand">
               待派发 {c.pendingCount}{c.retryCount > 0 ? ` · 重试 ${c.retryCount}` : ''}
             </span>
           )}
 
           <div className="fim-row fim-chat-actions">
-            <SkillPicker
-              selected={chatBoundSkills[c.chatId] ?? []}
-              allSkills={allSkillNames}
-              disabled={!app}
-              saving={busy === `skill:${c.chatId}`}
-              onSave={(skills) => run(`skill:${c.chatId}`, async () => {
-                await callRpc(connection, 'skill.manage', {
-                  action: 'bind',
-                  chatId: c.chatId,
-                  chatSkills: skills,
-                });
-                onNotify('ok', '会话技能已更新');
-                await onRefresh();
-              })}
-            />
             <button
               type="button"
               className={`fim-btn fim-btn-sm ${expanded || overrideCount > 0 ? 'fim-btn-soft' : 'fim-btn-ghost'}`}
@@ -218,21 +220,43 @@ export function AvatarView({ connection, snapshot, openSession, onRefresh, onNot
               <Icon name="sliders" size={12} />
               <span>设置</span>
             </button>
-            {ownerTakingOver && (
+            {suspended ? (
               <button
                 type="button"
-                className="fim-btn fim-btn-sm fim-btn-soft"
-                disabled={busy === `resume:${c.chatId}`}
+                className={`fim-btn fim-btn-sm ${ownerInitiated ? 'fim-btn-soft' : 'fim-btn-primary'}`}
+                disabled={!chatConfigured || busy === `resume:${c.chatId}`}
+                title={!chatConfigured ? '请先开启上方「监听活跃私聊」后再恢复' : undefined}
                 onClick={() => run(`resume:${c.chatId}`, async () => {
                   await callRpc(connection, 'avatar.manage', { action: 'resume_chat', chatId: c.chatId });
-                  onNotify('ok', '已提前结束本人接管静默，恢复分身值守');
+                  onNotify(
+                    'ok',
+                    ownerInitiated
+                      ? '已开启分身监听，将从当前时刻起接收新消息并自动同步近期对话上下文'
+                      : '已解除挂起，将从当前时刻起恢复分身监听并自动同步近期对话上下文',
+                  );
                   await onRefresh();
                 })}
               >
-                恢复值守
+                {busy === `resume:${c.chatId}`
+                  ? (ownerInitiated ? '开启中…' : '恢复中…')
+                  : (ownerInitiated ? '开启监听' : '恢复监听')}
+              </button>
+            ) : (
+              <button
+                type="button"
+                className="fim-btn fim-btn-sm fim-btn-ghost"
+                disabled={!chatConfigured || busy === `suspend:${c.chatId}`}
+                title={!chatConfigured ? '请先开启上方「监听活跃私聊」' : '手动挂起该会话，暂停分身监听与自动回复'}
+                onClick={() => run(`suspend:${c.chatId}`, async () => {
+                  await callRpc(connection, 'avatar.manage', { action: 'suspend_chat', chatId: c.chatId });
+                  onNotify('ok', '已挂起该会话的分身监听');
+                  await onRefresh();
+                })}
+              >
+                {busy === `suspend:${c.chatId}` ? '挂起中…' : '挂起'}
               </button>
             )}
-            {c.pendingCount > 0 && (
+            {!suspended && c.pendingCount > 0 && (
               <button
                 type="button"
                 className="fim-btn fim-btn-sm fim-btn-primary"
@@ -341,7 +365,7 @@ export function AvatarView({ connection, snapshot, openSession, onRefresh, onNot
               <span className="fim-section-label">
                 <Icon name="sliders" size={12} />
                 <span>单会话 Worker 覆盖</span>
-                <Tip align="left" text="留空项自动继承上方「默认 Worker」或全局策略；模型/思考强度/权限档位会立即同步到当前分身会话" />
+                <Tip align="left" text="留空项自动继承上方分身「默认 Worker」或 DSH 默认；模型/思考强度/权限档位会立即同步到当前分身会话" />
               </span>
               {overrideCount > 0 && (
                 <button
@@ -433,6 +457,21 @@ export function AvatarView({ connection, snapshot, openSession, onRefresh, onNot
               <Icon name="refresh" size={12.5} className={busy === 'poll' ? 'fim-spin' : ''} />
               <span>{busy === 'poll' ? '轮询中…' : '立即轮询'}</span>
             </button>
+            {resumableSuspendedCount > 0 && (
+              <button
+                type="button"
+                className="fim-btn fim-btn-sm fim-btn-soft"
+                disabled={busy === 'resume-all'}
+                title="解除全部已挂起（本人接管/手动挂起）的受管会话，从当前时刻起恢复监听并自动同步近期上下文；不包含「本人发起」的私聊"
+                onClick={() => run('resume-all', async () => {
+                  const res = await callRpc(connection, 'avatar.manage', { action: 'resume_all' });
+                  onNotify('ok', `已恢复 ${res?.resumedCount ?? resumableSuspendedCount} 个挂起会话的监听`);
+                  await onRefresh();
+                })}
+              >
+                <span>{busy === 'resume-all' ? '恢复中…' : `全部恢复 (${resumableSuspendedCount})`}</span>
+              </button>
+            )}
             {totalPending > 0 && (
               <button
                 type="button"
@@ -478,7 +517,7 @@ export function AvatarView({ connection, snapshot, openSession, onRefresh, onNot
           <div className="fim-switch-card" data-active={avatar?.directEnabled === true ? 'true' : undefined}>
             <span className="fim-row" style={{ gap: 5, fontWeight: 560 }}>
               <span>监听活跃私聊</span>
-              <Tip text="按最近活跃时间自动发现私聊，从开启时刻起算；本人回复后直接拦住冲突发送，窗口内（默认 2 分钟）新消息暂存等待，若你持续回复则清空顺延，超时未回自动补接" />
+              <Tip text="按最近活跃时间自动发现私聊，从开启时刻起算；本人中途回复后自动挂起该会话并停止监听（需显式解除）；本人主动发起的新私聊记为「本人发起」，不计入接管提醒" />
             </span>
             <Switch
               checked={avatar?.directEnabled === true}
@@ -512,10 +551,6 @@ export function AvatarView({ connection, snapshot, openSession, onRefresh, onNot
                 <span className="fim-label">最长合批等待（秒）</span>
                 <input className="fim-input" type="number" min="10" max="300" value={form.maxWaitSec} onChange={(e) => set('maxWaitSec', e.target.value)} />
               </div>
-              <div className="fim-field">
-                <span className="fim-label">本人接管静默（秒）<Tip text="本人手动发消息后拦住冲突发送，并在该时长内暂存新消息（默认 120 秒 / 2 分钟）：继续发言会清空暂存并顺延窗口，超过该时长未回则由分身自动补接" /></span>
-                <input className="fim-input" type="number" min="0" max="3600" value={form.ownerCooldownSec} onChange={(e) => set('ownerCooldownSec', e.target.value)} />
-              </div>
             </div>
 
             <div className="fim-divider" />
@@ -523,7 +558,7 @@ export function AvatarView({ connection, snapshot, openSession, onRefresh, onNot
             <span className="fim-section-label">
               <Icon name="sliders" size={12} />
               <span>默认 Worker 配置</span>
-              <Tip align="left" text="对齐机器人策略的全部 5 项默认配置；留空则继承机器人策略或 DSH 默认" />
+              <Tip align="left" text="分身独立的 5 项默认 Worker 配置，与「遥控通道」完全解耦、互不继承；留空则跟随 DSH 默认" />
             </span>
 
             <WorkerConfigFields
@@ -531,8 +566,7 @@ export function AvatarView({ connection, snapshot, openSession, onRefresh, onNot
               draft={form}
               onChange={set}
               catalogs={catalogs}
-              fallbackModel={app?.model}
-              defaultLabel="跟随机器人默认"
+              defaultLabel="跟随 DSH 默认"
             />
 
             {dirty && (
@@ -549,59 +583,202 @@ export function AvatarView({ connection, snapshot, openSession, onRefresh, onNot
             )}
           </form>
         )}
-      </section>
-
-      {/* Monitored Direct Chats Card (Sorted by Activity) */}
-      <section className="fim-card">
-        <div className="fim-card-head">
-          <h2 className="fim-card-title">
-            <span className="fim-icon-badge" data-tone="ok"><Icon name="user" size={14.5} /></span>
-            <span>活跃私聊</span>
-            <span className="fim-chip fim-chip-sm">{p2pChats.length}</span>
-            <Tip align="left" text="按活跃度与最近处理时间倒序排列；开启「监听活跃私聊」后自动跟踪，每个联系人可单独覆盖 Worker 与技能" />
-          </h2>
-          <StatusChip tone={avatar?.directEnabled ? 'ok' : 'idle'}>
-            {avatar?.directEnabled ? '自动跟踪中' : '未开启'}
-          </StatusChip>
-        </div>
-
-        {p2pChats.length === 0 ? (
-          <div className="fim-empty">
-            <span className="fim-empty-icon"><Icon name="user" size={16} /></span>
-            <span>{avatar?.directEnabled ? '暂无活跃私聊记录，新消息到来后将按活跃度排在最前' : '开启上方「监听活跃私聊」后自动发现并跟踪私聊联系人'}</span>
-          </div>
-        ) : (
-          <div className="fim-chat-grid">
-            {p2pChats.map(renderChatCard)}
+        {hasAnySuspended && (
+          <div className="fim-row" style={{ gap: 6, marginTop: 10 }}>
+            <span className="fim-muted" style={{ fontSize: 12 }}>状态筛选：</span>
+            {[
+              { id: 'all', label: `全部 (${chats.length})` },
+              { id: 'active', label: `监听中 (${activeCount})` },
+              ...(suspendedCount > 0 ? [{ id: 'suspended', label: `已挂起 (${suspendedCount})` }] : []),
+              ...(ownerInitiatedCount > 0 ? [{ id: 'owner_initiated', label: `本人发起 (${ownerInitiatedCount})` }] : []),
+            ].map((tab) => (
+              <button
+                key={tab.id}
+                type="button"
+                className={`fim-btn fim-btn-sm ${statusFilter === tab.id ? 'fim-btn-soft' : 'fim-btn-ghost'}`}
+                onClick={() => {
+                  setStatusFilter(tab.id);
+                  if (tab.id !== 'all') {
+                    const hasDirectMatch = applyStatusFilter(p2pChats, tab.id).length > 0;
+                    const hasGroupMatch = applyStatusFilter(groupChats, tab.id).length > 0;
+                    if (hasDirectMatch) setShowDirectList(true);
+                    if (hasGroupMatch) setShowGroupList(true);
+                    if (!hasDirectMatch && !hasGroupMatch) {
+                      setShowDirectList(true);
+                      setShowGroupList(true);
+                    }
+                  }
+                }}
+              >
+                {tab.label}
+              </button>
+            ))}
           </div>
         )}
       </section>
 
-      {/* Monitored Group Chats Card (Sorted by Activity) */}
-      <section className="fim-card">
+      {/* Monitored Direct Chats Card (Sorted by Activity, collapsed by default) */}
+      <section className="fim-card" style={!showDirectList ? { padding: '14px 20px' } : undefined}>
         <div className="fim-card-head">
           <h2 className="fim-card-title">
-            <span className="fim-icon-badge"><Icon name="chat" size={14.5} /></span>
-            <span>关注群聊</span>
-            <span className="fim-chip fim-chip-sm">{groupChats.length}</span>
-            <Tip align="left" text="手动添加关注群（最多 20 个），按活跃度与最近处理时间倒序排列；支持逐群配置触发模式、专属技能与 Worker" />
+            <button
+              type="button"
+              aria-expanded={showDirectList}
+              onClick={() => setShowDirectList((v) => !v)}
+              style={{
+                display: 'inline-flex',
+                alignItems: 'center',
+                gap: 9,
+                padding: 0,
+                border: 0,
+                background: 'transparent',
+                color: 'inherit',
+                font: 'inherit',
+                letterSpacing: 'inherit',
+                cursor: 'pointer',
+              }}
+            >
+              <span className="fim-icon-badge" data-tone="ok"><Icon name="user" size={14.5} /></span>
+              <span>活跃私聊</span>
+              <span className="fim-chip fim-chip-sm">{p2pChats.length}</span>
+            </button>
+            <Tip align="left" text="按活跃度与最近处理时间倒序排列；开启「监听活跃私聊」后自动跟踪，每个联系人可单独覆盖 Worker 配置" />
           </h2>
           <button
             type="button"
-            className="fim-btn fim-btn-sm fim-btn-primary"
-            disabled={!authorized}
-            onClick={() => {
-              const next = !showAddGroup;
-              setShowAddGroup(next);
-              if (next && candidates.length === 0) searchGroups();
+            tabIndex={-1}
+            aria-label={showDirectList ? '收起活跃私聊' : '展开活跃私聊'}
+            onClick={() => setShowDirectList((v) => !v)}
+            style={{
+              flex: '1 1 8px',
+              alignSelf: 'stretch',
+              minHeight: 28,
+              padding: 0,
+              border: 0,
+              background: 'transparent',
+              cursor: 'pointer',
             }}
-          >
-            <Icon name={showAddGroup ? 'x' : 'plus'} size={13} />
-            <span>{showAddGroup ? '收起' : '添加关注群'}</span>
-          </button>
+          />
+          <div className="fim-row" style={{ gap: 8, flexShrink: 0 }}>
+            <StatusChip tone={avatar?.directEnabled ? 'ok' : 'idle'}>
+              {avatar?.directEnabled ? '自动跟踪中' : '未开启'}
+            </StatusChip>
+            <button
+              type="button"
+              tabIndex={-1}
+              className="fim-btn fim-btn-sm fim-btn-ghost fim-btn-icon"
+              aria-label={showDirectList ? '收起活跃私聊' : '展开活跃私聊'}
+              onClick={() => setShowDirectList((v) => !v)}
+            >
+              <Icon
+                name="chevronDown"
+                size={14}
+                style={{
+                  transition: 'transform 160ms ease',
+                  transform: showDirectList ? 'rotate(180deg)' : 'rotate(0deg)',
+                }}
+              />
+            </button>
+          </div>
         </div>
 
-        {showAddGroup && (
+        {showDirectList && (
+          visibleP2pChats.length === 0 ? (
+            <div className="fim-empty">
+              <span className="fim-empty-icon"><Icon name="user" size={16} /></span>
+              <span>
+                {p2pChats.length > 0
+                  ? '当前筛选条件下暂无私聊会话'
+                  : (avatar?.directEnabled ? '暂无活跃私聊记录，新消息到来后将按活跃度排在最前' : '开启上方「监听活跃私聊」后自动发现并跟踪私聊联系人')}
+              </span>
+            </div>
+          ) : (
+            <div className="fim-chat-grid">
+              {visibleP2pChats.map(renderChatCard)}
+            </div>
+          )
+        )}
+      </section>
+
+      {/* Monitored Group Chats Card (Sorted by Activity, collapsed by default) */}
+      <section className="fim-card" style={!showGroupList ? { padding: '14px 20px' } : undefined}>
+        <div className="fim-card-head">
+          <h2 className="fim-card-title">
+            <button
+              type="button"
+              aria-expanded={showGroupList}
+              onClick={() => setShowGroupList((v) => !v)}
+              style={{
+                display: 'inline-flex',
+                alignItems: 'center',
+                gap: 9,
+                padding: 0,
+                border: 0,
+                background: 'transparent',
+                color: 'inherit',
+                font: 'inherit',
+                letterSpacing: 'inherit',
+                cursor: 'pointer',
+              }}
+            >
+              <span className="fim-icon-badge"><Icon name="chat" size={14.5} /></span>
+              <span>关注群聊</span>
+              <span className="fim-chip fim-chip-sm">{groupChats.length}</span>
+            </button>
+            <Tip align="left" text="手动添加关注群（最多 20 个），按活跃度与最近处理时间倒序排列；支持逐群配置触发模式与 Worker 覆盖" />
+          </h2>
+          <button
+            type="button"
+            tabIndex={-1}
+            aria-label={showGroupList ? '收起关注群聊' : '展开关注群聊'}
+            onClick={() => setShowGroupList((v) => !v)}
+            style={{
+              flex: '1 1 8px',
+              alignSelf: 'stretch',
+              minHeight: 28,
+              padding: 0,
+              border: 0,
+              background: 'transparent',
+              cursor: 'pointer',
+            }}
+          />
+          <div className="fim-row" style={{ gap: 8, flexShrink: 0 }}>
+            <button
+              type="button"
+              className="fim-btn fim-btn-sm fim-btn-primary"
+              disabled={!authorized}
+              onClick={() => {
+                const next = showGroupList ? !showAddGroup : true;
+                if (!showGroupList) setShowGroupList(true);
+                setShowAddGroup(next);
+                if (next && candidates.length === 0) searchGroups();
+              }}
+            >
+              <Icon name={showGroupList && showAddGroup ? 'x' : 'plus'} size={13} />
+              <span>{showGroupList && showAddGroup ? '收起' : '添加关注群'}</span>
+            </button>
+            <button
+              type="button"
+              tabIndex={-1}
+              className="fim-btn fim-btn-sm fim-btn-ghost fim-btn-icon"
+              aria-label={showGroupList ? '收起关注群聊' : '展开关注群聊'}
+              onClick={() => setShowGroupList((v) => !v)}
+            >
+              <Icon
+                name="chevronDown"
+                size={14}
+                style={{
+                  transition: 'transform 160ms ease',
+                  transform: showGroupList ? 'rotate(180deg)' : 'rotate(0deg)',
+                }}
+              />
+            </button>
+          </div>
+        </div>
+
+        {showGroupList && (
+          <>
+            {showAddGroup && (
           <div className="fim-drawer">
             <form className="fim-row" onSubmit={searchGroups}>
               <div className="fim-input-wrap" style={{ flex: 1 }}>
@@ -652,15 +829,21 @@ export function AvatarView({ connection, snapshot, openSession, onRefresh, onNot
           </div>
         )}
 
-        {groupChats.length === 0 ? (
+        {visibleGroupChats.length === 0 ? (
           <div className="fim-empty">
             <span className="fim-empty-icon"><Icon name="chat" size={16} /></span>
-            <span>暂无关注群聊，点击右上角「添加关注群」搜索加入</span>
+            <span>
+              {groupChats.length > 0
+                ? '当前筛选条件下暂无关注群聊'
+                : '暂无关注群聊，点击右上角「添加关注群」搜索加入'}
+            </span>
           </div>
         ) : (
-          <div className="fim-chat-grid">
-            {groupChats.map(renderChatCard)}
-          </div>
+            <div className="fim-chat-grid">
+              {visibleGroupChats.map(renderChatCard)}
+            </div>
+          )}
+          </>
         )}
       </section>
     </div>

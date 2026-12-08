@@ -32,10 +32,17 @@ export const MIN_DOMAINS = Object.freeze([
   'im', 'docs', 'drive', 'wiki', 'markdown', 'contact',
 ]);
 
-/** Extra tenant scopes required by feishu-im beyond standard lark-cli domains. */
-export const PLUGIN_EXTRA_TENANT_SCOPES = Object.freeze([
+/** Minimal 9 tenant scopes required for the single-admin P2P Bot remote bridge. */
+export const BOT_MINIMAL_TENANT_SCOPES = Object.freeze([
   'cardkit:card:read',
   'cardkit:card:write',
+  'im:message',
+  'im:message.p2p_msg:readonly',
+  'im:message.reactions:write_only',
+  'im:message:readonly',
+  'im:message:send_as_bot',
+  'im:message:update',
+  'im:resource',
 ]);
 
 /** Extra user scopes required for long-lived OAuth refresh tokens. */
@@ -43,13 +50,7 @@ export const PLUGIN_EXTRA_USER_SCOPES = Object.freeze([
   'offline_access',
 ]);
 
-// Feishu VC permissions supported by the platform but missing from the lark-cli catalog.
-const VC_TENANT_SCOPE_ADDITIONS = Object.freeze([
-  'vc:meeting',
-  'vc:report:readonly',
-  'vc:room:readonly',
-]);
-
+// Feishu VC user permissions supported by the platform but missing from the lark-cli catalog.
 const VC_USER_SCOPE_ADDITIONS = Object.freeze([
   'vc:meeting',
   'vc:record',
@@ -59,11 +60,9 @@ const VC_USER_SCOPE_ADDITIONS = Object.freeze([
 /** Scope withheld from default batch user-grant when tenant review avoidance is desired. */
 export const SENSITIVE_USER_SCOPE = 'im:message.send_as_user';
 
-/** Baseline events and callbacks required for the Bot connector. */
+/** Baseline events and callbacks required for the single-admin P2P Bot remote bridge. */
 export const REQUIRED_TENANT_EVENTS = Object.freeze([
   'im.message.receive_v1',
-  'im.message.reaction.created_v1',
-  'application.bot.menu_v6',
 ]);
 
 export const REQUIRED_CALLBACKS = Object.freeze([
@@ -104,12 +103,11 @@ export function normalizeCatalog(raw) {
     if (!isStringArray(tenant) || !isStringArray(user)) {
       throw new Error(`Invalid scope entry for domain "${key}"`);
     }
-    const tenantScopes = key === 'vc' ? [...tenant, ...VC_TENANT_SCOPE_ADDITIONS] : tenant;
     const userScopes = key === 'vc' ? [...user, ...VC_USER_SCOPE_ADDITIONS] : user;
     domains[key] = Object.freeze({
       zh: typeof entry.zh === 'string' ? entry.zh : (entry.i18n_name?.zh_cn ?? key),
       desc: typeof entry.desc === 'string' ? entry.desc : (entry.i18n_desc?.zh_cn ?? ''),
-      t: Object.freeze([...new Set(tenantScopes)].sort()),
+      t: Object.freeze([...new Set(tenant)].sort()),
       u: Object.freeze([...new Set(userScopes)].sort()),
     });
   }
@@ -193,13 +191,14 @@ export function buildRegisterAddons({
   catalog = loadOfflineScopesSnapshot(),
 } = {}) {
   const pickedDomains = resolveDomainsForPreset({ preset, domains, catalog });
-  const tenantSet = new Set([...PLUGIN_EXTRA_TENANT_SCOPES, ...extraTenantScopes]);
+  // Bot (Tenant) manifest stays strictly minimal (9 core P2P bridge scopes); all 21-domain
+  // business capabilities execute under User (UAT) identity.
+  const tenantSet = new Set([...BOT_MINIMAL_TENANT_SCOPES, ...extraTenantScopes]);
   const userSet = new Set([...PLUGIN_EXTRA_USER_SCOPES, ...extraUserScopes]);
 
   for (const dom of pickedDomains) {
     const info = catalog.domains[dom];
     if (!info) continue;
-    for (const s of info.t) tenantSet.add(s);
     for (const s of info.u) userSet.add(s);
   }
 

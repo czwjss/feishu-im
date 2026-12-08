@@ -18,16 +18,16 @@
 
 ### 按地点列候选
 
-用应用身份查询会议室层级。先查根层，从 `data.items` 取得下一级的 `room_level_id`，再将它传回同一接口，逐层定位城市、楼宇和楼层。
+优先使用上方的 `vc/v1/rooms/search`（用户身份）。若必须按层级列候选，先以 `user` 身份查询会议室层级；若接口提示仅支持应用身份且应用已手动开通 `vc:room:readonly`，再显式改用 `identity="bot"`。先查根层，从 `data.items` 取得下一级的 `room_level_id`，再将它传回同一接口，逐层定位城市、楼宇和楼层。
 
 ```json
-{"identity":"bot","method":"GET","path":"vc/v1/room_levels","params":{"room_level_id":"<上一级层级 ID>"}}
+{"identity":"user","method":"GET","path":"vc/v1/room_levels","params":{"room_level_id":"<上一级层级 ID>"}}
 ```
 
 查根层时省略 `room_level_id`。确定目标层级后，用该层级列会议室。
 
 ```json
-{"identity":"bot","method":"GET","path":"vc/v1/rooms","params":{"room_level_id":"<目标层级 ID>"}}
+{"identity":"user","method":"GET","path":"vc/v1/rooms","params":{"room_level_id":"<目标层级 ID>"}}
 ```
 
 从 `data.rooms` 读取候选。有下一页时在 `params.page_token` 续查。同名楼层按城市和楼宇的完整路径匹配。已有 `room_id` 时，沿用已核对的地点信息，直接查忙闲。
@@ -38,7 +38,7 @@
 {"identity":"user","method":"POST","path":"calendar/v4/freebusy/list","body":{"room_id":"<room_id>","time_min":"<带时区的开始时间>","time_max":"<带时区的结束时间>"}}
 ```
 
-查会议室忙闲可用用户身份，也可用已获日历忙闲权限的应用身份。查询成功后，检查 `data.freebusy_list` 中是否有区间与目标时段重叠。有多个符合条件的会议室时，按用户给出的偏好筛选。仍无法唯一确定时，列出候选及其差异。没有空闲会议室时，给出已查到的可用候选时段或如实反馈无可用结果。
+查会议室忙闲默认使用用户身份（`identity="user"`）。查询成功后，检查 `data.freebusy_list` 中是否有区间与目标时段重叠。有多个符合条件的会议室时，按用户给出的偏好筛选。仍无法唯一确定时，列出候选及其差异。没有空闲会议室时，给出已查到的可用候选时段或如实反馈无可用结果。
 
 ## 3. 把会议室加入日程
 

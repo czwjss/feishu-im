@@ -13,8 +13,7 @@ description: 一句话说明该技能解决什么任务
 
 export function SkillsView({ connection, snapshot, onRefresh, onNotify }) {
   const skillData = snapshot?.skills ?? { bundled: [], custom: [], customDir: '~/.dsh/feishu-skills' };
-  const app = snapshot?.app ?? null;
-  const boundSkills = app?.boundSkills ?? { default: [], chats: {} };
+  const boundSkills = snapshot?.boundSkills ?? { avatarDefault: [] };
 
   const [selected, setSelected] = React.useState(null);
   const [skillName, setSkillName] = React.useState('');
@@ -28,17 +27,15 @@ export function SkillsView({ connection, snapshot, onRefresh, onNotify }) {
   const [loadedSource, setLoadedSource] = React.useState('');
   const [confirmDelete, setConfirmDelete] = React.useState(false);
 
-  // Global default priority skills (per-chat skills live directly on each chat row)
-  const [defaultSkills, setDefaultSkills] = React.useState(boundSkills.default ?? []);
-  const [avatarDefaultSkills, setAvatarDefaultSkills] = React.useState(boundSkills.avatarDefault ?? boundSkills.default ?? []);
+  // Personal Avatar default priority skills (remote bridge uses pure native session context)
+  const [avatarDefault, setAvatarDefault] = React.useState(() => [...(boundSkills.avatarDefault ?? [])]);
   const [bindDirty, setBindDirty] = React.useState(false);
   const [busy, setBusy] = React.useState('');
 
   React.useEffect(() => {
     if (bindDirty) return;
-    setDefaultSkills(boundSkills.default ?? []);
-    setAvatarDefaultSkills(boundSkills.avatarDefault ?? boundSkills.default ?? []);
-  }, [app?.boundSkills, bindDirty]);
+    setAvatarDefault([...(boundSkills.avatarDefault ?? [])]);
+  }, [snapshot?.boundSkills, bindDirty]);
 
   const dirtyFiles = React.useMemo(
     () => Object.keys(files).filter((f) => files[f] !== null && files[f] !== savedFiles[f]),
@@ -87,15 +84,15 @@ export function SkillsView({ connection, snapshot, onRefresh, onNotify }) {
     setConfirmDelete(false);
   };
 
-  const toggleDefaultSkill = (setSkills, name) => {
-    setSkills((prev) => (prev.includes(name) ? prev.filter((x) => x !== name) : [...prev, name]));
+  const toggleAvatarSkill = (name) => {
+    setAvatarDefault((prev) => (prev.includes(name) ? prev.filter((x) => x !== name) : [...prev, name]));
     setBindDirty(true);
   };
 
   const saveDefaultBindings = () => run('bind', async () => {
-    await callRpc(connection, 'skill.manage', { action: 'bind', defaultSkills, avatarDefaultSkills });
+    await callRpc(connection, 'skill.manage', { action: 'bind', avatarDefault });
     setBindDirty(false);
-    onNotify('ok', '全局优先技能已更新');
+    onNotify('ok', '个人分身默认技能已更新');
     await onRefresh();
   });
 
@@ -161,49 +158,45 @@ export function SkillsView({ connection, snapshot, onRefresh, onNotify }) {
           )}
         </section>
 
-        {/* Global Default Priority Skills */}
+        {/* Avatar Default Priority Skills */}
         <section className="fim-card" style={{ padding: 14, gap: 10 }}>
           <div className="fim-between">
             <span className="fim-section-label">
               <Icon name="sliders" size={12.5} />
-              <span>全局默认技能</span>
-              <Tip align="left" text="勾选的技能会加入对应会话的优先提示" />
+              <span>个人分身默认技能</span>
+              <Tip align="left" text="勾选的技能会作为个人分身自动回合的优先提示，未接入应用前也可预先配置" />
             </span>
           </div>
 
-          {[
-            { label: '机器人', skills: defaultSkills, setSkills: setDefaultSkills },
-            { label: '个人分身', skills: avatarDefaultSkills, setSkills: setAvatarDefaultSkills },
-          ].map(({ label, skills, setSkills }) => (
-            <div key={label} className="fim-field">
-              <span className="fim-label">{label}</span>
-              <div className="fim-row" style={{ gap: 6 }}>
-                {defaultSelectableSkills.map((name) => {
-                  const active = skills.includes(name);
-                  return (
-                    <button
-                      key={name}
-                      type="button"
-                      className="fim-tag"
-                      data-active={active}
-                      aria-pressed={active}
-                      disabled={!app || busy === 'bind'}
-                      onClick={() => toggleDefaultSkill(setSkills, name)}
-                    >
-                      {active && <Icon name="check" size={11.5} />}
-                      <span>{name}</span>
-                    </button>
-                  );
-                })}
-              </div>
-            </div>
-          ))}
+          <div className="fim-row" style={{ gap: 6 }}>
+            {defaultSelectableSkills.map((name) => {
+              const active = avatarDefault.includes(name);
+              return (
+                <button
+                  key={name}
+                  type="button"
+                  className="fim-tag"
+                  data-active={active}
+                  aria-pressed={active}
+                  disabled={busy === 'bind'}
+                  onClick={() => toggleAvatarSkill(name)}
+                >
+                  {active && <Icon name="check" size={11.5} />}
+                  <span>{name}</span>
+                </button>
+              );
+            })}
+          </div>
+
+          <span className="fim-muted" style={{ fontSize: 11.5, lineHeight: 1.45 }}>
+            遥控通道切入会话后直接使用目标会话原生上下文，不额外注入技能或提示词；内置与自定义技能仍可由 DSH 按需全局调用。
+          </span>
 
           {bindDirty && (
             <button
               type="button"
               className="fim-btn fim-btn-primary fim-btn-sm"
-              disabled={!app || busy === 'bind'}
+              disabled={busy === 'bind'}
               onClick={saveDefaultBindings}
             >
               <Icon name="save" size={12.5} />
