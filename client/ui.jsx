@@ -19,7 +19,6 @@ const ICON_PATHS = {
   bot: '<path d="M12 8V4H8"/><rect width="16" height="12" x="4" y="8" rx="2"/><path d="M2 14h2"/><path d="M20 14h2"/><path d="M15 13v2"/><path d="M9 13v2"/>',
   user: '<path d="M19 21v-2a4 4 0 0 0-4-4H9a4 4 0 0 0-4 4v2"/><circle cx="12" cy="7" r="4"/>',
   radio: '<path d="M4.9 19.1C1 15.2 1 8.8 4.9 4.9"/><path d="M7.8 16.2c-2.3-2.3-2.3-6.1 0-8.5"/><circle cx="12" cy="12" r="2"/><path d="M16.2 7.8c2.3 2.3 2.3 6.1 0 8.5"/><path d="M19.1 4.9C23 8.8 23 15.1 19.1 19"/>',
-  sparkles: '<path d="M9.937 15.5A2 2 0 0 0 8.5 14.063l-6.135-1.582a.5.5 0 0 1 0-.962L8.5 9.936A2 2 0 0 0 9.937 8.5l1.582-6.135a.5.5 0 0 1 .963 0L14.063 8.5A2 2 0 0 0 15.5 9.937l6.135 1.581a.5.5 0 0 1 0 .964L15.5 14.063a2 2 0 0 0-1.437 1.437l-1.582 6.135a.5.5 0 0 1-.963 0z"/>',
   qr: '<rect width="5" height="5" x="3" y="3" rx="1"/><rect width="5" height="5" x="16" y="3" rx="1"/><rect width="5" height="5" x="3" y="16" rx="1"/><path d="M21 16h-3a2 2 0 0 0-2 2v3"/><path d="M21 21v.01"/><path d="M12 7v3a2 2 0 0 1-2 2H7"/><path d="M3 12h.01"/><path d="M12 3h.01"/><path d="M12 16v.01"/><path d="M16 12h1"/><path d="M21 12v.01"/><path d="M12 21v-1"/>',
   shield: '<path d="M20 13c0 5-3.5 7.5-7.66 8.95a1 1 0 0 1-.67-.01C7.5 20.5 4 18 4 13V6a1 1 0 0 1 1-1c2 0 4.5-1.2 6.24-2.72a1.17 1.17 0 0 1 1.52 0C14.51 3.81 17 5 19 5a1 1 0 0 1 1 1z"/>',
   refresh: '<path d="M3 12a9 9 0 0 1 9-9 9.75 9.75 0 0 1 6.74 2.74L21 8"/><path d="M21 3v5h-5"/><path d="M21 12a9 9 0 0 1-9 9 9.75 9.75 0 0 1-6.74-2.74L3 16"/><path d="M8 16H3v5"/>',
@@ -118,7 +117,7 @@ export function Switch({ checked, onChange, disabled = false, size = 'md', label
 }
 
 /**
- * Inline segmented toggle for 2-3 mutually exclusive choices (e.g., queue/steer, all/allowlist).
+ * Inline segmented toggle for 2-3 mutually exclusive choices (e.g., queue/steer, feishu/lark).
  */
 export function Segmented({ value, options, onChange, disabled = false, ariaLabel }) {
   return (
@@ -203,10 +202,13 @@ export function Select({
 
   React.useEffect(() => {
     if (open && showSearch) {
-      setTimeout(() => searchRef.current?.focus?.(), 10);
-    } else if (!open) {
+      const timer = setTimeout(() => searchRef.current?.focus?.(), 10);
+      return () => clearTimeout(timer);
+    }
+    if (!open) {
       setQuery('');
     }
+    return undefined;
   }, [open, showSearch]);
 
   const filtered = React.useMemo(() => {
@@ -308,134 +310,6 @@ function buildWorkspaceOptions(workspaces = [], currentValue = '', defaultLabel 
     list.push({ value: cur, label: cur, meta: '自定义' });
   }
   return list;
-}
-
-export function buildAllSkillNames(skills) {
-  const set = new Set([
-    ...(skills?.bundled ?? []).map((s) => s.name),
-    ...(skills?.custom ?? []).map((s) => s.name),
-  ]);
-  return [...set].sort();
-}
-
-/**
- * Inline per-chat priority skill picker popover attached directly to a chat row.
- */
-export function SkillPicker({
-  selected = [],
-  allSkills = [],
-  disabled = false,
-  saving = false,
-  onSave,
-}) {
-  const [open, setOpen] = React.useState(false);
-  const [dir, setDir] = React.useState('down');
-  const [draft, setDraft] = React.useState(selected);
-  const wrapRef = React.useRef(null);
-
-  React.useEffect(() => {
-    if (!open) setDraft(selected);
-  }, [selected, open]);
-
-  React.useEffect(() => {
-    if (!open) return undefined;
-    const onDoc = (e) => {
-      if (wrapRef.current && !wrapRef.current.contains(e.target)) setOpen(false);
-    };
-    const onKey = (e) => { if (e.key === 'Escape') setOpen(false); };
-    document.addEventListener('mousedown', onDoc);
-    document.addEventListener('keydown', onKey);
-    return () => {
-      document.removeEventListener('mousedown', onDoc);
-      document.removeEventListener('keydown', onKey);
-    };
-  }, [open]);
-
-  const toggleOpen = () => {
-    if (disabled) return;
-    setOpen((prev) => {
-      if (!prev && wrapRef.current && typeof window !== 'undefined') {
-        const rect = wrapRef.current.getBoundingClientRect();
-        const below = window.innerHeight - rect.bottom;
-        setDir(below < 230 && rect.top > below ? 'up' : 'down');
-      }
-      return !prev;
-    });
-  };
-
-  const toggleItem = (name) => {
-    setDraft((prev) => (prev.includes(name) ? prev.filter((x) => x !== name) : [...prev, name]));
-  };
-
-  const dirty = draft.length !== selected.length || draft.some((x) => !selected.includes(x));
-  const count = selected.length;
-
-  return (
-    <div ref={wrapRef} className="fim-skill-pop-wrap">
-      <button
-        type="button"
-        className={`fim-btn fim-btn-sm ${count > 0 ? 'fim-btn-soft' : 'fim-btn-ghost'}`}
-        disabled={disabled}
-        onClick={toggleOpen}
-        title={count > 0 ? `专属技能：${selected.join(', ')}` : '为此会话配备专属优先技能'}
-      >
-        <Icon name="sparkles" size={12} />
-        <span>{count > 0 ? `技能 ${count}` : '技能'}</span>
-      </button>
-
-      {open && (
-        <div className="fim-skill-pop" data-dir={dir}>
-          <div className="fim-between">
-            <span className="fim-section-label">
-              <Icon name="sparkles" size={12} />
-              <span>该会话优先技能</span>
-            </span>
-            {draft.length > 0 && (
-              <button type="button" className="fim-btn fim-btn-sm fim-btn-ghost" onClick={() => setDraft([])}>
-                清空
-              </button>
-            )}
-          </div>
-          <div className="fim-row" style={{ gap: 6 }}>
-            {allSkills.length === 0 ? (
-              <span className="fim-muted">暂无可选技能</span>
-            ) : allSkills.map((name) => {
-              const active = draft.includes(name);
-              return (
-                <button
-                  key={name}
-                  type="button"
-                  className="fim-tag"
-                  data-active={active}
-                  onClick={() => toggleItem(name)}
-                >
-                  {active && <Icon name="check" size={11} />}
-                  <span>{name}</span>
-                </button>
-              );
-            })}
-          </div>
-          <div className="fim-between">
-            <span className="fim-muted" style={{ fontSize: 11 }}>与全局技能叠加生效</span>
-            <div className="fim-row" style={{ gap: 6 }}>
-              <button type="button" className="fim-btn fim-btn-sm fim-btn-ghost" onClick={() => setOpen(false)}>取消</button>
-              <button
-                type="button"
-                className="fim-btn fim-btn-sm fim-btn-primary"
-                disabled={!dirty || saving}
-                onClick={async () => {
-                  await onSave?.(draft);
-                  setOpen(false);
-                }}
-              >
-                {saving ? '保存中…' : '保存'}
-              </button>
-            </div>
-          </div>
-        </div>
-      )}
-    </div>
-  );
 }
 
 export function formatActiveTime(ms) {
@@ -557,7 +431,7 @@ function buildReasoningEffortOptions({ modelKey, catalogs = {}, fallbackModel = 
 
 /**
  * Unified 5-knob Worker / Session configuration grid (工作区 · 模型 · 思考强度 · 权限档位 · Agent 预设).
- * Shared across Bot policy, Bot per-chat override, Avatar default worker, and Avatar per-chat override.
+ * Shared across Bridge new-session default template, Avatar default worker, and Avatar per-chat override.
  */
 export function WorkerConfigFields({
   draft,
@@ -692,15 +566,26 @@ export function WorkerConfigFields({
  */
 export function CopyButton({ text, title = '复制' }) {
   const [copied, setCopied] = React.useState(false);
+  const timerRef = React.useRef(null);
+  React.useEffect(() => () => {
+    if (timerRef.current) clearTimeout(timerRef.current);
+  }, []);
   return (
     <button
       type="button"
       className="fim-btn fim-btn-ghost fim-btn-sm fim-btn-icon"
       title={copied ? '已复制' : title}
       onClick={() => {
-        navigator?.clipboard?.writeText?.(text).catch(() => {});
-        setCopied(true);
-        setTimeout(() => setCopied(false), 1500);
+        const write = navigator?.clipboard?.writeText?.(text);
+        if (!write || typeof write.then !== 'function') return;
+        write.then(() => {
+          setCopied(true);
+          if (timerRef.current) clearTimeout(timerRef.current);
+          timerRef.current = setTimeout(() => {
+            timerRef.current = null;
+            setCopied(false);
+          }, 1500);
+        }).catch(() => {});
       }}
     >
       <Icon name={copied ? 'check' : 'copy'} size={13} style={copied ? { color: 'var(--fim-ok)' } : undefined} />

@@ -1,7 +1,7 @@
 /**
  * Layer 4 · Management Console RPC handler, shared Control Service & DSH Host carrier registration.
  *
- * Exposes 9 grouped RPC methods over DSH's authenticated `/api/feishu-im` channel:
+ * Exposes 8 grouped RPC methods over DSH's authenticated `/api/feishu-im` channel:
  *   1. console.snapshot
  *   2. app.register   (begin | poll | cancel)
  *   3. app.update     (app credentials + optional adminOpenId | clear)
@@ -9,8 +9,7 @@
  *   5. app.health     (live bot/API probe + /page/launcher deep links)
  *   6. user.auth      (begin | poll | cancel | refresh | revoke)
  *   7. bridge.manage  (status | config | focus | home | create_session | ensure_control | archive_session | unarchive_session)
- *   8. skill.manage   (list | read | save | delete_file | delete | bind)
- *   9. avatar.manage  (status | config | poll | flush | discover | *_group | chat_worker | session_status | suspend_chat | resume_chat | resume_all)
+ *   8. avatar.manage  (status | config | poll | flush | discover | *_group | chat_worker | session_status | suspend_chat | resume_chat | resume_all)
  *
  * Also exposes:
  *   - `createControlService(...)` shared with the exclusive `feishu_control` tool (strictly omits `clearApp` & `revokeUserAuth`)
@@ -50,7 +49,6 @@ export const RPC_METHODS = Object.freeze({
   APP_HEALTH: 'app.health',
   USER_AUTH: 'user.auth',
   BRIDGE_MANAGE: 'bridge.manage',
-  SKILL_MANAGE: 'skill.manage',
   AVATAR_MANAGE: 'avatar.manage',
 });
 
@@ -63,6 +61,10 @@ const KNOWN_ERROR_CODES = new Set([
   'session_archived',
   'session_not_found',
   'self_prompt_blocked',
+  'invalid_session',
+  'app_not_configured',
+  'gateway/bad-request',
+  'session/not-found',
   'workspace/session-active',
   'session/model-unavailable',
 ]);
@@ -91,28 +93,43 @@ function stripNestedEffort(model) {
   return rest;
 }
 
+function assertValidPermissionPreset(value) {
+  if (cleanStr(value) === 'custom') {
+    throw codedError('bad-request', '"custom" 为只读派生状态，不能作为权限预设切换目标');
+  }
+}
+
 function summarizePresets() {
   const catalog = loadOfflineScopesSnapshot();
-  const defs = [
-    { id: SCOPE_PRESETS.ALL, label: '全量 21 域（推荐）', desc: '最小机器人遥控权限 + 官方 lark-cli 全量 21 域个人身份权限' },
-    { id: SCOPE_PRESETS.CORE, label: '核心 11 域', desc: '最小机器人遥控权限 + IM、文档、云盘、知识库、多维表格、日历、任务等高频个人权限' },
-    { id: SCOPE_PRESETS.MIN, label: '最小 6 域', desc: '最小机器人遥控权限 + IM、文档、云盘、知识库、Markdown、通讯录个人权限' },
-  ];
+  const withSend = buildRegisterAddons({ preset: SCOPE_PRESETS.ALL, includeSendAsUser: true, catalog });
+  const withoutSend = buildRegisterAddons({ preset: SCOPE_PRESETS.ALL, includeSendAsUser: false, catalog });
   return {
     catalogVersion: catalog.version,
     domainCount: Object.keys(catalog.domains).length,
-    items: defs.map((def) => {
-      const withSend = buildRegisterAddons({ preset: def.id, includeSendAsUser: true, catalog });
-      const withoutSend = buildRegisterAddons({ preset: def.id, includeSendAsUser: false, catalog });
-      return {
-        ...def,
+    items: [
+      {
+        id: SCOPE_PRESETS.QUICK,
+        label: '扫码速配（推荐）',
+        desc: '飞书平台默认模板（短二维码），忽略 send_as_user 开关；接入后可一键补开最小租户 + 全量 21 域个人身份权限',
+        ignoresSendAsUser: true,
+        tenantScopes: 0,
+        userScopes: 0,
+        userScopesWithoutSendAsUser: 0,
+        events: 0,
+        callbacks: 0,
+      },
+      {
+        id: SCOPE_PRESETS.ALL,
+        label: '全量 21 域',
+        desc: '最小机器人遥控权限 + 官方 lark-cli 全量 21 域个人身份权限',
+        ignoresSendAsUser: false,
         tenantScopes: withSend.scopes.tenant.length,
         userScopes: withSend.scopes.user.length,
         userScopesWithoutSendAsUser: withoutSend.scopes.user.length,
         events: withSend.events.items.tenant.length,
         callbacks: withSend.callbacks.items.length,
-      };
-    }),
+      },
+    ],
   };
 }
 
@@ -133,18 +150,28 @@ function buildAvatarSessionMap(avatar) {
 
 function normalizeSessions(rawSessions, {
   archivedIds = new Set(),
+  isSessionArchived = null,
   includeArchived = false,
   includeBlank = false,
   controlSessionId = null,
+  controlFallbackTitle = CONTROL_SESSION_TITLE,
   activeSessionId = null,
   avatarSessionMap = new Map(),
 } = {}) {
   if (!Array.isArray(rawSessions)) {
     return { items: [], archivedCount: 0 };
   }
+  const mergedArchivedIds = new Set(archivedIds);
+  if (typeof isSessionArchived === 'function') {
+    for (const s of rawSessions) {
+      const sid = cleanStr(s?.sessionId ?? s?.id);
+      if (sid && isSessionArchived(sid) === true) mergedArchivedIds.add(sid);
+    }
+  }
+  const resolvedControlFallback = cleanStr(controlFallbackTitle) || CONTROL_SESSION_TITLE;
   const avatarSessionIds = new Set(avatarSessionMap.keys());
   const { items: visible, archivedCount } = filterVisibleSessions(rawSessions, {
-    archivedIds,
+    archivedIds: mergedArchivedIds,
     includeArchived,
     includeBlank,
     controlSessionId,
@@ -154,7 +181,8 @@ function normalizeSessions(rawSessions, {
   const items = visible
     .map((s) => {
       const sessionId = cleanStr(s?.sessionId ?? s?.id);
-      const title = extractRawSessionTitle(s) || sessionId;
+      const isControl = Boolean(controlSessionId && sessionId === controlSessionId);
+      const title = extractRawSessionTitle(s) || (isControl ? resolvedControlFallback : sessionId);
       const avatarMeta = avatarSessionMap.get(sessionId) ?? null;
       return {
         sessionId,
@@ -162,8 +190,8 @@ function normalizeSessions(rawSessions, {
         cwd: cleanStr(s?.cwd) || null,
         updatedAt: s?.updatedAt ?? null,
         running: s?.running === true,
-        archived: archivedIds.has(sessionId),
-        isControl: Boolean(controlSessionId && sessionId === controlSessionId),
+        archived: mergedArchivedIds.has(sessionId),
+        isControl,
         isAvatar: Boolean(avatarMeta),
         isFocused: Boolean(activeSessionId && sessionId === activeSessionId),
         ...(avatarMeta ? {
@@ -188,22 +216,19 @@ function filterWorkerAgentPresets(raw) {
 function buildLauncherLinks(app, { includeSendAsUser = true } = {}) {
   if (!app?.appId) return null;
   const catalog = loadOfflineScopesSnapshot();
+  const withSend = buildLauncherUrl({
+    brand: app.brand,
+    appId: app.appId,
+    addons: buildRegisterAddons({ preset: SCOPE_PRESETS.ALL, includeSendAsUser: true, catalog }),
+  });
+  const withoutSend = buildLauncherUrl({
+    brand: app.brand,
+    appId: app.appId,
+    addons: buildRegisterAddons({ preset: SCOPE_PRESETS.ALL, includeSendAsUser: false, catalog }),
+  });
   return {
-    all: buildLauncherUrl({
-      brand: app.brand,
-      appId: app.appId,
-      addons: buildRegisterAddons({ preset: SCOPE_PRESETS.ALL, includeSendAsUser, catalog }),
-    }),
-    core: buildLauncherUrl({
-      brand: app.brand,
-      appId: app.appId,
-      addons: buildRegisterAddons({ preset: SCOPE_PRESETS.CORE, includeSendAsUser, catalog }),
-    }),
-    min: buildLauncherUrl({
-      brand: app.brand,
-      appId: app.appId,
-      addons: buildRegisterAddons({ preset: SCOPE_PRESETS.MIN, includeSendAsUser, catalog }),
-    }),
+    all: includeSendAsUser ? withSend : withoutSend,
+    allWithoutSendAsUser: withoutSend,
   };
 }
 
@@ -243,10 +268,9 @@ function readRouterState(router) {
  */
 export function createControlService({
   core,
-  skills,
   connectors,
   listAgentPresets = null,
-  version = '0.1.0',
+  version = '0.1.2',
   logger = console,
 }) {
   const requireHarness = () => {
@@ -268,13 +292,6 @@ export function createControlService({
       throw codedError('unavailable', '分身轮询模块未加载');
     }
     return connectors.avatar;
-  };
-
-  const getBoundSkills = () => {
-    const raw = core.configStore.boundSkills;
-    return {
-      avatarDefault: Array.isArray(raw?.avatarDefault) ? [...raw.avatarDefault] : [],
-    };
   };
 
   const resolveAdminInfo = () => {
@@ -318,8 +335,6 @@ export function createControlService({
       permissionPreset: null,
       controlWorkspace: null,
       controlTitle: null,
-      controlModel: null,
-      controlReasoningEffort: null,
     };
     return {
       ...cfg,
@@ -357,9 +372,13 @@ export function createControlService({
     const avatarSessionMap = buildAvatarSessionMap(connectors?.avatar);
     const normalized = normalizeSessions(rawSessions, {
       archivedIds,
+      isSessionArchived: typeof connectors.harness.isSessionArchived === 'function'
+        ? (sid) => connectors.harness.isSessionArchived(sid)
+        : null,
       includeArchived: includeArchived === true,
       includeBlank: includeBlank === true,
       controlSessionId: rState.controlSessionId,
+      controlFallbackTitle: cleanStr(core.configStore.bridge?.controlTitle) || CONTROL_SESSION_TITLE,
       activeSessionId: rState.activeSessionId,
       avatarSessionMap,
     });
@@ -416,9 +435,13 @@ export function createControlService({
     const avatarSessionMap = buildAvatarSessionMap(connectors?.avatar);
     const normalized = normalizeSessions(rawSessions, {
       archivedIds,
+      isSessionArchived: typeof harness.isSessionArchived === 'function'
+        ? (sid) => harness.isSessionArchived(sid)
+        : null,
       includeArchived: false,
       includeBlank: false,
       controlSessionId: rState.controlSessionId,
+      controlFallbackTitle: cleanStr(core.configStore.bridge?.controlTitle) || CONTROL_SESSION_TITLE,
       activeSessionId: rState.activeSessionId,
       avatarSessionMap,
     });
@@ -493,9 +516,12 @@ export function createControlService({
     if (opts?.agentPreset !== undefined && opts.agentPreset !== null) {
       assertNonControlPreset(opts.agentPreset);
     }
+    assertValidPermissionPreset(opts?.permissionPreset);
     const router = requireRouter();
     const workspace = await resolveWorkspacePath(opts?.workspace, opts?.cwd, opts?.workspaceId);
     const rawWorkspaceId = cleanStr(opts?.workspaceId);
+    // Intentional default difference: Console RPC/UI focuses the newly created session (`true`),
+    // while `feishu_control(action="session_create")` defaults `focus` to `false` to avoid hijacking the remote chat turn mid-delegation.
     const focus = opts?.focus !== false;
     const created = await router.createBusinessSession({
       ...(cleanStr(opts?.title) ? { title: cleanStr(opts.title) } : {}),
@@ -566,8 +592,6 @@ export function createControlService({
     workspace,
     cwd,
     title,
-    model,
-    reasoningEffort,
   } = {}) => {
     const router = requireRouter();
     const res = await router.ensureControlSession({
@@ -575,8 +599,6 @@ export function createControlService({
       ...(workspace !== undefined ? { workspace } : {}),
       ...(cwd !== undefined ? { cwd } : {}),
       ...(title !== undefined ? { title } : {}),
-      ...(model !== undefined ? { model } : {}),
-      ...(reasoningEffort !== undefined ? { reasoningEffort } : {}),
     });
     const bridge = getBridgeStatus();
     const controlSessionId = (typeof res === 'string' ? res : cleanStr(res?.sessionId ?? res?.controlSessionId))
@@ -661,9 +683,7 @@ export function createControlService({
     if (cleanEffort) rawSelection.reasoningEffort = cleanEffort;
 
     const cleanPerm = cleanStr(permissionPreset);
-    if (cleanPerm === 'custom') {
-      throw codedError('bad-request', '"custom" 为只读派生状态，不能作为权限预设切换目标');
-    }
+    assertValidPermissionPreset(cleanPerm);
 
     const hasPlanMode = typeof planMode === 'boolean';
     if (hasPlanMode && (connectors?.router?.isControlSession?.(sid) || readRouterState(connectors?.router).controlSessionId === sid)) {
@@ -718,7 +738,6 @@ export function createControlService({
       bridge: getBridgeStatus(),
       userAuth: core.userAuth.status(),
       avatar: connectors?.avatar?.status?.() ?? null,
-      boundSkills: getBoundSkills(),
     };
   };
 
@@ -739,10 +758,12 @@ export function createControlService({
         botInfo = res?.bot ?? res?.data?.bot ?? null;
         apiOk = true;
         if (botInfo && (botInfo.app_name || botInfo.open_id)) {
-          await core.configStore.saveApp({
-            ...(botInfo.app_name ? { botName: botInfo.app_name } : {}),
-            ...(botInfo.open_id ? { botOpenId: botInfo.open_id } : {}),
-          }).catch(() => undefined);
+          const appPatch = {};
+          if (botInfo.app_name && botInfo.app_name !== app.botName) appPatch.botName = botInfo.app_name;
+          if (botInfo.open_id && botInfo.open_id !== app.botOpenId) appPatch.botOpenId = botInfo.open_id;
+          if (Object.keys(appPatch).length > 0) {
+            await core.configStore.saveApp(appPatch).catch(() => undefined);
+          }
         }
       } catch (err) {
         apiOk = false;
@@ -777,12 +798,15 @@ export function createControlService({
     if (Object.hasOwn(input, 'agentPreset') && input.agentPreset !== null) {
       assertNonControlPreset(input.agentPreset);
     }
+    if (Object.hasOwn(input, 'permissionPreset')) {
+      assertValidPermissionPreset(input.permissionPreset);
+    }
     const prevBridge = core.configStore.bridge ?? {};
     const bridgePatch = {};
     const fields = [
       'enabled', 'busyMode', 'reactionEnabled', 'reactionEmoji',
       'workspace', 'model', 'reasoningEffort', 'agentPreset', 'permissionPreset',
-      'controlWorkspace', 'controlTitle', 'controlModel', 'controlReasoningEffort',
+      'controlWorkspace', 'controlTitle',
     ];
     for (const key of fields) {
       if (Object.hasOwn(input, key)) bridgePatch[key] = input[key];
@@ -799,21 +823,6 @@ export function createControlService({
     }
     if (input.clearControlWorkspace === true) bridgePatch.controlWorkspace = null;
     if (input.clearControlTitle === true) bridgePatch.controlTitle = null;
-    if (input.clearControlModel === true) {
-      bridgePatch.controlModel = null;
-      if (!Object.hasOwn(input, 'controlReasoningEffort')) bridgePatch.controlReasoningEffort = null;
-    }
-    const clearingCtrlEffort = input.clearControlReasoningEffort === true
-      || (Object.hasOwn(bridgePatch, 'controlReasoningEffort') && !cleanStr(bridgePatch.controlReasoningEffort));
-    if (clearingCtrlEffort) {
-      bridgePatch.controlReasoningEffort = null;
-      const baseModel = Object.hasOwn(bridgePatch, 'controlModel')
-        ? bridgePatch.controlModel
-        : prevBridge.controlModel;
-      if (baseModel && typeof baseModel === 'object' && baseModel.reasoningEffort !== undefined) {
-        bridgePatch.controlModel = stripNestedEffort(baseModel);
-      }
-    }
 
     if (Object.keys(bridgePatch).length > 0) {
       await core.configStore.saveBridge(bridgePatch);
@@ -860,34 +869,6 @@ export function createControlService({
           await harness.renameSession?.(controlSid, nextTitle).catch(() => undefined);
           await connectors?.router?.updateActiveTitle?.(controlSid, nextTitle).catch(() => undefined);
         }
-
-        const modelTouched = Object.hasOwn(bridgePatch, 'controlModel')
-          || Object.hasOwn(bridgePatch, 'controlReasoningEffort');
-        if (modelTouched) {
-          const prevCtrlModel = prevBridge.controlModel ?? null;
-          const nextCtrlModel = nextBridge.controlModel ?? null;
-          const prevCtrlEffort = cleanStr(prevBridge.controlReasoningEffort)
-            || cleanStr(prevBridge.controlModel?.reasoningEffort)
-            || '';
-          const nextCtrlEffort = cleanStr(nextBridge.controlReasoningEffort)
-            || cleanStr(nextBridge.controlModel?.reasoningEffort)
-            || '';
-          const changed = (prevCtrlModel?.provider ?? '') !== (nextCtrlModel?.provider ?? '')
-            || (prevCtrlModel?.model ?? '') !== (nextCtrlModel?.model ?? '')
-            || prevCtrlEffort !== nextCtrlEffort;
-          if (changed) {
-            const selection = {};
-            if (cleanStr(nextCtrlModel?.provider)) selection.provider = cleanStr(nextCtrlModel.provider);
-            if (cleanStr(nextCtrlModel?.model)) selection.model = cleanStr(nextCtrlModel.model);
-            if (nextCtrlEffort) selection.reasoningEffort = nextCtrlEffort;
-            if (selection.provider || selection.model || selection.reasoningEffort) {
-              const resolved = await resolveSessionModelSelection(harness, controlSid, selection);
-              if (resolved) {
-                await harness.selectModel?.(controlSid, resolved).catch(() => undefined);
-              }
-            }
-          }
-        }
       }
     }
 
@@ -900,22 +881,6 @@ export function createControlService({
       ...(rebuiltControl ? { controlSessionId: bridge.controlSessionId, rebuiltControl: true } : {}),
       ...(controlWorkspaceRequiresRebuild ? { controlWorkspaceRequiresRebuild: true } : {}),
     };
-  };
-
-  const listSkills = async () => {
-    const list = await skills.listAll();
-    return {
-      ...list,
-      customDir: skills.customDir,
-      boundSkills: getBoundSkills(),
-    };
-  };
-
-  const bindSkills = async ({ avatarDefault } = {}) => {
-    const boundSkills = await core.configStore.updateBoundSkills((prev) => ({
-      avatarDefault: Array.isArray(avatarDefault) ? avatarDefault : (prev?.avatarDefault ?? []),
-    }));
-    return { boundSkills };
   };
 
   const avatarUpdateConfig = async (input = {}) => {
@@ -947,6 +912,9 @@ export function createControlService({
     if (workerPatch && Object.hasOwn(workerPatch, 'agentPreset') && workerPatch.agentPreset !== null) {
       assertNonControlPreset(workerPatch.agentPreset);
     }
+    if (workerPatch && Object.hasOwn(workerPatch, 'permissionPreset')) {
+      assertValidPermissionPreset(workerPatch.permissionPreset);
+    }
     const patch = { ...input };
     delete patch.clearModel;
     for (const k of flatWorkerKeys) delete patch[k];
@@ -956,10 +924,26 @@ export function createControlService({
 
   const avatarUpdateChatWorker = async (chatId, worker) => {
     const avatar = requireAvatar();
-    if (worker && typeof worker === 'object' && Object.hasOwn(worker, 'agentPreset') && worker.agentPreset !== null) {
-      assertNonControlPreset(worker.agentPreset);
+    const nextWorker = worker && typeof worker === 'object' ? { ...worker } : null;
+    if (nextWorker) {
+      if (Object.hasOwn(nextWorker, 'agentPreset') && nextWorker.agentPreset !== null) {
+        assertNonControlPreset(nextWorker.agentPreset);
+      }
+      if (Object.hasOwn(nextWorker, 'permissionPreset')) {
+        assertValidPermissionPreset(nextWorker.permissionPreset);
+      }
+      if (Object.hasOwn(nextWorker, 'reasoningEffort') && !cleanStr(nextWorker.reasoningEffort)) {
+        nextWorker.reasoningEffort = null;
+        const existingChat = avatar.status?.()?.chats?.find?.((c) => c?.chatId === chatId);
+        const baseModel = Object.hasOwn(nextWorker, 'model')
+          ? nextWorker.model
+          : existingChat?.worker?.model;
+        if (baseModel && typeof baseModel === 'object' && baseModel.reasoningEffort !== undefined) {
+          nextWorker.model = stripNestedEffort(baseModel);
+        }
+      }
     }
-    return avatar.updateChatWorker(chatId, worker && typeof worker === 'object' ? worker : null);
+    return avatar.updateChatWorker(chatId, nextWorker);
   };
 
   return {
@@ -982,8 +966,6 @@ export function createControlService({
     reconnectBot,
     getBridgeStatus,
     updateBridgeConfig,
-    listSkills,
-    bindSkills,
     avatarStatus: () => requireAvatar().status(),
     avatarUpdateConfig,
     avatarPoll: async ({ forceAll = true } = {}) => {
@@ -1008,8 +990,8 @@ export function createControlService({
       if (!norm.chatId && !norm.sessionId) throw codedError('bad-request', '缺少 chatId 或 sessionId');
       return avatar.resumeChat(norm);
     },
-    avatarResumeAll: async ({ includeOwnerInitiated = false } = {}) => (
-      requireAvatar().resumeAllSuspended({ includeOwnerInitiated: includeOwnerInitiated === true })
+    avatarResumeAll: async () => (
+      requireAvatar().resumeAllSuspended()
     ),
     avatarDiscoverGroups: async ({ query = '', limit } = {}) => (
       requireAvatar().discoverGroups({ query: cleanStr(query), limit })
@@ -1038,16 +1020,14 @@ function mapKnownError(err) {
 
 export function createConsoleRpcHandler({
   core,
-  skills,
   connectors,
   controlService = null,
   listAgentPresets = null,
-  version = '0.1.0',
+  version = '0.1.2',
   logger = console,
 }) {
   const svc = controlService ?? createControlService({
     core,
-    skills,
     connectors,
     listAgentPresets,
     version,
@@ -1056,9 +1036,9 @@ export function createConsoleRpcHandler({
 
   async function ensureBotStartedIfReady() {
     if (!core.configStore.app || core.configStore.bridge?.enabled === false) return;
-    const botStatus = connectors.bot.getStatus();
-    if (botStatus.state === 'stopped' || botStatus.state === 'unconfigured') {
-      await connectors.bot.start().catch((err) => {
+    const botStatus = connectors?.bot?.getStatus?.();
+    if (botStatus?.state === 'stopped' || botStatus?.state === 'unconfigured') {
+      await connectors.bot.start?.().catch((err) => {
         logger.warn?.('[feishu-im] auto-start bridge failed:', err?.message);
       });
     }
@@ -1069,15 +1049,13 @@ export function createConsoleRpcHandler({
 
     switch (method) {
       case RPC_METHODS.CONSOLE_SNAPSHOT: {
-        const [sys, skillList, catalogs] = await Promise.all([
+        const [sys, catalogs] = await Promise.all([
           svc.getSystemStatus(),
-          skills.listAll(),
           svc.fetchCatalogs(),
         ]);
         return ok({
           ...sys,
           registration: core.registration.status(),
-          skills: { ...skillList, customDir: skills.customDir },
           presets: summarizePresets(),
           launcherUrls: buildLauncherLinks(sys.app),
           catalogs,
@@ -1086,99 +1064,114 @@ export function createConsoleRpcHandler({
 
       case RPC_METHODS.APP_REGISTER: {
         const action = cleanStr(input.action) || 'poll';
-        if (action === 'begin') {
-          const result = await core.registration.begin({
-            brand: input.brand,
-            preset: input.preset,
-            domains: Array.isArray(input.domains) ? input.domains : null,
-            includeSendAsUser: input.includeSendAsUser !== false,
-            appId: cleanStr(input.appId) || null,
-            createOnly: input.createOnly === true,
-            ...(input.appPreset && typeof input.appPreset === 'object' ? { appPreset: input.appPreset } : {}),
-          });
-          return ok({ registration: result });
-        }
-        if (action === 'cancel') {
-          return ok({ registration: core.registration.cancel() });
-        }
-        if (action === 'poll') {
-          const reg = core.registration.status();
-          if (reg.state === 'succeeded') {
-            connectors.bot?.syncPolicy?.();
-            await ensureBotStartedIfReady();
+        try {
+          if (action === 'begin') {
+            const result = await core.registration.begin({
+              brand: input.brand,
+              preset: input.preset,
+              domains: Array.isArray(input.domains) ? input.domains : null,
+              includeSendAsUser: input.includeSendAsUser !== false,
+              appId: cleanStr(input.appId) || null,
+              createOnly: input.createOnly === true,
+              ...(input.appPreset && typeof input.appPreset === 'object' ? { appPreset: input.appPreset } : {}),
+            });
+            return ok({ registration: result });
           }
-          return ok({
-            registration: reg,
-            app: core.configStore.app,
-            admin: svc.resolveAdminInfo(),
-            bot: connectors.bot.getStatus(),
-            launcherUrls: buildLauncherLinks(core.configStore.app),
-          });
+          if (action === 'cancel') {
+            return ok({ registration: core.registration.cancel() });
+          }
+          if (action === 'poll') {
+            const reg = core.registration.status();
+            if (reg.state === 'succeeded') {
+              connectors?.bot?.syncPolicy?.();
+              await ensureBotStartedIfReady();
+            }
+            return ok({
+              registration: reg,
+              app: core.configStore.app,
+              admin: svc.resolveAdminInfo(),
+              bot: connectors?.bot?.getStatus?.() ?? null,
+              launcherUrls: buildLauncherLinks(core.configStore.app),
+            });
+          }
+          return fail('bad-request', `未知 app.register action: ${action}`);
+        } catch (err) {
+          const mapped = mapKnownError(err);
+          if (mapped) return mapped;
+          throw err;
         }
-        return fail('bad-request', `未知 app.register action: ${action}`);
       }
 
       case RPC_METHODS.APP_UPDATE: {
-        if (input.clear === true) {
-          await connectors.avatar?.updateConfig?.({ enabled: false, directEnabled: false }).catch(() => undefined);
-          await connectors.bot.stop().catch(() => undefined);
-          await core.userAuth.revoke().catch(() => undefined);
-          await core.configStore.clearApp();
-          core.client.invalidate();
-          return ok({
-            app: null,
-            hasSecret: false,
-            admin: svc.resolveAdminInfo(),
-            bridge: svc.getBridgeStatus(),
-            bot: connectors.bot.getStatus(),
-            boundSkills: core.configStore.boundSkills ?? { avatarDefault: [] },
-          });
-        }
-
-        const existing = core.configStore.app;
-        const appId = cleanStr(input.appId) || existing?.appId || '';
-        const appSecret = cleanStr(input.appSecret) || undefined;
-        if (!appId) {
-          return fail('bad-request', '缺少 appId，请先扫码创建或手动填写飞书应用 App ID');
-        }
-
-        const credentialChanged = Boolean(
-          appSecret
-          || (input.appId && input.appId !== existing?.appId)
-          || (input.brand && input.brand !== existing?.brand),
-        );
-
-        const patch = { appId };
-        for (const key of ['brand', 'botName', 'adminOpenId']) {
-          if (Object.hasOwn(input, key)) patch[key] = input[key];
-        }
-        if (!existing) {
-          patch.connectedAt = new Date().toISOString();
-        }
-
-        const saved = await core.configStore.saveApp(patch, { appSecret });
-        if (credentialChanged) {
-          core.client.invalidate();
-          if (core.configStore.bridge?.enabled !== false) {
-            await connectors.bot.start().catch((err) => {
-              logger.warn?.('[feishu-im] bridge start after app.update failed:', err?.message);
+        try {
+          if (input.clear === true) {
+            try { core.registration?.cancel?.(); } catch {}
+            try { core.userAuth?.cancelLogin?.(); } catch {}
+            await connectors?.avatar?.updateConfig?.({ enabled: false, directEnabled: false }).catch(() => undefined);
+            await connectors?.bot?.stop?.().catch(() => undefined);
+            await core.userAuth?.revoke?.().catch(() => undefined);
+            await core.configStore.clearApp();
+            core.client.invalidate();
+            return ok({
+              app: null,
+              hasSecret: false,
+              admin: svc.resolveAdminInfo(),
+              bridge: svc.getBridgeStatus(),
+              bot: connectors?.bot?.getStatus?.() ?? null,
+              userAuth: core.userAuth?.status?.() ?? null,
+              avatar: connectors?.avatar?.status?.() ?? null,
             });
-          } else {
-            connectors.bot.syncPolicy?.();
           }
-        } else {
-          connectors.bot.syncPolicy?.();
-          await ensureBotStartedIfReady();
-        }
 
-        const hasSecret = Boolean(await core.configStore.resolveSecret().catch(() => null));
-        return ok({
-          app: saved,
-          hasSecret,
-          admin: svc.resolveAdminInfo(),
-          bot: connectors.bot.getStatus(),
-          launcherUrls: buildLauncherLinks(saved),
-        });
+          const existing = core.configStore.app;
+          const appId = cleanStr(input.appId) || existing?.appId || '';
+          const appSecret = cleanStr(input.appSecret) || undefined;
+          if (!appId) {
+            return fail('bad-request', '缺少 appId，请先扫码创建或手动填写飞书应用 App ID');
+          }
+
+          const credentialChanged = Boolean(
+            appSecret
+            || (input.appId && input.appId !== existing?.appId)
+            || (input.brand && input.brand !== existing?.brand),
+          );
+
+          const patch = { appId };
+          for (const key of ['brand', 'botName', 'adminOpenId']) {
+            if (Object.hasOwn(input, key)) patch[key] = input[key];
+          }
+          if (!existing) {
+            patch.connectedAt = new Date().toISOString();
+          }
+
+          const saved = await core.configStore.saveApp(patch, { appSecret });
+          if (credentialChanged) {
+            core.client.invalidate();
+            if (core.configStore.bridge?.enabled !== false) {
+              await connectors?.bot?.start?.().catch((err) => {
+                logger.warn?.('[feishu-im] bridge start after app.update failed:', err?.message);
+              });
+            } else {
+              connectors?.bot?.syncPolicy?.();
+            }
+          } else {
+            connectors?.bot?.syncPolicy?.();
+            await ensureBotStartedIfReady();
+          }
+
+          const hasSecret = Boolean(await core.configStore.resolveSecret().catch(() => null));
+          return ok({
+            app: saved,
+            hasSecret,
+            admin: svc.resolveAdminInfo(),
+            bot: connectors?.bot?.getStatus?.() ?? null,
+            launcherUrls: buildLauncherLinks(saved),
+          });
+        } catch (err) {
+          const mapped = mapKnownError(err);
+          if (mapped) return mapped;
+          throw err;
+        }
       }
 
       case RPC_METHODS.APP_RECONNECT: {
@@ -1192,47 +1185,59 @@ export function createConsoleRpcHandler({
       }
 
       case RPC_METHODS.APP_HEALTH: {
-        return ok(await svc.probeAppHealth({ includeSendAsUser: input.includeSendAsUser !== false }));
+        try {
+          return ok(await svc.probeAppHealth({ includeSendAsUser: input.includeSendAsUser !== false }));
+        } catch (err) {
+          const mapped = mapKnownError(err);
+          if (mapped) return mapped;
+          throw err;
+        }
       }
 
       case RPC_METHODS.USER_AUTH: {
         const action = cleanStr(input.action) || 'poll';
-        if (action === 'begin') {
-          const status = await core.userAuth.beginLogin({
-            preset: input.preset,
-            domains: Array.isArray(input.domains) ? input.domains : null,
-            extraScopes: Array.isArray(input.extraScopes) ? input.extraScopes : [],
-            includeSendAsUser: input.includeSendAsUser !== false,
-          });
-          return ok({ userAuth: status, admin: svc.resolveAdminInfo() });
-        }
-        if (action === 'poll') {
-          const status = core.userAuth.status();
-          if (status?.login?.state === 'succeeded') {
-            connectors.bot?.syncPolicy?.();
+        try {
+          if (action === 'begin') {
+            const status = await core.userAuth.beginLogin({
+              preset: input.preset,
+              domains: Array.isArray(input.domains) ? input.domains : null,
+              extraScopes: Array.isArray(input.extraScopes) ? input.extraScopes : [],
+              includeSendAsUser: input.includeSendAsUser !== false,
+            });
+            return ok({ userAuth: status, admin: svc.resolveAdminInfo() });
           }
-          return ok({ userAuth: status, admin: svc.resolveAdminInfo() });
+          if (action === 'poll') {
+            const status = core.userAuth.status();
+            if (status?.login?.state === 'succeeded') {
+              connectors?.bot?.syncPolicy?.();
+            }
+            return ok({ userAuth: status, admin: svc.resolveAdminInfo() });
+          }
+          if (action === 'cancel') {
+            core.userAuth.cancelLogin();
+            return ok({ userAuth: core.userAuth.status(), admin: svc.resolveAdminInfo() });
+          }
+          if (action === 'refresh') {
+            await core.userAuth.refreshAccessToken({ force: true });
+            connectors?.bot?.syncPolicy?.();
+            return ok({ userAuth: core.userAuth.status(), admin: svc.resolveAdminInfo() });
+          }
+          if (action === 'revoke') {
+            await connectors?.avatar?.updateConfig?.({ enabled: false, directEnabled: false }).catch(() => undefined);
+            const status = await core.userAuth.revoke();
+            connectors?.bot?.syncPolicy?.();
+            return ok({
+              userAuth: status,
+              admin: svc.resolveAdminInfo(),
+              avatar: connectors?.avatar?.status?.() ?? null,
+            });
+          }
+          return fail('bad-request', `未知 user.auth action: ${action}`);
+        } catch (err) {
+          const mapped = mapKnownError(err);
+          if (mapped) return mapped;
+          throw err;
         }
-        if (action === 'cancel') {
-          core.userAuth.cancelLogin();
-          return ok({ userAuth: core.userAuth.status(), admin: svc.resolveAdminInfo() });
-        }
-        if (action === 'refresh') {
-          await core.userAuth.refreshAccessToken({ force: true });
-          connectors.bot?.syncPolicy?.();
-          return ok({ userAuth: core.userAuth.status(), admin: svc.resolveAdminInfo() });
-        }
-        if (action === 'revoke') {
-          await connectors.avatar?.updateConfig?.({ enabled: false, directEnabled: false }).catch(() => undefined);
-          const status = await core.userAuth.revoke();
-          connectors.bot?.syncPolicy?.();
-          return ok({
-            userAuth: status,
-            admin: svc.resolveAdminInfo(),
-            avatar: connectors.avatar?.status?.() ?? null,
-          });
-        }
-        return fail('bad-request', `未知 user.auth action: ${action}`);
       }
 
       case RPC_METHODS.BRIDGE_MANAGE: {
@@ -1275,8 +1280,6 @@ export function createConsoleRpcHandler({
               ...(Object.hasOwn(input, 'workspace') ? { workspace: input.workspace } : {}),
               ...(Object.hasOwn(input, 'cwd') ? { cwd: input.cwd } : {}),
               ...(Object.hasOwn(input, 'title') ? { title: input.title } : {}),
-              ...(Object.hasOwn(input, 'model') ? { model: input.model } : {}),
-              ...(Object.hasOwn(input, 'reasoningEffort') ? { reasoningEffort: input.reasoningEffort } : {}),
             });
             const listed = await svc.listSessions({ limit: 100 });
             return ok({ ...res, sessions: listed.items });
@@ -1295,45 +1298,6 @@ export function createConsoleRpcHandler({
         }
       }
 
-      case RPC_METHODS.SKILL_MANAGE: {
-        const action = cleanStr(input.action) || 'list';
-        if (action === 'list') {
-          return ok(await svc.listSkills());
-        }
-        if (action === 'read') {
-          const name = cleanStr(input.name);
-          if (!name) return fail('bad-request', '缺少技能名称');
-          const doc = await skills.readRaw(name, { prefer: input.prefer === 'bundled' ? 'bundled' : 'custom' });
-          if (!doc) return fail('not-found', `未找到技能: ${name}`);
-          return ok({ skill: doc });
-        }
-        if (action === 'save') {
-          const name = cleanStr(input.name);
-          if (!name) return fail('bad-request', '缺少技能名称');
-          const saved = await skills.saveCustom(name, input.content, { file: input.file, derive: input.derive === true, create: input.create === true });
-          const list = await skills.listAll();
-          return ok({ saved, ...list, customDir: skills.customDir });
-        }
-        if (action === 'delete_file') {
-          const name = cleanStr(input.name);
-          if (!name) return fail('bad-request', '缺少技能名称');
-          return ok(await skills.deleteCustomFile(name, input.file));
-        }
-        if (action === 'delete') {
-          const name = cleanStr(input.name);
-          if (!name) return fail('bad-request', '缺少技能名称');
-          const result = await skills.deleteCustom(name);
-          const list = await skills.listAll();
-          return ok({ ...result, ...list, customDir: skills.customDir });
-        }
-        if (action === 'bind') {
-          return ok(await svc.bindSkills({
-            avatarDefault: input.avatarDefault,
-          }));
-        }
-        return fail('bad-request', `未知 skill.manage action: ${action}`);
-      }
-
       case RPC_METHODS.AVATAR_MANAGE: {
         const avatar = connectors.avatar;
         if (!avatar) return fail('unavailable', '分身轮询模块未加载');
@@ -1346,7 +1310,7 @@ export function createConsoleRpcHandler({
             return ok({ avatar: await svc.avatarUpdateConfig(input) });
           }
           if (action === 'poll') {
-            return ok(await svc.avatarPoll({ forceAll: true }));
+            return ok(await svc.avatarPoll({ forceAll: input.forceAll !== false }));
           }
           if (action === 'flush') {
             return ok(await svc.avatarFlush(input.chatId));
@@ -1400,7 +1364,7 @@ export function createConsoleRpcHandler({
             });
           }
           if (action === 'resume_all') {
-            return ok(await svc.avatarResumeAll({ includeOwnerInitiated: input.includeOwnerInitiated === true }));
+            return ok(await svc.avatarResumeAll());
           }
           return fail('bad-request', `未知 avatar.manage action: ${action}`);
         } catch (err) {

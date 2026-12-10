@@ -7,8 +7,8 @@
  *   so symlink escapes cannot bypass workspace or blocklist boundaries.
  * - Respects DSH sandbox modes (`read-only`, `workspace-write`, `danger-full-access`).
  */
-import { lstat, realpath, stat } from 'node:fs/promises';
-import { dirname, isAbsolute, join, relative, resolve } from 'node:path';
+import { lstat, readlink, realpath, stat } from 'node:fs/promises';
+import { isAbsolute, join, parse, relative, resolve, sep } from 'node:path';
 import { homedir } from 'node:os';
 import { FeishuError } from './errors.js';
 
@@ -36,26 +36,51 @@ function isInside(parent, child) {
   return rel === '' || (!rel.startsWith('..') && !isAbsolute(rel));
 }
 
+const MAX_SYMLINK_HOPS = 32;
+
 async function resolveRealOrNearestParent(targetPath) {
-  const abs = resolve(targetPath);
+  let current = resolve(targetPath);
   try {
-    return await realpath(abs);
+    return await realpath(current);
   } catch (err) {
-    if (err?.code !== 'ENOENT') throw err;
+    if (err?.code !== 'ENOENT' && err?.code !== 'ELOOP') throw err;
   }
-  const missingSegments = [];
-  let cursor = abs;
+
+  let hops = 0;
   while (true) {
-    missingSegments.unshift(cursor.slice(dirname(cursor).length).replace(/^\/+/, ''));
-    const parent = dirname(cursor);
-    if (parent === cursor) return abs;
-    cursor = parent;
-    try {
-      const realParent = await realpath(cursor);
-      return resolve(realParent, ...missingSegments);
-    } catch (err) {
-      if (err?.code !== 'ENOENT') throw err;
+    const { root } = parse(current);
+    const rest = current.slice(root.length);
+    const segments = rest ? rest.split(sep).filter(Boolean) : [];
+    let resolved = root;
+    let restarted = false;
+
+    for (let i = 0; i < segments.length; i += 1) {
+      const candidate = join(resolved, segments[i]);
+      let info;
+      try {
+        info = await lstat(candidate);
+      } catch (err) {
+        if (err?.code === 'ENOENT' || err?.code === 'ENOTDIR') {
+          return join(resolved, ...segments.slice(i));
+        }
+        throw err;
+      }
+      if (info.isSymbolicLink()) {
+        hops += 1;
+        if (hops > MAX_SYMLINK_HOPS) {
+          throw sandboxError('symlink_loop', `符号链接解析层级超过上限 (${MAX_SYMLINK_HOPS}): ${targetPath}`);
+        }
+        const linkTarget = await readlink(candidate);
+        const expanded = isAbsolute(linkTarget) ? linkTarget : resolve(resolved, linkTarget);
+        const remaining = segments.slice(i + 1);
+        current = remaining.length > 0 ? resolve(expanded, ...remaining) : resolve(expanded);
+        restarted = true;
+        break;
+      }
+      resolved = candidate;
     }
+
+    if (!restarted) return resolved;
   }
 }
 
@@ -112,6 +137,8 @@ export async function assertReadableFile(inputPath, {
   homeDir = homedir(),
 } = {}) {
   const candidate = resolveCandidatePath(inputPath, workspaceDir);
+  const preResolved = await resolveRealOrNearestParent(candidate);
+  await assertPathPolicy(preResolved, { workspaceDir, sandboxMode, homeDir });
   let info;
   try {
     info = await stat(candidate);
@@ -122,7 +149,9 @@ export async function assertReadableFile(inputPath, {
     throw sandboxError('not_a_file', `目标不是普通文件: ${candidate}`);
   }
   const real = await realpath(candidate);
-  await assertPathPolicy(real, { workspaceDir, sandboxMode, homeDir });
+  if (real !== preResolved) {
+    await assertPathPolicy(real, { workspaceDir, sandboxMode, homeDir });
+  }
   if (maxBytes != null && info.size > maxBytes) {
     throw sandboxError('file_too_large', `文件大小 (${info.size} B) 超出限制 (${maxBytes} B)`);
   }

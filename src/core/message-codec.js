@@ -49,44 +49,6 @@ export async function readStreamToBuffer(streamOrBuf, maxBytes = 10 * 1024 * 102
   return Buffer.concat(chunks);
 }
 
-function buildPostMarkdownObject(markdown, title = '') {
-  const normalized = normalizeMentions(String(markdown ?? ''));
-  return {
-    zh_cn: {
-      ...(title ? { title } : {}),
-      content: [[{ tag: 'md', text: normalized }]],
-    },
-  };
-}
-
-export function buildPostMarkdownContent(markdown, title = '') {
-  return JSON.stringify(buildPostMarkdownObject(markdown, title));
-}
-
-export function buildMarkdownCard(markdown, {
-  title = '',
-  color = 'blue',
-  streaming = false,
-  footer = '',
-} = {}) {
-  const safe = sanitizeCardMarkdown(String(markdown || '…'));
-  const elements = [
-    { tag: 'markdown', content: streaming ? `${safe} ▍` : safe },
-  ];
-  if (footer) {
-    elements.push({
-      tag: 'markdown',
-      content: `<font color='grey'>${footer}</font>`,
-    });
-  }
-  return {
-    schema: '2.0',
-    config: { update_multi: true, wide_screen_mode: true },
-    ...(title ? { header: { template: color, title: { tag: 'plain_text', content: title } } } : {}),
-    body: { elements },
-  };
-}
-
 export function extractAssistantMessageText(message) {
   if (!message || typeof message !== 'object') return '';
   if (typeof message.content === 'string') return message.content;
@@ -281,9 +243,9 @@ function extractCardTitle(card) {
 }
 
 export function extractInteractiveCardText(parsed, raw = '', maxChars = 1200, { imageKeys = null, includeKeys = false } = {}) {
-  if (!parsed || typeof parsed !== 'object') return String(raw).slice(0, 800);
+  if (!parsed || typeof parsed !== 'object') return String(raw).slice(0, maxChars);
   const card = unwrapCardPayload(parsed);
-  if (!card || typeof card !== 'object') return String(raw).slice(0, 800);
+  if (!card || typeof card !== 'object') return String(raw).slice(0, maxChars);
   const title = extractCardTitle(card);
   const parts = [];
   if (card.header?.subtitle) collectCardText(card.header.subtitle, parts, imageKeys, includeKeys);
@@ -295,13 +257,13 @@ export function extractInteractiveCardText(parsed, raw = '', maxChars = 1200, { 
     const locEls = card.i18n_elements.zh_cn ?? card.i18n_elements.en_us ?? Object.values(card.i18n_elements)[0];
     if (locEls) collectCardText(locEls, parts, imageKeys, includeKeys);
   }
-  const bodyText = [...new Set(parts)].join('\n').trim();
+  const bodyText = parts.join('\n').trim();
   if (title && bodyText) return `[卡片: ${title}]\n${bodyText}`.slice(0, maxChars);
   if (bodyText) return bodyText.slice(0, maxChars);
-  if (title) return `[卡片: ${title}]`;
+  if (title) return `[卡片: ${title}]`.slice(0, maxChars);
   const summary = typeof card?.config?.summary?.content === 'string' ? card.config.summary.content.trim() : '';
   if (summary) return summary.slice(0, maxChars);
-  return String(raw).slice(0, 800);
+  return String(raw).slice(0, maxChars);
 }
 
 /**
@@ -360,8 +322,7 @@ export function extractMessageContent(msg, { includeKeys = false } = {}) {
   } else if (msgType === 'interactive') {
     const card = unwrapCardPayload(parsed);
     streamingCard = card?.config?.streaming_mode === true
-      || card?.config?.streamingMode === true
-      || /"streaming_?[Mm]ode"\s*:\s*true/.test(raw);
+      || card?.config?.streamingMode === true;
     text = extractInteractiveCardText(card, raw, 1200, { imageKeys, includeKeys });
   } else {
     text = raw || `[${msgType}]`;
@@ -385,9 +346,10 @@ export function extractMessageContent(msg, { includeKeys = false } = {}) {
  * Returns `null` on any fetch/parse failure so callers degrade gracefully.
  */
 export async function fetchQuotedMessageSummary(client, messageId, {
-  identity = 'bot',
+  identity = 'user',
   maxChars = 1200,
   resolveSenderName = null,
+  signal = undefined,
 } = {}) {
   const id = typeof messageId === 'string' ? messageId.trim() : '';
   if (!id || typeof client?.request !== 'function') return null;
@@ -397,6 +359,7 @@ export async function fetchQuotedMessageSummary(client, messageId, {
       path: `/open-apis/im/v1/messages/${encodeURIComponent(id)}`,
       params: { card_msg_content_type: 'raw_card_content' },
       identity,
+      ...(signal ? { signal } : {}),
     });
     const item = res?.data?.items?.[0] ?? res?.data?.message ?? null;
     if (!item || item.deleted) return null;
@@ -431,10 +394,11 @@ export async function fetchQuotedMessageSummary(client, messageId, {
 export async function fetchMessageImagePart(client, {
   messageId,
   imageKey,
-  identity = 'bot',
+  identity = 'user',
   harness = null,
   maxBytes = 10 * 1024 * 1024,
   namePrefix = 'feishu-img',
+  signal = undefined,
 } = {}) {
   if (!messageId || !imageKey || typeof client?.call !== 'function') return null;
   try {
@@ -443,7 +407,7 @@ export async function fetchMessageImagePart(client, {
         { path: { message_id: messageId, file_key: imageKey }, params: { type: 'image' } },
         opt,
       ),
-      { identity },
+      { identity, ...(signal ? { signal } : {}) },
     );
     const streamOrBuf = typeof resp?.getReadableStream === 'function'
       ? resp.getReadableStream()
@@ -459,7 +423,7 @@ export async function fetchMessageImagePart(client, {
   }
 }
 
-const CONTEXT_TAG_RE = /<\/?(?:feishu_context|session|quoted_message|delivery|priority_skills)\b[^>]*>/gi;
+const CONTEXT_TAG_RE = /<\/?(?:feishu_context|session|delivery|priority_skills)\b[^>]*>/gi;
 
 function escapeContextTags(text) {
   return String(text ?? '').replace(CONTEXT_TAG_RE, (tag) => tag.replace(/</g, '&lt;').replace(/>/g, '&gt;'));
@@ -469,18 +433,13 @@ function cleanInlineField(value) {
   return escapeContextTags(String(value ?? '').replace(/[\r\n]+/g, ' ').trim());
 }
 
-function escapeXmlAttr(value) {
-  return cleanInlineField(value).replace(/&/g, '&amp;').replace(/"/g, '&quot;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
-}
-
 /**
- * Render structured, boundary-isolated Feishu system-prompt context shared by
- * Bot (`mode="bot"`) and Personal Avatar (`mode="avatar"`) sessions.
+ * Render structured, boundary-isolated Feishu system-prompt context for
+ * Personal Avatar (`mode="avatar"`) sessions.
  */
 export function renderFeishuSystemContext({
-  mode = 'bot',
+  mode = 'avatar',
   session = [],
-  quoted = null,
   delivery = '',
   prioritySkills = [],
 } = {}) {
@@ -491,15 +450,6 @@ export function renderFeishuSystemContext({
     .map(([key, val]) => `${key}: ${cleanInlineField(val)}`);
   if (sessionLines.length > 0) {
     blocks.push(`<session>\n${sessionLines.join('\n')}\n</session>`);
-  }
-
-  if (quoted?.text) {
-    const attrs = [
-      ...(quoted.senderName ? [`from="${escapeXmlAttr(quoted.senderName)}"`] : []),
-      ...(quoted.messageId ? [`message_id="${escapeXmlAttr(quoted.messageId)}"`] : []),
-    ];
-    const open = attrs.length ? `<quoted_message ${attrs.join(' ')}>` : '<quoted_message>';
-    blocks.push(`${open}\n${escapeContextTags(quoted.text.trim())}\n</quoted_message>`);
   }
 
   const cleanDelivery = String(delivery ?? '').trim();

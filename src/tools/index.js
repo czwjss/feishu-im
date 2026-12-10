@@ -24,11 +24,12 @@ export function createFeishuTools({
   core,
   harness = null,
   avatarSendTracker = null,
+  adminNotifier = null,
   isControlAgent = null,
 }) {
   return [
     createContactTool({ core, harness, avatarSendTracker, isControlAgent }),
-    createImTool({ core, harness, avatarSendTracker, isControlAgent }),
+    createImTool({ core, harness, avatarSendTracker, adminNotifier, isControlAgent }),
     createDocsTool({ core, harness, avatarSendTracker, isControlAgent }),
     createRawApiTool({ core, harness, avatarSendTracker, isControlAgent }),
   ];
@@ -40,6 +41,7 @@ export function registerFeishuTools(
     core,
     harness = null,
     avatarSendTracker = null,
+    adminNotifier = null,
     controlDeps = null,
     isControlAgent = null,
     logger = console,
@@ -79,7 +81,7 @@ export function registerFeishuTools(
     }
   };
 
-  for (const tool of createFeishuTools({ core, harness, avatarSendTracker, isControlAgent })) {
+  for (const tool of createFeishuTools({ core, harness, avatarSendTracker, adminNotifier, isControlAgent })) {
     registerOne(tool, businessWhen);
   }
 

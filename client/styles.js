@@ -314,14 +314,8 @@ export const CONSOLE_CSS = `
   gap: 12px;
   align-items: start;
 }
-.fim-workbench {
-  display: grid;
-  grid-template-columns: 280px minmax(0, 1fr);
-  gap: 16px;
-  align-items: start;
-}
 @container (max-width: 780px) {
-  .fim-grid-2, .fim-grid-3, .fim-workbench { grid-template-columns: 1fr; }
+  .fim-grid-2, .fim-grid-3 { grid-template-columns: 1fr; }
   .fim-main { padding: 14px; }
 }
 
@@ -423,7 +417,7 @@ export const CONSOLE_CSS = `
   font-weight: 560;
   color: var(--fim-muted);
 }
-.fim-input, .fim-textarea {
+.fim-input {
   width: 100%;
   min-width: 0;
   padding: 0 11px;
@@ -437,13 +431,13 @@ export const CONSOLE_CSS = `
   transition: border-color .15s ease, box-shadow .15s ease, background .15s ease;
 }
 .fim-input-sm { height: var(--fim-h-sm); padding: 0 9px; font-size: 12px; }
-.fim-input:hover:not(:disabled), .fim-textarea:hover:not(:disabled) { border-color: var(--fim-border-hover); }
-.fim-input:focus, .fim-textarea:focus, .fim-editor:focus {
+.fim-input:hover:not(:disabled) { border-color: var(--fim-border-hover); }
+.fim-input:focus {
   outline: none;
   border-color: var(--fim-brand);
   box-shadow: 0 0 0 3px var(--fim-brand-ring);
 }
-.fim-input:disabled, .fim-textarea:disabled {
+.fim-input:disabled {
   background: var(--fim-subtle);
   color: var(--fim-muted);
   cursor: not-allowed;
@@ -463,27 +457,6 @@ export const CONSOLE_CSS = `
   pointer-events: none;
   display: inline-flex;
   align-items: center;
-}
-.fim-textarea {
-  height: auto;
-  padding: 8px 11px;
-  resize: vertical;
-  min-height: 72px;
-  line-height: 1.5;
-}
-.fim-editor {
-  width: 100%;
-  min-height: 390px;
-  padding: 14px 16px;
-  border-radius: var(--fim-radius-md);
-  border: 1px solid var(--fim-border-strong);
-  background: var(--fim-bg);
-  color: var(--fim-fg);
-  font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
-  font-size: 12.5px;
-  line-height: 1.65;
-  resize: vertical;
-  transition: border-color .15s ease, box-shadow .15s ease;
 }
 
 /* ─── Custom Popover Select ─── */
@@ -566,29 +539,6 @@ export const CONSOLE_CSS = `
 }
 .fim-sel-pop[data-dir="up"] { top: auto; bottom: calc(100% + 5px); }
 .fim-sel-pop[data-align="right"] { left: auto; right: 0; }
-
-/* ─── Inline Per-Chat Skill Picker Popover ─── */
-.fim-skill-pop-wrap {
-  position: relative;
-  display: inline-flex;
-}
-.fim-skill-pop {
-  position: absolute;
-  right: 0;
-  top: calc(100% + 6px);
-  width: 280px;
-  padding: 12px;
-  border-radius: var(--fim-radius-md);
-  border: 1px solid var(--fim-border-strong);
-  background: var(--fim-surface);
-  box-shadow: var(--fim-shadow-pop);
-  z-index: 85;
-  animation: fim-pop-in .14s ease;
-  display: flex;
-  flex-direction: column;
-  gap: 10px;
-}
-.fim-skill-pop[data-dir="up"] { top: auto; bottom: calc(100% + 6px); }
 .fim-sel-search {
   padding: 3px 3px 4px;
   border-bottom: 1px solid var(--fim-border);
@@ -895,10 +845,6 @@ export const CONSOLE_CSS = `
   flex: 0 0 112px;
   white-space: nowrap;
 }
-.fim-bot-chat-target {
-  flex: 0 1 360px;
-  min-width: 0;
-}
 .fim-chat-actions {
   margin-inline-start: auto;
 }
@@ -945,56 +891,6 @@ export const CONSOLE_CSS = `
   align-items: center;
   justify-content: center;
   color: var(--fim-muted);
-}
-
-/* ─── Skill Rail Items ─── */
-.fim-root .fim-skill-item {
-  width: 100%;
-  text-align: left;
-  padding: 8px 11px;
-  border-radius: var(--fim-radius-sm);
-  border: 1px solid transparent;
-  background: transparent;
-  color: var(--fim-fg);
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 8px;
-  position: relative;
-}
-.fim-root .fim-skill-item:hover { background: var(--fim-subtle); }
-.fim-root .fim-skill-item[aria-current="true"] {
-  background: var(--fim-brand-soft);
-  border-color: rgba(51, 112, 255, 0.25);
-  color: var(--fim-brand);
-  font-weight: 600;
-}
-.fim-skill-name { font-weight: 560; font-size: 12.5px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-
-/* ─── Tag Pills ─── */
-.fim-root .fim-tag {
-  display: inline-flex;
-  align-items: center;
-  gap: 5px;
-  height: 26px;
-  padding: 0 10px;
-  border-radius: 999px;
-  border: 1px solid var(--fim-border-strong);
-  background: var(--fim-surface);
-  font-size: 11.5px;
-  font-weight: 500;
-  color: var(--fim-muted);
-  cursor: pointer;
-}
-.fim-root .fim-tag:hover:not(:disabled) {
-  border-color: var(--fim-border-hover);
-  color: var(--fim-fg);
-}
-.fim-root .fim-tag[data-active="true"] {
-  border-color: rgba(51, 112, 255, 0.35);
-  background: var(--fim-brand-soft);
-  color: var(--fim-brand);
-  font-weight: 600;
 }
 
 .fim-divider { height: 1px; background: var(--fim-border); }

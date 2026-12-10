@@ -1,5 +1,8 @@
 # 飞书个人分身（Avatar）流程审核与优化方案
 
+> [!NOTE]
+> **历史归档快照（2026-12-07）**：本文档记录早期审计与优化过程，部分实现细节已被后续重构取代；当前运行时基线请以 [avatar-workflow.html](./avatar-workflow.html) 为准。
+
 > **审核日期**：2026-12-07  
 > **代码基线**：`main`（`f71e947` + 本地「显式挂起 · 无定时静默」与全量审核修复工作区）  
 > **配套流程图**：[avatar-workflow.html](./avatar-workflow.html)  

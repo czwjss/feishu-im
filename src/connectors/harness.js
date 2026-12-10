@@ -28,6 +28,7 @@ export class HarnessAdapter {
   #ctx;
   #gateway;
   #peer;
+  #promptObservers = new Set();
 
   constructor(ctx) {
     this.#ctx = ctx;
@@ -86,13 +87,24 @@ export class HarnessAdapter {
     return res?.title ?? clean;
   }
 
+  onPrompt(listener) {
+    if (typeof listener !== 'function') return () => {};
+    this.#promptObservers.add(listener);
+    return () => { this.#promptObservers.delete(listener); };
+  }
+
   async prompt(sessionId, content, { mode = 'queue', requestId, signal } = {}) {
     const parts = typeof content === 'string' ? [{ type: 'text', text: content }] : content;
+    const resolvedRequestId = requestId ?? `feishu-im-${randomUUID()}`;
+    const resolvedMode = mode === 'steer' ? 'steer' : 'queue';
+    for (const observer of [...this.#promptObservers]) {
+      try { observer({ sessionId, requestId: resolvedRequestId, mode: resolvedMode }); } catch {}
+    }
     return this.invoke('session', 'prompt', {
       request: {
-        requestId: requestId ?? `feishu-im-${randomUUID()}`,
+        requestId: resolvedRequestId,
         sessionId,
-        mode: mode === 'steer' ? 'steer' : 'queue',
+        mode: resolvedMode,
         content: parts,
       },
     }, signal);

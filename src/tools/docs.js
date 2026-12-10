@@ -25,15 +25,20 @@ const READ_ACTIONS = new Set(['fetch', 'history', 'search', 'list', 'inspect', '
 export function createDocsTool({ core, harness = null, avatarSendTracker = null, isControlAgent = null }) {
   return defineFeishuTool({
     name: 'feishu_docs',
-    description: '统一飞书云文档（docs_ai/v1）、知识库（Wiki）与云空间（Drive）工具：读/建/原子改文档与查历史（fetch/create/update/history）、搜索文档与知识库（search）、列目录/空间/节点（list）、查元数据（inspect）、建目录/移动/重命名/删除（mkdir/move/rename/delete）、上传/下载/原地覆盖及导入导出任务。默认以个人用户身份（user）调用；只读会话自动拦截写操作。',
+    description: '统一飞书云文档（docs_ai/v1）、知识库（Wiki）与云空间（Drive）工具：读/建/原子改文档与查历史（fetch/create/update/history）、搜索文档与知识库（search）、列目录/空间/节点（list）、查元数据（inspect）、建目录/移动/重命名/删除（mkdir/move/rename/delete）、上传/下载/原地覆盖及导入导出任务。仅支持个人用户身份（user）调用；只读会话自动拦截写操作。',
     // Raised to 5 min so >20MB multipart uploads are never prematurely killed.
     timeoutMs: 300_000,
     isConcurrencySafe: (args) => READ_ACTIONS.has(args?.action),
-    beforeExecute: (_args, context) => assertNotControlSession(context, {
-      isControlAgent,
-      avatarSendTracker,
-      toolName: 'feishu_docs',
-    }),
+    beforeExecute: (args, context) => {
+      assertNotControlSession(context, {
+        isControlAgent,
+        avatarSendTracker,
+        toolName: 'feishu_docs',
+      });
+      if (args?.identity === 'bot') {
+        resolveActionIdentity(core, args.identity, { requireUser: true });
+      }
+    },
     presentCall: (args) => {
       const action = args?.action ?? '';
       const kind = action === 'search' || action === 'list'
@@ -45,13 +50,13 @@ export function createDocsTool({ core, harness = null, avatarSendTracker = null,
     errorContext: (args) => ({
       brand: core.configStore.app?.brand,
       appId: core.configStore.app?.appId,
-      identity: resolveErrorIdentity(args?.identity, { requireUser: args?.action === 'search' }),
+      identity: resolveErrorIdentity(args?.identity, { requireUser: true }),
     }),
     parameters: {
       type: 'object',
       additionalProperties: false,
       properties: {
-        identity: { type: 'string', enum: ['auto', 'bot', 'user'], default: 'auto', description: '调用身份：auto（默认使用 user 个人授权，未授权直接报错不静默降级）/ user / bot。' },
+        identity: { type: 'string', enum: ['auto', 'user'], default: 'auto', description: '调用身份：仅支持个人用户身份（auto 默认走 user，未授权直接报错不静默降级）。' },
         action: {
           type: 'string',
           enum: [
@@ -114,7 +119,7 @@ export function createDocsTool({ core, harness = null, avatarSendTracker = null,
         if (args.action !== 'download') {
           assertWriteAllowed(env, `feishu_docs.${args.action}`);
         }
-        if (env.sandboxMode !== 'read-only' && typeof avatarSendTracker?.guardAvatarOutbound === 'function') {
+        if (typeof avatarSendTracker?.guardAvatarOutbound === 'function') {
           const check = await avatarSendTracker.guardAvatarOutbound(context?.agent?.session, { preflight: false });
           if (check && check.allowed === false) {
             return renderAvatarBlockedResult(
@@ -125,7 +130,7 @@ export function createDocsTool({ core, harness = null, avatarSendTracker = null,
           }
         }
       }
-      const identity = resolveActionIdentity(core, args.identity, { defaultIdentity: 'user' });
+      const identity = resolveActionIdentity(core, args.identity, { requireUser: true });
       const format = args.format ?? 'markdown';
       const limit = Math.min(50, Math.max(1, args.limit ?? 20));
       const docRefInput = args.doc || args.target;

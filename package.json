@@ -2,7 +2,7 @@
   "name": "@czwjss/feishu-im",
   "version": "0.1.2",
   "type": "module",
-  "description": "DeepSeek Harness 飞书插件（内置与可扩展技能 + 统一双身份工具 + LarkChannel 对接 + JSX 管理中控台）",
+  "description": "DeepSeek Harness 飞书插件（内置技能 + 统一双身份工具 + feishu-control 私聊遥控 + 个人分身被动值守 + JSX 管理中控台）",
   "exports": {
     ".": "./index.js",
     "./client": "./client.js",
@@ -17,7 +17,8 @@
     "cordis.patch.yml",
     "locale/*.json",
     "icon.svg",
-    "docs"
+    "docs/avatar-workflow.html",
+    "docs/custom-card-2.0-guide.md"
   ],
   "dsh": {
     "bundle": {
@@ -29,8 +30,7 @@
       "inject": [
         "@deepseek-ai/dsh-client-ui-layout",
         "@deepseek-ai/dsh-client-ui-sidebar",
-        "@deepseek-ai/dsh-client-ui-workspace",
-        "@deepseek-ai/dsh-client-ui-conversation"
+        "@deepseek-ai/dsh-client-ui-workspace"
       ]
     }
   },

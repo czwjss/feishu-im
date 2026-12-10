@@ -2,14 +2,16 @@
  * Card 2.0 interactive approvals and structured form questions.
  *
  * Design highlights:
- * - Synchronous `card.action.trigger` response returns `{ toast, card }` within 3s,
- *   locking the card in place with zero flash or race.
+ * - `handleCardTrigger()` builds `{ toast, card }` / close descriptors synchronously while
+ *   `BotConnector` immediately ACKs the WS callback and patches/closes the card asynchronously
+ *   right after ACK to avoid flash-and-revert and 3s timeouts.
  * - Supports single-choice button questions AND Card 2.0 native `form`
  *   (multi-select dropdown + free-text input) for rich user-questions.
  * - Races cleanly with DSH Web UI; if Web UI resolves first, updates the card once asynchronously.
  * - Strictly card-callback only (no fragile plain-text regex interception).
  */
 import { randomUUID } from 'node:crypto';
+import { CARD_PADDING, sanitizeRichMarkdown } from '../core/card-builder.js';
 
 const DEFAULT_TIMEOUT_MS = 10 * 60_000;
 
@@ -54,9 +56,8 @@ const VALID_TEXT_TAG_COLORS = new Set([
   'neutral', 'blue', 'turquoise', 'lime', 'orange', 'violet',
   'indigo', 'wathet', 'green', 'yellow', 'red', 'purple', 'carmine',
 ]);
-const AVATAR_FILTER_KEYS = new Set(['all', 'group', 'p2p', 'suspended', 'initiated']);
+const AVATAR_FILTER_KEYS = new Set(['all', 'group', 'p2p', 'suspended']);
 const DEFAULT_PAGE_SIZE = 8;
-const CARD_PADDING = '12px 16px 12px 16px';
 const ROW_LEFT_PADDING = '6px 6px 6px 10px';
 const ROW_RIGHT_PADDING = '6px 10px 6px 4px';
 
@@ -497,7 +498,140 @@ export function buildClosedCard(title = '交互卡片 · 已关闭') {
   };
 }
 
-export function buildApprovalCard({ id, request, sourceLabel = '', resolved = null, botName = '' }) {
+function avatarQuickActionButtons({ sessionId = '', chatId = '', suspendLabel = '挂起接管', includeSuspend = true, size = 'tiny' } = {}) {
+  const buttons = [];
+  if (sessionId || chatId) {
+    buttons.push(cardButton(
+      '切入会话',
+      { kind: 'bridge_action', op: 'av_card_focus', sessionId: sessionId || '', chatId: chatId || '' },
+      'default',
+      { size },
+    ));
+  }
+  if (includeSuspend && chatId) {
+    buttons.push(cardButton(
+      suspendLabel,
+      { kind: 'bridge_action', op: 'av_card_suspend', chatId, sessionId: sessionId || '' },
+      'default',
+      { size },
+    ));
+  }
+  return buttons;
+}
+
+/** Build an interactive Card 2.0 handover notification pushed to the admin Bot DM. */
+export function buildAvatarHandoverCard({
+  id = '',
+  botName = '',
+  chatId = '',
+  sessionId = '',
+  chatTitle = '',
+  title = '',
+  content = '',
+  fields = [],
+  suggestedReply = '',
+  resolved = null,
+} = {}) {
+  const isReplied = resolved?.kind === 'replied';
+  const headerTemplate = resolved ? (isReplied ? 'green' : 'grey') : 'orange';
+  const statusTag = resolved
+    ? (isReplied ? headerTag('已按建议回复', 'green') : headerTag('已挂起', 'neutral'))
+    : headerTag('待处理', 'orange');
+  const cardTitle = formatCardTitle(botName, '分身转交');
+  const sourceText = chatTitle || (chatId ? `会话 ${chatId.slice(-6)}` : '');
+  const elements = [];
+
+  const metaLines = [];
+  if (sourceText) metaLines.push(`**来源**：${escCardMd(sourceText)}`);
+  if (title) metaLines.push(`**事项**：${escCardMd(title)}`);
+  if (metaLines.length > 0) {
+    elements.push({ tag: 'markdown', content: metaLines.join('\n') });
+  }
+  if (content) {
+    elements.push({ tag: 'markdown', content: sanitizeRichMarkdown(String(content).trim()) });
+  }
+  const safeFields = Array.isArray(fields)
+    ? fields
+      .filter((f) => f && typeof f.label === 'string' && f.label.trim() && f.value !== undefined)
+      .slice(0, 12)
+    : [];
+  if (safeFields.length > 0) {
+    elements.push({
+      tag: 'markdown',
+      content: safeFields.map((f) => `**${escCardMd(f.label)}**：${sanitizeRichMarkdown(String(f.value ?? '').trim())}`).join('\n'),
+    });
+  }
+  const replyText = typeof suggestedReply === 'string' ? suggestedReply.trim() : '';
+  if (replyText) {
+    elements.push({
+      tag: 'column_set',
+      flex_mode: 'none',
+      background_style: 'grey-50',
+      margin: '4px 0px 4px 0px',
+      columns: [{
+        tag: 'column',
+        width: 'weighted',
+        weight: 1,
+        padding: '8px 10px 8px 10px',
+        elements: [{
+          tag: 'markdown',
+          content: `**建议回复**\n${sanitizeRichMarkdown(replyText)}`,
+        }],
+      }],
+    });
+  }
+
+  if (resolved) {
+    elements.push({ tag: 'markdown', content: `---\n${resolved.text}` });
+    elements.push(buttonRow([
+      ...avatarQuickActionButtons({ sessionId, chatId, includeSuspend: false, size: 'small' }),
+      closeCardButton(cardTitle),
+    ]));
+  } else {
+    const buttons = [];
+    if (replyText && id && chatId) {
+      buttons.push(cardButton(
+        '按建议回复',
+        { kind: 'bridge_action', op: 'av_handover_reply', handoverId: id, chatId, sessionId: sessionId || '' },
+        'primary_filled',
+        { size: 'small' },
+      ));
+    }
+    if (sessionId || chatId) {
+      buttons.push(cardButton(
+        '切入会话',
+        { kind: 'bridge_action', op: 'av_card_focus', sessionId: sessionId || '', chatId: chatId || '' },
+        buttons.length === 0 ? 'primary_filled' : 'default',
+        { size: 'small' },
+      ));
+    }
+    if (chatId) {
+      buttons.push(cardButton(
+        '挂起接管',
+        { kind: 'bridge_action', op: 'av_card_suspend', chatId, sessionId: sessionId || '', ...(id ? { handoverId: id } : {}) },
+        'default',
+        { size: 'small' },
+      ));
+    }
+    buttons.push(closeCardButton(cardTitle));
+    elements.push(buttonRow(buttons));
+  }
+
+  return {
+    schema: '2.0',
+    config: { update_multi: true, wide_screen_mode: true },
+    header: {
+      template: headerTemplate,
+      padding: CARD_PADDING,
+      title: { tag: 'plain_text', content: cardTitle },
+      ...(sourceText ? { subtitle: { tag: 'plain_text', content: `飞书分身 · ${sourceText}` } } : {}),
+      text_tag_list: [statusTag],
+    },
+    body: { padding: CARD_PADDING, elements },
+  };
+}
+
+export function buildApprovalCard({ id, request, sourceLabel = '', resolved = null, botName = '', sessionId = '', avatarChatId = '' }) {
   const headerTemplate = resolved
     ? (resolved.approved ? 'green' : 'grey')
     : 'orange';
@@ -515,13 +649,20 @@ export function buildApprovalCard({ id, request, sourceLabel = '', resolved = nu
       tag: 'markdown',
       content: `---\n${resolved.text}`,
     });
-    elements.push(buttonRow([closeCardButton(formatCardTitle(botName, '工具审批'))]));
+    const resolvedButtons = avatarChatId
+      ? avatarQuickActionButtons({ sessionId, chatId: avatarChatId, includeSuspend: false, size: 'small' })
+      : [];
+    resolvedButtons.push(closeCardButton(formatCardTitle(botName, '工具审批')));
+    elements.push(buttonRow(resolvedButtons));
   } else {
     elements.push(buttonRow([
       cardButton('批准一次', { kind: 'approval', id, decision: 'allowed-once' }, 'primary_filled', { size: 'small' }),
       cardButton('拒绝', { kind: 'approval', id, decision: 'rejected' }, 'danger', { size: 'small' }),
       cardButton('关闭', { kind: 'approval', id, decision: 'close' }, 'text', { size: 'small' }),
     ]));
+    if (avatarChatId) {
+      elements.push(buttonRow(avatarQuickActionButtons({ sessionId, chatId: avatarChatId, suspendLabel: '挂起并拒绝' })));
+    }
   }
 
   return {
@@ -538,7 +679,7 @@ export function buildApprovalCard({ id, request, sourceLabel = '', resolved = nu
   };
 }
 
-export function buildQuestionCard({ id, questions, sourceLabel = '', resolved = null, botName = '' }) {
+export function buildQuestionCard({ id, questions, sourceLabel = '', resolved = null, botName = '', sessionId = '', avatarChatId = '' }) {
   const isSingleSimple = questions.length === 1
     && questions[0].multiSelect !== true
     && Array.isArray(questions[0].options)
@@ -555,7 +696,11 @@ export function buildQuestionCard({ id, questions, sourceLabel = '', resolved = 
       elements.push({ tag: 'markdown', content: `**${escCardMd(q.question ?? q.header ?? '问题')}**` });
     }
     elements.push({ tag: 'markdown', content: `---\n${resolved.text}` });
-    elements.push(buttonRow([closeCardButton(formatCardTitle(botName, '需要确认'))]));
+    const resolvedButtons = avatarChatId
+      ? avatarQuickActionButtons({ sessionId, chatId: avatarChatId, includeSuspend: false, size: 'small' })
+      : [];
+    resolvedButtons.push(closeCardButton(formatCardTitle(botName, '需要确认')));
+    elements.push(buttonRow(resolvedButtons));
   } else if (isSingleSimple) {
     const q = questions[0];
     elements.push({ tag: 'markdown', content: `**${escCardMd(q.question ?? q.header ?? '请选择')}**` });
@@ -567,6 +712,9 @@ export function buildQuestionCard({ id, questions, sourceLabel = '', resolved = 
     ));
     buttons.push(cardButton('关闭', { kind: 'question_close', id }, 'text', { size: 'small' }));
     elements.push(buttonRow(buttons));
+    if (avatarChatId) {
+      elements.push(buttonRow(avatarQuickActionButtons({ sessionId, chatId: avatarChatId, suspendLabel: '挂起并取消' })));
+    }
   } else {
     // Rich Card 2.0 Form supporting multi-question, multi-select, and free-text answers
     const formElements = [];
@@ -605,8 +753,12 @@ export function buildQuestionCard({ id, questions, sourceLabel = '', resolved = 
       name: `form_${id.slice(0, 8)}`,
       elements: formElements,
     });
-    // Placed outside the form so dismissing never triggers form validation.
-    elements.push(buttonRow([cardButton('关闭', { kind: 'question_close', id }, 'text', { size: 'small' })]));
+    // Placed outside the form so dismissing or switching sessions never triggers form validation.
+    const footerButtons = avatarChatId
+      ? avatarQuickActionButtons({ sessionId, chatId: avatarChatId, suspendLabel: '挂起并取消' })
+      : [];
+    footerButtons.push(cardButton('关闭', { kind: 'question_close', id }, 'text', { size: 'small' }));
+    elements.push(buttonRow(footerButtons));
   }
 
   const qTag = resolved
@@ -757,7 +909,7 @@ export function buildSessionSwitcherCard({
       { size: 'small' },
     ));
   }
-  if (activeItem && !focusedIsControl) {
+  if (focusedSid && !focusedIsControl) {
     ctrlButtons.push(cardButton('回总控', { kind: 'bridge_action', op: 'home', ...listState }, 'default', { size: 'small' }));
   }
   if (focusedSid && focusedRunning) {
@@ -805,8 +957,8 @@ export function buildSessionSwitcherCard({
       safePage,
       totalPages,
       totalItems: list.length,
-      prevValue: { kind: 'bridge_action', op: 'list_sessions', ...listState, page: Math.max(0, safePage - 1) },
-      nextValue: { kind: 'bridge_action', op: 'list_sessions', ...listState, page: Math.min(totalPages - 1, safePage + 1) },
+      prevValue: { kind: 'bridge_action', op: 'list_sessions', ...listState, page: Math.max(0, safePage - 1), paging: true },
+      nextValue: { kind: 'bridge_action', op: 'list_sessions', ...listState, page: Math.min(totalPages - 1, safePage + 1), paging: true },
     }));
   }
 
@@ -987,8 +1139,12 @@ export function buildNewSessionCard({
   const effectiveModelKey = selectedModelKey || (inheritedModel ? `${inheritedModel.provider}::${inheritedModel.model}` : '');
   const targetModel = normalizedModels.find((m) => m.key === effectiveModelKey) ?? null;
 
+  const bridgeModelKey = bDef.model?.provider && bDef.model?.model ? `${bDef.model.provider}::${bDef.model.model}` : '';
+  const modelDiffersFromBridge = Boolean(selectedModelKey && selectedModelKey !== bridgeModelKey);
   const selectedEffort = typeof d.reasoningEffort === 'string' && d.reasoningEffort.trim() ? d.reasoningEffort.trim() : '';
-  const inheritedEffort = String(bDef.reasoningEffort ?? bDef.model?.reasoningEffort ?? defaultModel?.reasoningEffort ?? '').trim();
+  const inheritedEffort = modelDiffersFromBridge
+    ? ''
+    : String(bDef.reasoningEffort ?? bDef.model?.reasoningEffort ?? defaultModel?.reasoningEffort ?? '').trim();
   const effortChoices = resolveEffortChoices(targetModel);
 
   const selectablePerms = toSelectablePermissions(permissionPresets);
@@ -1147,10 +1303,8 @@ export function buildNewSessionCard({
 }
 
 function avatarChatTier(c) {
-  if (c.suspended && c.suspendReason !== 'owner_initiated') return 0;
-  if (!c.suspended && c.chatType === 'group') return 1;
-  if (!c.suspended) return 2;
-  return 3; // owner_initiated
+  if (c.suspended) return 0;
+  return c.chatType === 'group' ? 1 : 2;
 }
 
 function emptyAvatarFilterHint(filter, directEnabled) {
@@ -1161,7 +1315,6 @@ function emptyAvatarFilterHint(filter, directEnabled) {
       : '活跃私聊监听已关闭，点击上方「开启私聊」即可自动跟踪。';
   }
   if (filter === 'suspended') return '当前没有待恢复的挂起会话。';
-  if (filter === 'initiated') return '当前没有本人发起的新私聊。';
   return '暂无受管会话，可开启私聊或点击上方「+ 添加群聊」添加群聊。';
 }
 
@@ -1182,25 +1335,20 @@ export function buildAvatarStatusCard({
 
   const isGroup = (c) => c.chatType === 'group';
   const isP2p = (c) => c.chatType !== 'group';
-  const isOwnerInitiated = (c) => Boolean(c.suspended && c.suspendReason === 'owner_initiated');
-  const isAlertSuspended = (c) => Boolean(c.suspended && c.suspendReason !== 'owner_initiated');
+  const isSuspended = (c) => Boolean(c.suspended);
 
-  const alertSuspended = configuredChats.filter(isAlertSuspended);
-  const ownerInitiated = configuredChats.filter(isOwnerInitiated);
+  const suspendedChats = configuredChats.filter(isSuspended);
   const totalCount = configuredChats.length;
   const groupCount = configuredChats.filter(isGroup).length;
   const p2pCount = configuredChats.filter(isP2p).length;
-  const suspendedCount = alertSuspended.length;
-  const initiatedCount = ownerInitiated.length;
+  const suspendedCount = suspendedChats.length;
 
-  let activeFilter = AVATAR_FILTER_KEYS.has(filter) ? filter : 'all';
-  if (activeFilter === 'initiated' && initiatedCount === 0) activeFilter = 'all';
+  const activeFilter = AVATAR_FILTER_KEYS.has(filter) ? filter : 'all';
 
   let filtered;
   if (activeFilter === 'group') filtered = configuredChats.filter(isGroup);
   else if (activeFilter === 'p2p') filtered = configuredChats.filter(isP2p);
-  else if (activeFilter === 'suspended') filtered = alertSuspended;
-  else if (activeFilter === 'initiated') filtered = ownerInitiated;
+  else if (activeFilter === 'suspended') filtered = suspendedChats;
   else filtered = configuredChats;
 
   const sorted = [...filtered].sort((a, b) => (
@@ -1223,7 +1371,6 @@ export function buildAvatarStatusCard({
   const suspKpi = suspendedCount > 0
     ? `<font color='orange'>**${suspendedCount}**</font>`
     : '**0**';
-  const initSub = initiatedCount > 0 ? ` <font color='grey'>+${initiatedCount} 发起</font>` : '';
   const kpiCol = (label, valueMd, padding) => ({
     tag: 'column',
     width: 'weighted',
@@ -1240,7 +1387,7 @@ export function buildAvatarStatusCard({
       kpiCol('受管会话', `**${totalCount}**`, '10px 4px 10px 12px'),
       kpiCol('关注群聊', `**${groupCount}**`, '10px 4px 10px 4px'),
       kpiCol('活跃私聊', `**${p2pCount}**${directEnabled ? '' : ' <font color=\'grey\'>(关)</font>'}`, '10px 4px 10px 4px'),
-      kpiCol('待恢复', `${suspKpi}${initSub}`, '10px 12px 10px 4px'),
+      kpiCol('待恢复', suspKpi, '10px 12px 10px 4px'),
     ],
   });
 
@@ -1285,9 +1432,6 @@ export function buildAvatarStatusCard({
     { key: 'p2p', label: `私聊 (${p2pCount})` },
     { key: 'suspended', label: `已挂起 (${suspendedCount})` },
   ];
-  if (initiatedCount > 0) {
-    tabs.push({ key: 'initiated', label: `本人发起 (${initiatedCount})` });
-  }
   elements.push(buttonRow(
     tabs.map((t) => cardButton(
       t.label,
@@ -1309,7 +1453,7 @@ export function buildAvatarStatusCard({
       const typePill = isGroup(c) ? inlineTag('群聊', 'blue') : inlineTag('私聊', 'neutral');
       let statusPill;
       let actionBtn;
-      if (isAlertSuspended(c)) {
+      if (isSuspended(c)) {
         const reasonLabel = c.suspendReason === 'manual' ? '手动挂起' : '本人接管';
         statusPill = inlineTag(reasonLabel, 'orange');
         actionBtn = cardButton(
@@ -1318,16 +1462,8 @@ export function buildAvatarStatusCard({
           'primary',
           { size: 'small' },
         );
-      } else if (isOwnerInitiated(c)) {
-        statusPill = inlineTag('本人发起', 'neutral');
-        actionBtn = cardButton(
-          '开启监听',
-          { kind: 'bridge_action', op: 'avatar_resume', chatId: c.chatId, ...viewState },
-          'primary_text',
-          { size: 'small' },
-        );
       } else {
-        statusPill = inlineTag('监听中', 'green');
+        statusPill = enabled ? inlineTag('监听中', 'green') : inlineTag('已暂停', 'neutral');
         actionBtn = cardButton(
           '挂起',
           { kind: 'bridge_action', op: 'avatar_pause', chatId: c.chatId, ...viewState },
@@ -1542,6 +1678,7 @@ export class InteractionController {
   #timeoutMs;
   #logger;
   #pending = new Map();
+  #dismissedTotal = 0;
   #disposed = false;
 
   constructor({
@@ -1561,27 +1698,36 @@ export class InteractionController {
   }
 
   get pendingCount() { return this.#pending.size; }
+  get dismissedTotal() { return this.#dismissedTotal; }
 
-  approve(request, next, { chatId = null, openId = null, chatType = 'p2p', sourceLabel = '', allowTargetOpenId = false } = {}) {
+  approve(request, next, { chatId = null, openId = null, chatType = 'p2p', sourceLabel = '', allowTargetOpenId = false, sessionId = null, avatarChatId = '' } = {}) {
     const hostKey = resolveApprovalHostKey(request);
     if (hostKey && [...this.#pending.values()].some((e) => e.hostKey === hostKey)) {
       return next();
     }
-    return this.#runInteraction({ kind: 'approval', chatId, openId, chatType, sourceLabel, allowTargetOpenId, hostKey, request }, next);
+    return this.#runInteraction({ kind: 'approval', chatId, openId, chatType, sourceLabel, allowTargetOpenId, sessionId, avatarChatId, hostKey, request }, next);
   }
 
-  ask(request, next, { chatId = null, openId = null, chatType = 'p2p', sourceLabel = '' } = {}) {
+  ask(request, next, { chatId = null, openId = null, chatType = 'p2p', sourceLabel = '', allowTargetOpenId = false, sessionId = null, avatarChatId = '' } = {}) {
     const questions = Array.isArray(request?.questions) ? request.questions : [];
     if (!questions.length) return next();
-    return this.#runInteraction({ kind: 'question', chatId, openId, chatType, sourceLabel, questions, request }, next);
+    return this.#runInteraction({ kind: 'question', chatId, openId, chatType, sourceLabel, allowTargetOpenId, sessionId, avatarChatId, questions, request }, next);
   }
 
   #buildCard(entry, resolved = null) {
     const botName = typeof this.#getBotName === 'function' ? (this.#getBotName() || '') : '';
+    const shared = {
+      id: entry.id,
+      sourceLabel: entry.sourceLabel,
+      resolved,
+      botName,
+      sessionId: entry.sessionId || '',
+      avatarChatId: entry.avatarChatId || '',
+    };
     if (entry.kind === 'approval') {
-      return buildApprovalCard({ id: entry.id, request: entry.request, sourceLabel: entry.sourceLabel, resolved, botName });
+      return buildApprovalCard({ ...shared, request: entry.request });
     }
-    return buildQuestionCard({ id: entry.id, questions: entry.questions, sourceLabel: entry.sourceLabel, resolved, botName });
+    return buildQuestionCard({ ...shared, questions: entry.questions });
   }
 
   #runInteraction(spec, next) {
@@ -1660,7 +1806,7 @@ export class InteractionController {
   #formatResolution(entry, { outcome, error, source, operator, closed = false }) {
     if (source === 'suspended') {
       return entry.kind === 'approval'
-        ? { approved: false, text: '⚪ 已自动取消（分身已挂起）' }
+        ? { approved: false, rejected: true, text: '🔴 已自动拒绝（分身已挂起）' }
         : { cancelled: true, text: '⚪ 已自动取消（分身已挂起）' };
     }
     const via = source === 'web' ? '（已在桌面端处理）' : (operator ? `（操作人：${operator}）` : '');
@@ -1683,19 +1829,21 @@ export class InteractionController {
   }
 
   /**
-   * Handle raw `card.action.trigger` event and synchronously return `{ toast, card }`.
+   * Handle raw `card.action.trigger` event and synchronously build `{ toast, card }` / close descriptor
+   * for `BotConnector` to patch/close asynchronously after the WS callback ACK.
    */
   handleCardTrigger(rawEvent) {
     const action = rawEvent?.action ?? {};
     const val = action.value && typeof action.value === 'object' ? action.value : null;
     if (!val?.kind || !val?.id) return undefined;
 
+    const botName = typeof this.#getBotName === 'function' ? (this.#getBotName() || '') : '';
     const isApprovalClose = val.kind === 'approval' && val.decision === 'close';
     const isQuestionClose = val.kind === 'question_close';
     const entry = this.#pending.get(val.id);
     if (!entry) {
       if (isApprovalClose || isQuestionClose) {
-        const closeLabel = isApprovalClose ? '工具审批 · 已关闭' : '提问 · 已关闭';
+        const closeLabel = formatCardTitle(botName, isApprovalClose ? '工具审批' : '需要确认');
         return {
           ...toastResp('已关闭卡片', 'info', buildClosedCard(closeLabel)),
           shouldClose: true,
@@ -1731,7 +1879,7 @@ export class InteractionController {
         return {
           ...toastResp('已关闭审批卡片', 'info', lockedCard),
           shouldClose: true,
-          closeLabel: '工具审批 · 已关闭',
+          closeLabel: formatCardTitle(botName, '工具审批'),
         };
       }
       const decision = val.decision === 'allowed-once' ? 'allowed-once' : 'rejected';
@@ -1748,7 +1896,7 @@ export class InteractionController {
       return {
         ...toastResp('已关闭提问卡片', 'info', lockedCard),
         shouldClose: true,
-        closeLabel: '提问 · 已关闭',
+        closeLabel: formatCardTitle(botName, '需要确认'),
       };
     }
 
@@ -1788,6 +1936,7 @@ export class InteractionController {
     for (const entry of [...this.#pending.values()]) {
       if (entry.done || entry.sessionId !== sessionId) continue;
       count += 1;
+      this.#dismissedTotal += 1;
       if (entry.kind === 'approval') {
         entry.finish('rejected', null, { source: reason });
       } else {

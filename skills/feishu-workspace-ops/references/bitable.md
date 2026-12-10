@@ -2,7 +2,7 @@
 
 ## 定位表和字段
 
-从多维表格链接（`/base/<app_token>`）取得 `app_token`；若链接为知识库页面（`/wiki/<node_token>`），先调用 `feishu_docs(action="inspect", target="wiki:<node_token>")` 取 `node.obj_token` 作为 `app_token`。已知 `table_id` 可直接读字段；仅有表名时，先用 `GET bitable/v1/apps/<app_token>/tables` 查看表列表，再用 `GET bitable/v1/apps/<app_token>/tables/<table_id>/fields` 核对字段名、类型和选项。使用拥有目标表权限的身份。
+从多维表格链接（`/base/<app_token>`）取得 `app_token`；若链接为知识库页面（`/wiki/<node_token>`），先调用 `feishu_docs(action="inspect", target="wiki:<node_token>")` 取 `node.obj_token` 作为 `app_token`。已知 `table_id` 可直接读字段；仅有表名时，先用 `GET bitable/v1/apps/<app_token>/tables` 查看表列表，再用 `GET bitable/v1/apps/<app_token>/tables/<table_id>/fields` 核对字段名、类型和选项。Bot 默认仅含 9 项最小 IM 租户权限，请默认使用 `identity="user"`，仅在应用已手动开通对应多维表格租户权限时再传 `identity="bot"`。
 
 ## 筛选记录
 

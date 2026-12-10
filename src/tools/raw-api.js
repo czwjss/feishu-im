@@ -8,7 +8,6 @@
  */
 import { normalizeOpenApiPath } from '../core/client.js';
 import { FeishuError } from '../core/errors.js';
-import { extractInteractiveCardText, extractMessageContent, stripCardImagePlaceholders } from '../core/message-codec.js';
 import {
   assertNotControlSession,
   assertWriteAllowed,
@@ -21,7 +20,6 @@ import {
 import {
   executeWithAvatarOutboundGuard,
   isAvatarAutoTurnSession,
-  isDefinitePreDeliveryReject,
   renderAvatarBlockedResult,
   resolveP2pChatIdByOpenId,
 } from './im.js';
@@ -32,6 +30,7 @@ const READ_ONLY_POST_PATHS = [
   /^\/open-apis\/bitable\/v1\/apps\/[^/]+\/tables\/[^/]+\/records\/search$/,
   /^\/open-apis\/vc\/v1\/rooms\/search$/,
   /^\/open-apis\/search\/v2\/doc_wiki\/search$/,
+  /^\/open-apis\/docs_ai\/v1\/documents\/[^/]+\/fetch$/,
   /^\/open-apis\/drive\/v1\/metas\/batch_query$/,
   /^\/open-apis\/contact\/v3\/(?:users|departments)\/search$/,
   /^\/open-apis\/contact\/v3\/users\/batch_get_id$/,
@@ -93,57 +92,6 @@ function extractReceiveTarget(path, params, body) {
   const receiveIdType = String(params?.receive_id_type ?? body?.receive_id_type ?? queryType).trim();
   const receiveId = typeof body?.receive_id === 'string' ? body.receive_id.trim() : '';
   return { receiveIdType, receiveId };
-}
-
-function buildRawApiAmbiguousPayload(body, elapsedMs) {
-  if (!body || typeof body !== 'object') return null;
-  const msgType = typeof body.msg_type === 'string' ? body.msg_type.trim().toLowerCase() : '';
-  if (!msgType) return null;
-  const rawContent = typeof body.content === 'string'
-    ? body.content
-    : (body.content && typeof body.content === 'object' ? JSON.stringify(body.content) : '');
-  if (!rawContent) return null;
-  if (msgType === 'interactive') {
-    let parsedCard = null;
-    try { parsedCard = typeof body.content === 'object' ? body.content : JSON.parse(rawContent); } catch {}
-    if (!parsedCard || typeof parsedCard !== 'object') return null;
-    const imageKeys = [];
-    const rawText = extractInteractiveCardText(parsedCard, '', 1200, { imageKeys, includeKeys: false });
-    const dedupImageKeys = [...new Set(imageKeys)];
-    const cleanText = stripCardImagePlaceholders(rawText);
-    if (!cleanText && !dedupImageKeys.length) return null;
-    return {
-      elapsedMs,
-      msgType: 'interactive',
-      text: cleanText,
-      ...(dedupImageKeys.length ? { imageKey: dedupImageKeys[0], imageKeys: dedupImageKeys } : {}),
-    };
-  }
-  const { text, imageKeys, fileKey } = extractMessageContent({
-    msg_type: msgType,
-    body: { content: rawContent },
-  });
-  if (msgType === 'image') {
-    return imageKeys.length ? { elapsedMs, msgType: 'image', imageKey: imageKeys[0], imageKeys, text: '' } : null;
-  }
-  if (msgType === 'file' || msgType === 'audio' || msgType === 'media') {
-    return fileKey ? { elapsedMs, msgType, fileKey, text: '' } : null;
-  }
-  if (msgType === 'post') {
-    const dedupImageKeys = [...new Set(imageKeys)];
-    const rawTrimmed = rawContent.trim();
-    const isRawFallback = Boolean(rawTrimmed.startsWith('{') && text.trim() === rawTrimmed);
-    const cleanText = isRawFallback ? '' : stripCardImagePlaceholders(text);
-    if (!cleanText && !dedupImageKeys.length) return null;
-    return {
-      elapsedMs,
-      msgType: 'post',
-      text: cleanText,
-      ...(dedupImageKeys.length ? { imageKey: dedupImageKeys[0], imageKeys: dedupImageKeys } : {}),
-    };
-  }
-  const cleanText = text.trim();
-  return cleanText ? { elapsedMs, msgType, text: cleanText } : null;
 }
 
 export function isReadOnlyApiCall(method, path) {
@@ -283,21 +231,27 @@ export function createRawApiTool({ core, harness = null, avatarSendTracker = nul
         return { res, rendered: renderToolResult({ ok: true, identity, method, path: args.path, data: res?.data ?? res }) };
       };
 
-      if (!readOnly && isImMsgWrite && isAvatarSession && (isAvatarAutoTurn || (identity === 'user' && isMsgCreate))) {
-        const sourceChatId = avatarSendTracker.chatIdForSession?.(session.id) || '';
+      const trackUserCreate = Boolean(avatarSendTracker) && identity === 'user' && isMsgCreate;
+      if (!readOnly && isImMsgWrite && (isAvatarAutoTurn || trackUserCreate)) {
+        const sourceChatId = isAvatarSession ? (avatarSendTracker.chatIdForSession?.(session.id) || '') : '';
         const { receiveIdType, receiveId } = extractReceiveTarget(args.path, args.params, args.body);
         let targetChatId = '';
         if (receiveIdType === 'chat_id' && receiveId) {
           targetChatId = receiveId;
         } else if (typeof args.body?.chat_id === 'string' && args.body.chat_id.trim()) {
           targetChatId = args.body.chat_id.trim();
-        } else if (receiveIdType === 'open_id' && receiveId && identity === 'user' && isMsgCreate) {
+        } else if (
+          receiveIdType === 'open_id'
+          && receiveId
+          && trackUserCreate
+          && (isAvatarSession || avatarSendTracker.isEnabled !== false)
+        ) {
           targetChatId = await resolveP2pChatIdByOpenId(core, receiveId, env.signal);
         } else if (!receiveIdType && !receiveId && /^\/open-apis\/im\/v1\/messages\/[^/]+\/reply$/.test(cleanPath)) {
           targetChatId = sourceChatId;
         }
 
-        const trackSelfSend = identity === 'user' && isMsgCreate;
+        const trackSelfSend = trackUserCreate;
         const selfSendChatId = trackSelfSend ? targetChatId : '';
 
         return executeWithAvatarOutboundGuard(
@@ -307,26 +261,15 @@ export function createRawApiTool({ core, harness = null, avatarSendTracker = nul
           { method, path: args.path },
           '发送',
           async () => {
-            const startedAt = Date.now();
-            try {
-              const out = await runRequest();
-              if (args.pageAll) return out;
-              const data = out.res?.data ?? {};
-              const sentMessageId = data.message_id ?? data.message?.message_id ?? '';
-              const sentChatId = data.chat_id ?? data.message?.chat_id ?? selfSendChatId;
-              if (trackSelfSend && sentMessageId && sentChatId) {
-                await avatarSendTracker.recordSelfMessage?.(sentChatId, sentMessageId);
-              }
-              return out.rendered;
-            } catch (err) {
-              if (selfSendChatId && !isDefinitePreDeliveryReject(err)) {
-                const payload = buildRawApiAmbiguousPayload(args.body, Date.now() - startedAt);
-                if (payload) {
-                  avatarSendTracker.recordAmbiguousSelfSend?.(selfSendChatId, payload);
-                }
-              }
-              throw err;
+            const out = await runRequest();
+            if (args.pageAll) return out;
+            const data = out.res?.data ?? {};
+            const sentMessageId = data.message_id ?? data.message?.message_id ?? '';
+            const sentChatId = data.chat_id ?? data.message?.chat_id ?? selfSendChatId;
+            if (trackSelfSend && sentMessageId && sentChatId) {
+              await avatarSendTracker.recordSelfMessage?.(sentChatId, sentMessageId);
             }
+            return out.rendered;
           },
         );
       }

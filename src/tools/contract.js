@@ -1,16 +1,99 @@
 /**
  * Shared DSH tool contract helpers, parameter validation, and URL/token parsing.
  */
+import { createWriteStream } from 'node:fs';
+import { mkdir, rename, stat, unlink, writeFile } from 'node:fs/promises';
+import { dirname } from 'node:path';
+import { pipeline } from 'node:stream/promises';
+import { randomBytes } from 'node:crypto';
 import { FeishuError, toToolErrorEnvelope } from '../core/errors.js';
 
 export const MAX_SEND_TEXT_LENGTH = 8_000;
 
+const OMIT_VALUE = Symbol('omit');
+const CYCLE_VALUE = Symbol('cycle');
+
+function sanitizeJsonValue(value, seen) {
+  if (value === null) return null;
+  const kind = typeof value;
+  if (kind === 'string' || kind === 'boolean') return value;
+  if (kind === 'number') return Number.isFinite(value) ? value : null;
+  if (kind === 'bigint') return value.toString();
+  if (kind !== 'object') return OMIT_VALUE;
+
+  if (value instanceof Number || value instanceof String || value instanceof Boolean) {
+    return sanitizeJsonValue(value.valueOf(), seen);
+  }
+  if (seen.has(value)) throw CYCLE_VALUE;
+  seen.add(value);
+  try {
+    if (typeof value.toJSON === 'function') {
+      return sanitizeJsonValue(value.toJSON(), seen);
+    }
+    if (Array.isArray(value)) {
+      const out = new Array(value.length);
+      for (let i = 0; i < value.length; i += 1) {
+        const cleaned = sanitizeJsonValue(value[i], seen);
+        out[i] = cleaned === OMIT_VALUE ? null : cleaned;
+      }
+      return out;
+    }
+    const out = {};
+    for (const [k, v] of Object.entries(value)) {
+      const cleaned = sanitizeJsonValue(v, seen);
+      if (cleaned !== OMIT_VALUE) out[k] = cleaned;
+    }
+    return out;
+  } finally {
+    seen.delete(value);
+  }
+}
+
 function toLosslessJson(value) {
   try {
-    const serialized = JSON.stringify(value, (_k, v) => (typeof v === 'bigint' ? v.toString() : v));
-    return serialized === undefined ? null : JSON.parse(serialized);
+    const cleaned = sanitizeJsonValue(value, new Set());
+    return cleaned === OMIT_VALUE ? null : cleaned;
   } catch {
     return null;
+  }
+}
+
+export function coreIdentityCacheKey(core) {
+  const appId = core?.configStore?.app?.appId ?? '';
+  const openId = core?.userAuth?.status?.()?.user?.openId ?? '';
+  return `${appId}:${openId}`;
+}
+
+export function sleepWithSignal(ms, signal) {
+  if (signal?.aborted) {
+    return Promise.reject(signal.reason ?? Object.assign(new Error('Aborted'), { name: 'AbortError' }));
+  }
+  return new Promise((resolve, reject) => {
+    const onAbort = () => {
+      clearTimeout(timer);
+      reject(signal.reason ?? Object.assign(new Error('Aborted'), { name: 'AbortError' }));
+    };
+    const timer = setTimeout(() => {
+      signal?.removeEventListener?.('abort', onAbort);
+      resolve();
+    }, ms);
+    timer.unref?.();
+    signal?.addEventListener?.('abort', onAbort, { once: true });
+  });
+}
+
+export async function writeStreamOrDataAtomic(readable, destPath) {
+  await mkdir(dirname(destPath), { recursive: true });
+  const tmp = `${destPath}.${process.pid}.${randomBytes(4).toString('hex')}.tmp`;
+  try {
+    if (Buffer.isBuffer(readable)) await writeFile(tmp, readable);
+    else if (typeof readable === 'string') await writeFile(tmp, readable, 'utf8');
+    else await pipeline(readable, createWriteStream(tmp));
+    await rename(tmp, destPath);
+    return (await stat(destPath)).size;
+  } catch (err) {
+    await unlink(tmp).catch(() => undefined);
+    throw err;
   }
 }
 

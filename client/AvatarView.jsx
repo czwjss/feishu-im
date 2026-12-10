@@ -23,10 +23,12 @@ function shortClock(ms) {
 }
 
 function toWorkerForm(avatar) {
+  const rawAutoMs = avatar?.autoResumeAfterMs;
   return {
-    pollSec: Math.round((avatar?.pollIntervalMs ?? 30_000) / 1000),
+    pollSec: Math.round((avatar?.pollIntervalMs ?? 15_000) / 1000),
     debounceSec: Math.round((avatar?.debounceMs ?? 5_000) / 1000),
     maxWaitSec: Math.round((avatar?.maxWaitMs ?? 60_000) / 1000),
+    autoResumeMin: rawAutoMs === 0 ? 0 : Math.round((rawAutoMs ?? 600_000) / 60_000),
     ...workerToDraft(avatar?.worker),
   };
 }
@@ -37,31 +39,36 @@ const GROUP_MODE_OPTIONS = [
   { value: 'all', label: '全部消息' },
 ];
 
-const isOwnerInitiatedChat = (c) => c?.suspended === true && c?.suspendReason === 'owner_initiated';
-const isTakeoverSuspendedChat = (c) => c?.suspended === true && c?.suspendReason !== 'owner_initiated';
+const isSuspendedChat = (c) => c?.suspended === true;
 
-export function AvatarView({ connection, snapshot, openSession, onRefresh, onNotify }) {
+const EMPTY_CATALOGS = Object.freeze({
+  workspaces: [],
+  models: [],
+  defaultModel: null,
+  permissionPresets: [],
+  agentPresets: [],
+});
+const EMPTY_CHATS = Object.freeze([]);
+
+export function AvatarView({ connection, snapshot, openSession, onRefresh, onPatchSnapshot, onNotify }) {
   const avatar = snapshot?.avatar ?? null;
-  const catalogs = snapshot?.catalogs ?? { workspaces: [], models: [], defaultModel: null, permissionPresets: [], agentPresets: [] };
+  const catalogs = snapshot?.catalogs ?? EMPTY_CATALOGS;
   const authorized = avatar?.authorized === true;
-  const chats = avatar?.chats ?? [];
+  const chats = avatar?.chats ?? EMPTY_CHATS;
   const p2pChats = React.useMemo(() => chats.filter((c) => c.chatType !== 'group'), [chats]);
   const groupChats = React.useMemo(() => chats.filter((c) => c.chatType === 'group'), [chats]);
   const totalPending = chats.reduce((acc, c) => acc + (c.pendingCount || 0), 0);
-  // D2: `suspendedCount` counts only mid-conversation takeovers & manual pauses (never `owner_initiated`).
   const suspendedCount = avatar?.suspendedCount
-    ?? chats.reduce((acc, c) => acc + (isTakeoverSuspendedChat(c) ? 1 : 0), 0);
-  const ownerInitiatedCount = avatar?.ownerInitiatedCount
-    ?? chats.reduce((acc, c) => acc + (isOwnerInitiatedChat(c) ? 1 : 0), 0);
+    ?? chats.reduce((acc, c) => acc + (isSuspendedChat(c) ? 1 : 0), 0);
   const resumableSuspendedCount = chats.reduce(
-    (acc, c) => acc + (isTakeoverSuspendedChat(c) && c.configured !== false ? 1 : 0),
+    (acc, c) => acc + (isSuspendedChat(c) && c.configured !== false ? 1 : 0),
     0,
   );
   const activeCount = chats.reduce((acc, c) => acc + (!c.suspended ? 1 : 0), 0);
-  const hasAnySuspended = suspendedCount > 0 || ownerInitiatedCount > 0;
+  const hasAnySuspended = suspendedCount > 0;
 
   const [showAdvanced, setShowAdvanced] = React.useState(false);
-  const [statusFilter, setStatusFilter] = React.useState('all'); // all | active | suspended | owner_initiated
+  const [statusFilter, setStatusFilter] = React.useState('all'); // all | active | suspended
   const [form, setForm] = React.useState(() => toWorkerForm(avatar));
   const [dirty, setDirty] = React.useState(false);
 
@@ -73,17 +80,16 @@ export function AvatarView({ connection, snapshot, openSession, onRefresh, onNot
   const [kwDrafts, setKwDrafts] = React.useState({});
   const [openWorkerId, setOpenWorkerId] = React.useState(null);
   const [workerDrafts, setWorkerDrafts] = React.useState({});
-  const [busy, setBusy] = React.useState('');
+  const [busyKeys, setBusyKeys] = React.useState(() => new Set());
+  const isBusy = (key) => busyKeys.has(key);
 
   React.useEffect(() => {
     if (statusFilter === 'suspended' && suspendedCount === 0) setStatusFilter('all');
-    else if (statusFilter === 'owner_initiated' && ownerInitiatedCount === 0) setStatusFilter('all');
     else if (statusFilter === 'active' && !hasAnySuspended) setStatusFilter('all');
-  }, [statusFilter, suspendedCount, ownerInitiatedCount, hasAnySuspended]);
+  }, [statusFilter, suspendedCount, hasAnySuspended]);
 
   const applyStatusFilter = (list, filter) => {
-    if (filter === 'suspended') return list.filter(isTakeoverSuspendedChat);
-    if (filter === 'owner_initiated') return list.filter(isOwnerInitiatedChat);
+    if (filter === 'suspended') return list.filter(isSuspendedChat);
     if (filter === 'active') return list.filter((c) => !c.suspended);
     return list;
   };
@@ -100,14 +106,37 @@ export function AvatarView({ connection, snapshot, openSession, onRefresh, onNot
   };
 
   const run = async (key, fn) => {
-    setBusy(key);
-    try { await fn(); } catch (err) { onNotify('err', err?.message || String(err)); } finally { setBusy(''); }
+    setBusyKeys((prev) => {
+      const next = new Set(prev);
+      next.add(key);
+      return next;
+    });
+    try {
+      await fn();
+    } catch (err) {
+      onNotify('err', err?.message || String(err));
+    } finally {
+      setBusyKeys((prev) => {
+        if (!prev.has(key)) return prev;
+        const next = new Set(prev);
+        next.delete(key);
+        return next;
+      });
+    }
+  };
+
+  const patchAvatarFromRes = async (res) => {
+    if (res && Object.hasOwn(res, 'avatar') && onPatchSnapshot) {
+      onPatchSnapshot({ avatar: res.avatar });
+      return;
+    }
+    await onRefresh();
   };
 
   const toggleConfig = (patch, okText) => run('cfg', async () => {
-    await callRpc(connection, 'avatar.manage', { action: 'config', ...patch });
+    const res = await callRpc(connection, 'avatar.manage', { action: 'config', ...patch });
+    await patchAvatarFromRes(res);
     if (okText) onNotify('ok', okText);
-    await onRefresh();
   });
 
   const saveAdvanced = (e) => {
@@ -120,16 +149,28 @@ export function AvatarView({ connection, snapshot, openSession, onRefresh, onNot
         permissionPreset: null,
         agentPreset: null,
       };
-      await callRpc(connection, 'avatar.manage', {
+      const rawPoll = String(form.pollSec ?? '').trim();
+      const pollSec = rawPoll === '' || !Number.isFinite(Number(rawPoll)) ? 15 : Number(rawPoll);
+      const rawDebounce = String(form.debounceSec ?? '').trim();
+      const debounceSec = rawDebounce === '' || !Number.isFinite(Number(rawDebounce)) ? 5 : Number(rawDebounce);
+      const rawMaxWait = String(form.maxWaitSec ?? '').trim();
+      const maxWaitSec = rawMaxWait === '' || !Number.isFinite(Number(rawMaxWait)) ? 60 : Number(rawMaxWait);
+      const rawAutoStr = String(form.autoResumeMin ?? '').trim();
+      const rawAutoMin = rawAutoStr === '' ? NaN : Number(rawAutoStr);
+      const autoResumeAfterMs = Number.isFinite(rawAutoMin)
+        ? (rawAutoMin <= 0 ? 0 : Math.min(1440, Math.max(1, Math.round(rawAutoMin))) * 60_000)
+        : 600_000;
+      const res = await callRpc(connection, 'avatar.manage', {
         action: 'config',
-        pollIntervalMs: Math.max(5, Number(form.pollSec) || 30) * 1000,
-        debounceMs: Math.max(0, Number.isFinite(Number(form.debounceSec)) ? Number(form.debounceSec) : 5) * 1000,
-        maxWaitMs: Math.max(10, Number(form.maxWaitSec) || 60) * 1000,
+        pollIntervalMs: Math.min(120, Math.max(5, pollSec)) * 1000,
+        debounceMs: Math.min(60, Math.max(0, debounceSec)) * 1000,
+        maxWaitMs: Math.min(300, Math.max(10, maxWaitSec)) * 1000,
+        autoResumeAfterMs,
         worker: w,
       });
+      await patchAvatarFromRes(res);
       setDirty(false);
       onNotify('ok', '分身节拍与默认 Worker 已保存');
-      await onRefresh();
     });
   };
 
@@ -172,16 +213,11 @@ export function AvatarView({ connection, snapshot, openSession, onRefresh, onNot
     const expanded = openWorkerId === c.chatId;
     const draft = workerDrafts[c.chatId] ?? workerToDraft(c.worker);
     const suspended = c.suspended === true;
-    const ownerInitiated = isOwnerInitiatedChat(c);
     const chatConfigured = c.configured !== false;
-    const suspendReasonLabel = ownerInitiated
-      ? '本人发起'
-      : (c.suspendReason === 'manual' ? '手动挂起' : '本人接管');
-    const suspendTitle = ownerInitiated
-      ? `${c.suspendedAt ? `发起于 ${shortClock(c.suspendedAt)}，` : ''}由本人主动发起的新私聊，分身尚未介入，不计入接管提醒；不活跃超过 14 天将自动清理`
-      : (c.suspendedAt ? `挂起于 ${shortClock(c.suspendedAt)}（${suspendReasonLabel}），已停止监听` : undefined);
+    const suspendReasonLabel = c.suspendReason === 'manual' ? '手动挂起' : '本人接管';
+    const suspendTitle = c.suspendedAt ? `挂起于 ${shortClock(c.suspendedAt)}（${suspendReasonLabel}），已停止监听` : undefined;
     const activeLabel = suspended && c.suspendedAt
-      ? (ownerInitiated ? `本人发起 ${shortClock(c.suspendedAt)}` : `挂起于 ${shortClock(c.suspendedAt)}`)
+      ? `挂起于 ${shortClock(c.suspendedAt)}`
       : (c.lastDispatchAt
         ? `上次处理 ${formatActiveTime(c.lastDispatchAt)}`
         : (c.lastActivityAt
@@ -198,10 +234,10 @@ export function AvatarView({ connection, snapshot, openSession, onRefresh, onNot
           {suspended && (
             <span
               className="fim-chip fim-chip-sm"
-              data-tone={ownerInitiated ? undefined : 'warn'}
+              data-tone="warn"
               title={suspendTitle}
             >
-              {ownerInitiated ? '未接入 · 本人发起' : `已挂起 · ${suspendReasonLabel}`}
+              已挂起 · {suspendReasonLabel}
             </span>
           )}
           {!suspended && c.pendingCount > 0 && (
@@ -223,48 +259,41 @@ export function AvatarView({ connection, snapshot, openSession, onRefresh, onNot
             {suspended ? (
               <button
                 type="button"
-                className={`fim-btn fim-btn-sm ${ownerInitiated ? 'fim-btn-soft' : 'fim-btn-primary'}`}
-                disabled={!chatConfigured || busy === `resume:${c.chatId}`}
+                className="fim-btn fim-btn-sm fim-btn-primary"
+                disabled={!chatConfigured || isBusy(`resume:${c.chatId}`)}
                 title={!chatConfigured ? '请先开启上方「监听活跃私聊」后再恢复' : undefined}
                 onClick={() => run(`resume:${c.chatId}`, async () => {
-                  await callRpc(connection, 'avatar.manage', { action: 'resume_chat', chatId: c.chatId });
-                  onNotify(
-                    'ok',
-                    ownerInitiated
-                      ? '已开启分身监听，将从当前时刻起接收新消息并自动同步近期对话上下文'
-                      : '已解除挂起，将从当前时刻起恢复分身监听并自动同步近期对话上下文',
-                  );
-                  await onRefresh();
+                  const res = await callRpc(connection, 'avatar.manage', { action: 'resume_chat', chatId: c.chatId });
+                  await patchAvatarFromRes(res);
+                  onNotify('ok', '已解除挂起，将从当前时刻起恢复分身监听并自动同步近期对话上下文');
                 })}
               >
-                {busy === `resume:${c.chatId}`
-                  ? (ownerInitiated ? '开启中…' : '恢复中…')
-                  : (ownerInitiated ? '开启监听' : '恢复监听')}
+                {isBusy(`resume:${c.chatId}`) ? '恢复中…' : '恢复监听'}
               </button>
             ) : (
               <button
                 type="button"
                 className="fim-btn fim-btn-sm fim-btn-ghost"
-                disabled={!chatConfigured || busy === `suspend:${c.chatId}`}
+                disabled={!chatConfigured || isBusy(`suspend:${c.chatId}`)}
                 title={!chatConfigured ? '请先开启上方「监听活跃私聊」' : '手动挂起该会话，暂停分身监听与自动回复'}
                 onClick={() => run(`suspend:${c.chatId}`, async () => {
-                  await callRpc(connection, 'avatar.manage', { action: 'suspend_chat', chatId: c.chatId });
+                  const res = await callRpc(connection, 'avatar.manage', { action: 'suspend_chat', chatId: c.chatId });
+                  await patchAvatarFromRes(res);
                   onNotify('ok', '已挂起该会话的分身监听');
-                  await onRefresh();
                 })}
               >
-                {busy === `suspend:${c.chatId}` ? '挂起中…' : '挂起'}
+                {isBusy(`suspend:${c.chatId}`) ? '挂起中…' : '挂起'}
               </button>
             )}
             {!suspended && c.pendingCount > 0 && (
               <button
                 type="button"
                 className="fim-btn fim-btn-sm fim-btn-primary"
-                disabled={busy === `flush:${c.chatId}`}
+                disabled={isBusy(`flush:${c.chatId}`)}
                 onClick={() => run(`flush:${c.chatId}`, async () => {
-                  await callRpc(connection, 'avatar.manage', { action: 'flush', chatId: c.chatId });
+                  const res = await callRpc(connection, 'avatar.manage', { action: 'flush', chatId: c.chatId });
+                  await patchAvatarFromRes(res);
                   onNotify('ok', '已立即派发');
-                  await onRefresh();
                 })}
               >
                 <Icon name="send" size={12} />
@@ -281,10 +310,11 @@ export function AvatarView({ connection, snapshot, openSession, onRefresh, onNot
               <button
                 type="button"
                 className="fim-btn fim-btn-sm fim-btn-danger"
+                disabled={isBusy(`rm:${c.chatId}`)}
                 onClick={() => run(`rm:${c.chatId}`, async () => {
-                  await callRpc(connection, 'avatar.manage', { action: 'remove_group', chatId: c.chatId });
+                  const res = await callRpc(connection, 'avatar.manage', { action: 'remove_group', chatId: c.chatId });
+                  await patchAvatarFromRes(res);
                   onNotify('ok', '已移除监听');
-                  await onRefresh();
                 })}
               >
                 移除
@@ -306,12 +336,12 @@ export function AvatarView({ connection, snapshot, openSession, onRefresh, onNot
                 searchable={false}
                 ariaLabel="触发模式"
                 onChange={(val) => run(`mode:${c.chatId}`, async () => {
-                  await callRpc(connection, 'avatar.manage', {
+                  const res = await callRpc(connection, 'avatar.manage', {
                     action: 'update_group',
                     chatId: c.chatId,
                     mode: val,
                   });
-                  await onRefresh();
+                  await patchAvatarFromRes(res);
                 })}
               />
               {c.mode === 'keyword' && (
@@ -326,15 +356,22 @@ export function AvatarView({ connection, snapshot, openSession, onRefresh, onNot
                     <button
                       type="button"
                       className="fim-btn fim-btn-sm fim-btn-primary"
+                      disabled={isBusy(`kw:${c.chatId}`)}
                       onClick={() => run(`kw:${c.chatId}`, async () => {
                         const keywords = kwVal.split(/[,，\s]+/).map((s) => s.trim()).filter(Boolean);
-                        await callRpc(connection, 'avatar.manage', {
+                        const res = await callRpc(connection, 'avatar.manage', {
                           action: 'update_group',
                           chatId: c.chatId,
                           keywords,
                         });
+                        await patchAvatarFromRes(res);
+                        setKwDrafts((prev) => {
+                          if (!Object.hasOwn(prev, c.chatId)) return prev;
+                          const next = { ...prev };
+                          delete next[c.chatId];
+                          return next;
+                        });
                         onNotify('ok', '关键词已更新');
-                        await onRefresh();
                       })}
                     >
                       存
@@ -347,12 +384,12 @@ export function AvatarView({ connection, snapshot, openSession, onRefresh, onNot
                 checked={c.replyToBots === true}
                 label={<span style={{ fontSize: 12 }}>含机器人</span>}
                 onChange={(checked) => run(`bot:${c.chatId}`, async () => {
-                  await callRpc(connection, 'avatar.manage', {
+                  const res = await callRpc(connection, 'avatar.manage', {
                     action: 'update_group',
                     chatId: c.chatId,
                     replyToBots: checked,
                   });
-                  await onRefresh();
+                  await patchAvatarFromRes(res);
                 })}
               />
             </div>
@@ -365,18 +402,18 @@ export function AvatarView({ connection, snapshot, openSession, onRefresh, onNot
               <span className="fim-section-label">
                 <Icon name="sliders" size={12} />
                 <span>单会话 Worker 覆盖</span>
-                <Tip align="left" text="留空项自动继承上方分身「默认 Worker」或 DSH 默认；模型/思考强度/权限档位会立即同步到当前分身会话" />
+                <Tip align="left" text="留空项自动继承上方分身「默认 Worker」或 DSH 默认；模型/思考强度/权限档位会立即同步到当前分身会话（若清除覆盖后默认 Worker 也未设置对应项，已创建的会话不会自动回退到 DSH 全局默认）" />
               </span>
               {overrideCount > 0 && (
                 <button
                   type="button"
                   className="fim-btn fim-btn-sm fim-btn-ghost"
-                  disabled={busy === `cworker:${c.chatId}`}
+                  disabled={isBusy(`cworker:${c.chatId}`)}
                   onClick={() => run(`cworker:${c.chatId}`, async () => {
-                    await callRpc(connection, 'avatar.manage', { action: 'chat_worker', chatId: c.chatId, worker: null });
+                    const res = await callRpc(connection, 'avatar.manage', { action: 'chat_worker', chatId: c.chatId, worker: null });
+                    await patchAvatarFromRes(res);
                     setOpenWorkerId(null);
                     onNotify('ok', '已恢复跟随默认 Worker');
-                    await onRefresh();
                   })}
                 >
                   恢复默认
@@ -401,21 +438,21 @@ export function AvatarView({ connection, snapshot, openSession, onRefresh, onNot
               <button
                 type="button"
                 className="fim-btn fim-btn-sm fim-btn-primary"
-                disabled={busy === `cworker:${c.chatId}`}
+                disabled={isBusy(`cworker:${c.chatId}`)}
                 onClick={() => run(`cworker:${c.chatId}`, async () => {
                   const payload = draftToWorkerPayload(draft);
-                  await callRpc(connection, 'avatar.manage', {
+                  const res = await callRpc(connection, 'avatar.manage', {
                     action: 'chat_worker',
                     chatId: c.chatId,
                     worker: payload,
                   });
+                  await patchAvatarFromRes(res);
                   setOpenWorkerId(null);
                   onNotify('ok', '单会话 Worker 配置已生效');
-                  await onRefresh();
                 })}
               >
                 <Icon name="save" size={12.5} />
-                <span>{busy === `cworker:${c.chatId}` ? '保存中…' : '保存配置'}</span>
+                <span>{isBusy(`cworker:${c.chatId}`) ? '保存中…' : '保存配置'}</span>
               </button>
             </div>
           </div>
@@ -446,41 +483,41 @@ export function AvatarView({ connection, snapshot, openSession, onRefresh, onNot
             <button
               type="button"
               className="fim-btn fim-btn-sm fim-btn-soft"
-              disabled={!authorized || !avatar?.enabled || busy === 'poll'}
+              disabled={!authorized || !avatar?.enabled || isBusy('poll')}
               onClick={() => run('poll', async () => {
                 const res = await callRpc(connection, 'avatar.manage', { action: 'poll' });
+                await patchAvatarFromRes(res);
                 const n = res?.result?.queuedMessages ?? 0;
                 onNotify('ok', `已轮询 ${res?.result?.polledChats ?? 0} 个会话${n ? `，新入队 ${n} 条` : ''}`);
-                await onRefresh();
               })}
             >
-              <Icon name="refresh" size={12.5} className={busy === 'poll' ? 'fim-spin' : ''} />
-              <span>{busy === 'poll' ? '轮询中…' : '立即轮询'}</span>
+              <Icon name="refresh" size={12.5} className={isBusy('poll') ? 'fim-spin' : ''} />
+              <span>{isBusy('poll') ? '轮询中…' : '立即轮询'}</span>
             </button>
             {resumableSuspendedCount > 0 && (
               <button
                 type="button"
                 className="fim-btn fim-btn-sm fim-btn-soft"
-                disabled={busy === 'resume-all'}
-                title="解除全部已挂起（本人接管/手动挂起）的受管会话，从当前时刻起恢复监听并自动同步近期上下文；不包含「本人发起」的私聊"
+                disabled={isBusy('resume-all')}
+                title="解除全部已挂起的受管会话，从当前时刻起恢复监听并自动同步近期上下文"
                 onClick={() => run('resume-all', async () => {
                   const res = await callRpc(connection, 'avatar.manage', { action: 'resume_all' });
+                  await patchAvatarFromRes(res);
                   onNotify('ok', `已恢复 ${res?.resumedCount ?? resumableSuspendedCount} 个挂起会话的监听`);
-                  await onRefresh();
                 })}
               >
-                <span>{busy === 'resume-all' ? '恢复中…' : `全部恢复 (${resumableSuspendedCount})`}</span>
+                <span>{isBusy('resume-all') ? '恢复中…' : `全部恢复 (${resumableSuspendedCount})`}</span>
               </button>
             )}
             {totalPending > 0 && (
               <button
                 type="button"
                 className="fim-btn fim-btn-sm fim-btn-primary"
-                disabled={busy === 'flush-all'}
+                disabled={isBusy('flush-all')}
                 onClick={() => run('flush-all', async () => {
-                  await callRpc(connection, 'avatar.manage', { action: 'flush' });
+                  const res = await callRpc(connection, 'avatar.manage', { action: 'flush' });
+                  await patchAvatarFromRes(res);
                   onNotify('ok', '已派发全部待处理批次');
-                  await onRefresh();
                 })}
               >
                 <Icon name="send" size={12.5} />
@@ -509,7 +546,7 @@ export function AvatarView({ connection, snapshot, openSession, onRefresh, onNot
             <span style={{ fontWeight: 560 }}>总开关</span>
             <Switch
               checked={avatar?.enabled === true}
-              disabled={!authorized || busy === 'cfg'}
+              disabled={!authorized || isBusy('cfg')}
               onChange={(checked) => toggleConfig({ enabled: checked }, checked ? '已开启分身轮询' : '已暂停分身轮询')}
             />
           </div>
@@ -517,11 +554,11 @@ export function AvatarView({ connection, snapshot, openSession, onRefresh, onNot
           <div className="fim-switch-card" data-active={avatar?.directEnabled === true ? 'true' : undefined}>
             <span className="fim-row" style={{ gap: 5, fontWeight: 560 }}>
               <span>监听活跃私聊</span>
-              <Tip text="按最近活跃时间自动发现私聊，从开启时刻起算；本人中途回复后自动挂起该会话并停止监听（需显式解除）；本人主动发起的新私聊记为「本人发起」，不计入接管提醒" />
+              <Tip text="按最近活跃时间自动发现私聊，从开启时刻起算；本人在飞书客户端亲发消息后立即挂起该会话并停止监听，默认静默 10 分钟后自动恢复（可在下方设为 0 关闭自动恢复或随时手动解除）" />
             </span>
             <Switch
               checked={avatar?.directEnabled === true}
-              disabled={!authorized || busy === 'cfg'}
+              disabled={!authorized || isBusy('cfg')}
               onChange={(checked) => toggleConfig({ directEnabled: checked }, checked ? '已开启活跃私聊监听（从当前时刻起）' : '已关闭私聊监听')}
             />
           </div>
@@ -530,7 +567,7 @@ export function AvatarView({ connection, snapshot, openSession, onRefresh, onNot
             <span style={{ fontWeight: 560 }}>跳过免打扰</span>
             <Switch
               checked={avatar?.excludeMuted !== false}
-              disabled={!authorized || busy === 'cfg'}
+              disabled={!authorized || isBusy('cfg')}
               onChange={(checked) => toggleConfig({ excludeMuted: checked })}
             />
           </div>
@@ -538,9 +575,9 @@ export function AvatarView({ connection, snapshot, openSession, onRefresh, onNot
 
         {showAdvanced && (
           <form className="fim-drawer" onSubmit={saveAdvanced}>
-            <div className="fim-grid-3">
+            <div className="fim-grid-2">
               <div className="fim-field">
-                <span className="fim-label">轮询间隔（秒）<Tip text="范围 5–120 秒，默认 30 秒" /></span>
+                <span className="fim-label">静默轮询上限（秒）<Tip text="持续有消息自动按 5 秒轮询，静默 1 分钟降至 10 秒，静默 3 分钟后按此上限轮询（默认 15 秒，范围 5–120 秒）" /></span>
                 <input className="fim-input" type="number" min="5" max="120" value={form.pollSec} onChange={(e) => set('pollSec', e.target.value)} />
               </div>
               <div className="fim-field">
@@ -550,6 +587,10 @@ export function AvatarView({ connection, snapshot, openSession, onRefresh, onNot
               <div className="fim-field">
                 <span className="fim-label">最长合批等待（秒）</span>
                 <input className="fim-input" type="number" min="10" max="300" value={form.maxWaitSec} onChange={(e) => set('maxWaitSec', e.target.value)} />
+              </div>
+              <div className="fim-field">
+                <span className="fim-label">挂起自动恢复（分钟）<Tip text="本人接管或手动挂起后，对话静默超过该时长自动恢复分身监听（对话仍活跃时顺延）；填 0 关闭，默认 10 分钟" /></span>
+                <input className="fim-input" type="number" min="0" max="1440" value={form.autoResumeMin} onChange={(e) => set('autoResumeMin', e.target.value)} />
               </div>
             </div>
 
@@ -574,7 +615,7 @@ export function AvatarView({ connection, snapshot, openSession, onRefresh, onNot
                 <span style={{ fontWeight: 580, color: 'var(--fim-brand)' }}>参数未保存</span>
                 <div className="fim-row">
                   <button type="button" className="fim-btn fim-btn-sm fim-btn-ghost" onClick={() => { setForm(toWorkerForm(avatar)); setDirty(false); }}>放弃</button>
-                  <button type="submit" className="fim-btn fim-btn-sm fim-btn-primary" disabled={busy === 'save-adv'}>
+                  <button type="submit" className="fim-btn fim-btn-sm fim-btn-primary" disabled={isBusy('save-adv')}>
                     <Icon name="save" size={13} />
                     <span>保存参数</span>
                   </button>
@@ -590,7 +631,6 @@ export function AvatarView({ connection, snapshot, openSession, onRefresh, onNot
               { id: 'all', label: `全部 (${chats.length})` },
               { id: 'active', label: `监听中 (${activeCount})` },
               ...(suspendedCount > 0 ? [{ id: 'suspended', label: `已挂起 (${suspendedCount})` }] : []),
-              ...(ownerInitiatedCount > 0 ? [{ id: 'owner_initiated', label: `本人发起 (${ownerInitiatedCount})` }] : []),
             ].map((tab) => (
               <button
                 key={tab.id}
@@ -790,8 +830,8 @@ export function AvatarView({ connection, snapshot, openSession, onRefresh, onNot
                   onChange={(e) => setGroupQuery(e.target.value)}
                 />
               </div>
-              <button type="submit" className="fim-btn" disabled={busy === 'discover'}>
-                {busy === 'discover' ? '搜索中…' : '搜索'}
+              <button type="submit" className="fim-btn" disabled={isBusy('discover')}>
+                {isBusy('discover') ? '搜索中…' : '搜索'}
               </button>
             </form>
             {candidates.length > 0 && (
@@ -807,16 +847,16 @@ export function AvatarView({ connection, snapshot, openSession, onRefresh, onNot
                       <button
                         type="button"
                         className={`fim-btn fim-btn-sm ${added ? '' : 'fim-btn-primary'}`}
-                        disabled={added || busy === `add:${g.chatId}`}
+                        disabled={added || isBusy(`add:${g.chatId}`)}
                         onClick={() => run(`add:${g.chatId}`, async () => {
-                          await callRpc(connection, 'avatar.manage', {
+                          const res = await callRpc(connection, 'avatar.manage', {
                             action: 'add_group',
                             chatId: g.chatId,
                             title: g.title,
                             mode: 'mention',
                           });
+                          await patchAvatarFromRes(res);
                           onNotify('ok', `已加入监听：${g.title || g.chatId}`);
-                          await onRefresh();
                         })}
                       >
                         {added ? '已添加' : '添加'}

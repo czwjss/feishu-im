@@ -2,7 +2,7 @@
 
 ## 确定工作表和范围
 
-从链接（`/sheets/<spreadsheet_token>`）取 `spreadsheet_token`；若链接为知识库页面（`/wiki/<node_token>`），先调用 `feishu_docs(action="inspect", target="wiki:<node_token>")` 取 `node.obj_token` 作为 `spreadsheet_token`。知道工作表名称时，用 `GET sheets/v3/spreadsheets/<spreadsheet_token>/sheets/query` 查 `data.sheets`，按名称取得 `sheet_id`。范围用 `sheetId!A1:F30` 表示。身份使用能够访问目标电子表格的用户或应用。
+从链接（`/sheets/<spreadsheet_token>`）取 `spreadsheet_token`；若链接为知识库页面（`/wiki/<node_token>`），先调用 `feishu_docs(action="inspect", target="wiki:<node_token>")` 取 `node.obj_token` 作为 `spreadsheet_token`。知道工作表名称时，用 `GET sheets/v3/spreadsheets/<spreadsheet_token>/sheets/query` 查 `data.sheets`，按名称取得 `sheet_id`。范围用 `sheetId!A1:F30` 表示。Bot 默认仅含 9 项最小 IM 租户权限，请默认使用 `identity="user"`，仅在应用已手动开通对应电子表格租户权限时再传 `identity="bot"`。
 
 ## 读取单元格
 

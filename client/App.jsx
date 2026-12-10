@@ -6,7 +6,6 @@ import { Icon, StatusChip, botStateLabel } from './ui.jsx';
 import { AccessView } from './AccessView.jsx';
 import { BotView } from './BotView.jsx';
 import { AvatarView } from './AvatarView.jsx';
-import { SkillsView } from './SkillsView.jsx';
 
 export function FeishuIcon({ size = 20 }) {
   return (
@@ -26,7 +25,6 @@ const VIEWS = [
   { id: 'access', label: '接入', icon: 'plug' },
   { id: 'bot', label: '遥控通道', icon: 'bot' },
   { id: 'avatar', label: '分身', icon: 'radio' },
-  { id: 'skills', label: '技能工坊', icon: 'sparkles' },
 ];
 
 export function ConsoleApp({ connection, openSession, onAvatarChanged, subscribeAvatarEvents }) {
@@ -37,6 +35,10 @@ export function ConsoleApp({ connection, openSession, onAvatarChanged, subscribe
   const noticeTimerRef = React.useRef(null);
   const liveSyncTimerRef = React.useRef(null);
   const pendingSyncRef = React.useRef({ avatar: false, bridge: false });
+  const mountedRef = React.useRef(true);
+  const snapshotSeqRef = React.useRef(0);
+  const bridgeSeqRef = React.useRef(0);
+  const avatarSeqRef = React.useRef(0);
 
   const notify = React.useCallback((tone, text) => {
     if (noticeTimerRef.current) clearTimeout(noticeTimerRef.current);
@@ -46,8 +48,32 @@ export function ConsoleApp({ connection, openSession, onAvatarChanged, subscribe
     }
   }, []);
 
-  React.useEffect(() => () => {
-    if (noticeTimerRef.current) clearTimeout(noticeTimerRef.current);
+  React.useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+      if (noticeTimerRef.current) clearTimeout(noticeTimerRef.current);
+    };
+  }, []);
+
+  const onPatchSnapshot = React.useCallback((patch) => {
+    if (!patch || typeof patch !== 'object') return;
+    if (Object.hasOwn(patch, 'avatar')) avatarSeqRef.current += 1;
+    if (['bridge', 'bot', 'admin', 'sessions', 'catalogs'].some((k) => Object.hasOwn(patch, k))) {
+      bridgeSeqRef.current += 1;
+    }
+    if (['app', 'hasSecret', 'userAuth', 'registration', 'launcherUrls'].some((k) => Object.hasOwn(patch, k))) {
+      snapshotSeqRef.current += 1;
+    }
+    setSnapshot((prev) => {
+      if (!prev) return prev;
+      const { sessions, ...rest } = patch;
+      const next = { ...prev, ...rest };
+      if (Array.isArray(sessions)) {
+        next.catalogs = { ...(next.catalogs ?? {}), sessions };
+      }
+      return next;
+    });
   }, []);
 
   const clearLiveSync = React.useCallback(() => {
@@ -61,16 +87,40 @@ export function ConsoleApp({ connection, openSession, onAvatarChanged, subscribe
 
   const refresh = React.useCallback(async () => {
     clearLiveSync();
+    const snapSeq = ++snapshotSeqRef.current;
+    const bridgeSeq = ++bridgeSeqRef.current;
+    const avatarSeq = ++avatarSeqRef.current;
     setLoading(true);
     try {
       const data = await callRpc(connection, 'console.snapshot', {});
-      setSnapshot(data);
+      if (!mountedRef.current || snapSeq !== snapshotSeqRef.current) return;
+      setSnapshot((prev) => {
+        if (!prev) return data;
+        const keepBridge = bridgeSeq !== bridgeSeqRef.current;
+        const keepAvatar = avatarSeq !== avatarSeqRef.current;
+        if (!keepBridge && !keepAvatar) return data;
+        return {
+          ...data,
+          ...(keepBridge ? {
+            bridge: prev.bridge,
+            bot: prev.bot,
+            admin: prev.admin,
+            catalogs: prev.catalogs?.sessions
+              ? { ...(data.catalogs ?? {}), sessions: prev.catalogs.sessions }
+              : data.catalogs,
+          } : {}),
+          ...(keepAvatar ? { avatar: prev.avatar } : {}),
+        };
+      });
       clearLiveSync();
       onAvatarChanged?.();
     } catch (err) {
+      if (!mountedRef.current || snapSeq !== snapshotSeqRef.current) return;
       notify('err', err?.message || '加载失败');
     } finally {
-      setLoading(false);
+      if (mountedRef.current && snapSeq === snapshotSeqRef.current) {
+        setLoading(false);
+      }
     }
   }, [clearLiveSync, connection, notify, onAvatarChanged]);
 
@@ -78,7 +128,7 @@ export function ConsoleApp({ connection, openSession, onAvatarChanged, subscribe
     refresh();
   }, [refresh]);
 
-  // D5: Patch only affected live slices (`avatar` / `bridge`) on SSE or `/avatar` notifications (no loading flash, keeps drafts).
+  // Patch only affected live slices (`avatar` / `bridge`) on SSE notifications (no loading flash, keeps drafts).
   React.useEffect(() => {
     if (typeof subscribeAvatarEvents !== 'function') return undefined;
     let disposed = false;
@@ -102,17 +152,19 @@ export function ConsoleApp({ connection, openSession, onAvatarChanged, subscribe
         if (disposed) return;
 
         if (syncAvatar) {
+          const seq = ++avatarSeqRef.current;
           callRpc(connection, 'avatar.manage', { action: 'status' })
             .then((res) => {
-              if (disposed || !res || !Object.hasOwn(res, 'avatar')) return;
+              if (disposed || seq !== avatarSeqRef.current || !res || !Object.hasOwn(res, 'avatar')) return;
               setSnapshot((prev) => (prev ? { ...prev, avatar: res.avatar } : prev));
             })
             .catch(() => {});
         }
         if (syncBridge) {
+          const seq = ++bridgeSeqRef.current;
           callRpc(connection, 'bridge.manage', { action: 'status' })
             .then((res) => {
-              if (disposed || !res) return;
+              if (disposed || seq !== bridgeSeqRef.current || !res) return;
               setSnapshot((prev) => {
                 if (!prev) return prev;
                 const nextCatalogs = Array.isArray(res.sessions)
@@ -160,9 +212,8 @@ export function ConsoleApp({ connection, openSession, onAvatarChanged, subscribe
   const avatarEnabled = snapshot?.avatar?.enabled === true;
   const avatarChats = snapshot?.avatar?.chats ?? [];
   const avatarPending = avatarChats.reduce((sum, c) => sum + (c.pendingCount || 0), 0);
-  // D2: Exclude `owner_initiated` P2P chats from topbar alert badge count.
   const avatarSuspended = snapshot?.avatar?.suspendedCount
-    ?? avatarChats.reduce((sum, c) => sum + (c.suspended && c.suspendReason !== 'owner_initiated' ? 1 : 0), 0);
+    ?? avatarChats.reduce((sum, c) => sum + (c.suspended ? 1 : 0), 0);
   const avatarBadge = avatarPending > 0 ? avatarPending : avatarSuspended;
 
   return (
@@ -252,10 +303,9 @@ export function ConsoleApp({ connection, openSession, onAvatarChanged, subscribe
             </div>
           ) : (
             <>
-              {view === 'access' && <AccessView connection={connection} snapshot={snapshot} onRefresh={refresh} onNotify={notify} />}
-              {view === 'bot' && <BotView connection={connection} snapshot={snapshot} openSession={openSession} onRefresh={refresh} onNotify={notify} />}
-              {view === 'avatar' && <AvatarView connection={connection} snapshot={snapshot} openSession={openSession} onRefresh={refresh} onNotify={notify} />}
-              {view === 'skills' && <SkillsView connection={connection} snapshot={snapshot} onRefresh={refresh} onNotify={notify} />}
+              {view === 'access' && <AccessView connection={connection} snapshot={snapshot} onRefresh={refresh} onPatchSnapshot={onPatchSnapshot} onNotify={notify} />}
+              {view === 'bot' && <BotView connection={connection} snapshot={snapshot} openSession={openSession} onRefresh={refresh} onPatchSnapshot={onPatchSnapshot} onNotify={notify} />}
+              {view === 'avatar' && <AvatarView connection={connection} snapshot={snapshot} openSession={openSession} onRefresh={refresh} onPatchSnapshot={onPatchSnapshot} onNotify={notify} />}
             </>
           )}
         </div>

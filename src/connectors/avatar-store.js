@@ -14,11 +14,15 @@
 import { assertNonControlPreset, JsonStore } from '../core/store.js';
 import { normalizeWorkerDefaults, normalizeWorkerOverride } from './worker-session.js';
 
-export const AVATAR_DEFAULT_POLL_MS = 30_000;
+export const AVATAR_DEFAULT_POLL_MS = 15_000;
 export const AVATAR_MIN_POLL_MS = 5_000;
 export const AVATAR_MAX_POLL_MS = 120_000;
+export const AVATAR_STATE_FLUSH_DELAY_MS = 50;
 export const AVATAR_DEFAULT_DEBOUNCE_MS = 5_000;
 export const AVATAR_DEFAULT_MAX_WAIT_MS = 60_000;
+export const AVATAR_DEFAULT_AUTO_RESUME_MS = 10 * 60_000;
+export const AVATAR_MIN_AUTO_RESUME_MS = 60_000;
+export const AVATAR_MAX_AUTO_RESUME_MS = 24 * 60 * 60_000;
 export const AVATAR_MAX_BATCH_SIZE = 10;
 export const AVATAR_MAX_GROUPS = 20;
 export const AVATAR_MAX_RECENT_IDS = 250;
@@ -28,7 +32,6 @@ export const AVATAR_MAX_PENDING_PER_CHAT = 50;
 
 export const AVATAR_SUSPEND_REASONS = Object.freeze({
   OWNER_TAKEOVER: 'owner_takeover',
-  OWNER_INITIATED: 'owner_initiated',
   MANUAL: 'manual',
 });
 
@@ -43,6 +46,15 @@ function clampInt(v, fallback, min, max) {
   const n = Number(v);
   if (!Number.isFinite(n)) return fallback;
   return Math.min(max, Math.max(min, Math.round(n)));
+}
+
+function normalizeAutoResumeMs(v) {
+  if (v === undefined) return AVATAR_DEFAULT_AUTO_RESUME_MS;
+  if (v === null || v === false || v === '') return 0;
+  const n = Number(v);
+  if (!Number.isFinite(n)) return AVATAR_DEFAULT_AUTO_RESUME_MS;
+  if (n <= 0) return 0;
+  return Math.min(AVATAR_MAX_AUTO_RESUME_MS, Math.max(AVATAR_MIN_AUTO_RESUME_MS, Math.round(n)));
 }
 
 function cleanEpochMs(v) {
@@ -96,6 +108,7 @@ function normalizeConfig(raw) {
     pollIntervalMs: clampInt(s.pollIntervalMs, AVATAR_DEFAULT_POLL_MS, AVATAR_MIN_POLL_MS, AVATAR_MAX_POLL_MS),
     debounceMs: clampInt(s.debounceMs, AVATAR_DEFAULT_DEBOUNCE_MS, 0, 60_000),
     maxWaitMs: clampInt(s.maxWaitMs, AVATAR_DEFAULT_MAX_WAIT_MS, 10_000, 300_000),
+    autoResumeAfterMs: normalizeAutoResumeMs(s.autoResumeAfterMs),
     worker: normalizeWorkerDefaults(s.worker),
     chatWorkers: Object.freeze(chatWorkers),
     groups: Object.freeze(groups),
@@ -194,11 +207,16 @@ function normalizeState(raw) {
 export class AvatarStore {
   #configStore;
   #stateStore;
-  #chatLocks = new Map(); // chatId -> tail Promise
+  #chatLocks = new Map();     // chatId -> tail Promise
+  #sessionToChat = new Map(); // sessionId -> chat state entry (rebuilt lazily when `chats` ref changes)
+  #indexedChatsRef = null;
 
-  constructor({ configPath, statePath }) {
+  constructor({ configPath, statePath, stateFlushDelayMs = AVATAR_STATE_FLUSH_DELAY_MS }) {
     this.#configStore = new JsonStore(configPath, normalizeConfig);
-    this.#stateStore = new JsonStore(statePath, normalizeState);
+    this.#stateStore = new JsonStore(statePath, normalizeState, {
+      compact: true,
+      flushDelayMs: stateFlushDelayMs,
+    });
   }
 
   get config() { return this.#configStore.value; }
@@ -206,7 +224,17 @@ export class AvatarStore {
 
   async load() {
     await Promise.all([this.#configStore.load(), this.#stateStore.load()]);
+    this.#indexedChatsRef = null;
     return this;
+  }
+
+  async flush() {
+    await Promise.all([this.#configStore.flush(), this.#stateStore.flush()]);
+  }
+
+  flushSync() {
+    this.#configStore.flushSync();
+    this.#stateStore.flushSync();
   }
 
   /** Serialize async critical sections per `chatId` (prevents poll vs dispatch races). */
@@ -253,27 +281,45 @@ export class AvatarStore {
     });
   }
 
-  async updateState(mutator) {
-    return this.#stateStore.update((prev) => mutator(prev));
+  async updateState(mutator, opts) {
+    return this.#stateStore.update((prev) => mutator(prev), opts);
   }
 
-  async updateChatState(chatId, mutator) {
+  async updateChatState(chatId, mutator, { immediate = false } = {}) {
+    let flushNow = immediate === true;
     return this.#stateStore.update((prev) => {
-      const current = prev.chats[chatId] ?? normalizeChatState(chatId, {});
+      const existed = prev.chats[chatId];
+      const current = existed ?? normalizeChatState(chatId, {});
       const next = mutator(current);
       const chats = { ...prev.chats };
-      if (next === null) delete chats[chatId];
-      else chats[chatId] = { ...current, ...next, chatId };
+      if (next === null) {
+        if (existed?.suspendedAt) flushNow = true;
+        delete chats[chatId];
+      } else {
+        const merged = { ...current, ...next, chatId };
+        if (Boolean(merged.suspendedAt) !== Boolean(existed?.suspendedAt)) {
+          flushNow = true;
+        }
+        chats[chatId] = merged;
+      }
       return { ...prev, chats };
-    });
+    }, { immediate: () => flushNow });
+  }
+
+  #ensureSessionIndex() {
+    const chats = this.#stateStore.value.chats;
+    if (this.#indexedChatsRef === chats) return;
+    this.#sessionToChat.clear();
+    for (const entry of Object.values(chats)) {
+      if (entry?.sessionId) this.#sessionToChat.set(entry.sessionId, entry);
+    }
+    this.#indexedChatsRef = chats;
   }
 
   findChatBySession(sessionId) {
     if (!sessionId) return null;
-    for (const entry of Object.values(this.state.chats)) {
-      if (entry.sessionId === sessionId) return entry;
-    }
-    return null;
+    this.#ensureSessionIndex();
+    return this.#sessionToChat.get(sessionId) ?? null;
   }
 
   async resetForOwner(ownerOpenId) {
@@ -282,7 +328,7 @@ export class AvatarStore {
       ownerOpenId: cleanStr(ownerOpenId),
       botP2pIds: [],
       chats: {},
-    }));
+    }), { immediate: true });
     await this.#configStore.update((prev) => ({
       ...prev,
       directEnabled: false,

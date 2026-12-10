@@ -280,12 +280,8 @@ export class BridgeRouter {
         ?? cleanStr(bridge.controlWorkspace)
         ?? undefined;
       const resolvedTitle = this.#defaultControlTitle(title);
-      const resolvedModel = normalizeModelConfig(model)
-        ?? normalizeModelConfig(bridge.controlModel)
-        ?? undefined;
-      const resolvedEffort = cleanStr(reasoningEffort)
-        ?? cleanStr(bridge.controlReasoningEffort)
-        ?? undefined;
+      const resolvedModel = normalizeModelConfig(model) ?? undefined;
+      const resolvedEffort = cleanStr(reasoningEffort) ?? undefined;
 
       // Leave `permissionPreset` null/default so `feishu_control` write actions work
       // while still honoring explicit user `read-only` changes at runtime.

@@ -13,7 +13,7 @@
 {"action":"upload","localPath":"report.html","destination":"folder:<云盘文件夹 token>"}
 ```
 
-上传成功后保留 `fileToken`、`identity`、返回的链接（以及挂载后的 `wikiToken`，如有）。
+上传成功后保留 `fileToken`、返回的链接（以及挂载后的 `wikiToken`，如有）。
 
 需要导入为可编辑在线文档或按完整步骤放入 Wiki 时，见[放入 Wiki 工作流](local-file-to-wiki.md)。
 

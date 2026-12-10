@@ -238,7 +238,7 @@ export class TurnStreamManager {
       .finally(() => turn.resolveDone());
   }
 
-  /** Cancel & drain all active and queued turns for a session (e.g. `/stop`). */
+  /** Cancel & drain all active and queued turns for a session (e.g. `/停止`). */
   cancelSession(sessionId) {
     const slot = this.#slots.get(sessionId);
     if (!slot) return 0;

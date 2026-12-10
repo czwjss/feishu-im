@@ -5,10 +5,8 @@ import { mkdtemp, readFile, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { build as esbuild } from 'esbuild';
-import { apply as applyPlugin, createAvatarCommand } from '../index.js';
+import { apply as applyPlugin } from '../index.js';
 import { createCoreRuntime } from '../src/core/index.js';
-import { FeishuSkillManager } from '../src/skills/provider.js';
 import { BridgeRouter } from '../src/connectors/session-router.js';
 import {
   createConsoleRpcHandler,
@@ -245,7 +243,6 @@ async function setupConsoleEnv({ avatar = null, agentPresets = null } = {}) {
     dshHome: core.paths.home,
   }).load();
   const bot = createFakeBot(core.configStore);
-  const skills = new FeishuSkillManager({ customDir: core.paths.customSkillsDir });
   const connectors = { bot, router, harness, ...(avatar ? { avatar } : {}) };
   const presetsFn = () => agentPresets ?? [
     { id: 'coder', name: '研发' },
@@ -254,7 +251,6 @@ async function setupConsoleEnv({ avatar = null, agentPresets = null } = {}) {
 
   const controlService = createControlService({
     core,
-    skills,
     connectors,
     listAgentPresets: presetsFn,
     version: '0.1.0-test',
@@ -262,7 +258,6 @@ async function setupConsoleEnv({ avatar = null, agentPresets = null } = {}) {
 
   const handler = createConsoleRpcHandler({
     core,
-    skills,
     connectors,
     controlService,
     listAgentPresets: presetsFn,
@@ -276,7 +271,6 @@ async function setupConsoleEnv({ avatar = null, agentPresets = null } = {}) {
     harness,
     bot,
     router,
-    skills,
     controlService,
     handler,
     completeRegister: (payload) => finishRegister?.(payload),
@@ -291,7 +285,8 @@ async function setupConsoleEnv({ avatar = null, agentPresets = null } = {}) {
 test('console RPC handles snapshot, app.register, app.update, app.health, app.reconnect, user.auth syncPolicy', async () => {
   const env = await setupConsoleEnv();
   try {
-    assert.equal(Object.keys(RPC_METHODS).length, 9);
+    assert.equal(Object.keys(RPC_METHODS).length, 8);
+    assert.equal(RPC_METHODS.SKILL_MANAGE, undefined);
     assert.equal(RPC_METHODS.BRIDGE_MANAGE, 'bridge.manage');
 
     // 1. Initial snapshot
@@ -302,14 +297,17 @@ test('console RPC handles snapshot, app.register, app.update, app.health, app.re
     assert.equal(snap.value.bridge.enabled, true);
     assert.equal(snap.value.bridge.controlWorkspace, null);
     assert.equal(snap.value.bridge.controlTitle, null);
-    assert.equal(snap.value.bridge.controlModel, null);
-    assert.equal(snap.value.bridge.controlReasoningEffort, null);
-    assert.deepEqual(snap.value.boundSkills, { avatarDefault: [] });
-    assert.equal(snap.value.presets.items.length, 3);
-    assert.equal(snap.value.presets.items[0].tenantScopes, 9);
-    assert.equal(snap.value.presets.items[0].events, 1);
-    assert.equal(snap.value.presets.items[0].callbacks, 1);
-    assert.equal(snap.value.skills.bundled.length, 3);
+    assert.equal(Object.hasOwn(snap.value.bridge, 'controlModel'), false);
+    assert.equal(Object.hasOwn(snap.value.bridge, 'controlReasoningEffort'), false);
+    assert.equal(Object.hasOwn(snap.value, 'boundSkills'), false);
+    assert.deepEqual(snap.value.presets.items.map((p) => p.id), ['quick', 'all']);
+    const quickPreset = snap.value.presets.items.find((p) => p.id === 'quick');
+    const allPreset = snap.value.presets.items.find((p) => p.id === 'all');
+    assert.equal(quickPreset.ignoresSendAsUser, true);
+    assert.equal(allPreset.tenantScopes, 9);
+    assert.equal(allPreset.events, 1);
+    assert.equal(allPreset.callbacks, 1);
+    assert.equal(Object.hasOwn(snap.value, 'skills'), false);
     assert.equal(snap.value.catalogs.sessions.length, 1);
     assert.equal(snap.value.catalogs.models[0].provider, 'deepseek');
     assert.equal(snap.value.catalogs.models[0].model, 'deepseek-chat');
@@ -317,7 +315,7 @@ test('console RPC handles snapshot, app.register, app.update, app.health, app.re
     assert.deepEqual(snap.value.catalogs.agentPresets.map((p) => p.id), ['coder']);
 
     // 2. QR app registration begin -> complete -> poll auto-starts bot
-    const regBegin = await env.handler(RPC_METHODS.APP_REGISTER, { action: 'begin', preset: 'core' });
+    const regBegin = await env.handler(RPC_METHODS.APP_REGISTER, { action: 'begin', preset: 'all' });
     assert.equal(regBegin.ok, true);
     assert.equal(regBegin.value.registration.state, 'pending');
     assert.match(regBegin.value.registration.qrDataUrl, /^data:image\/png;base64,/);
@@ -358,6 +356,8 @@ test('console RPC handles snapshot, app.register, app.update, app.health, app.re
     assert.equal(health.value.app.botName, '测试机器人');
     assert.equal(health.value.admin.source, 'manual');
     assert.match(health.value.launcherUrls.all, /^https:\/\/open\.feishu\.cn\/page\/launcher\?clientID=cli_test_app&addons=/);
+    assert.equal(Object.hasOwn(health.value.launcherUrls, 'core'), false);
+    assert.equal(Object.hasOwn(health.value.launcherUrls, 'min'), false);
 
     // 5. Reconnect succeeds when bridge enabled, rejected when disabled
     const rec = await env.handler(RPC_METHODS.APP_RECONNECT, {});
@@ -365,7 +365,7 @@ test('console RPC handles snapshot, app.register, app.update, app.health, app.re
     assert.equal(env.bot.stats.reconnectCalls, 1);
 
     // 6. User OAuth begin -> cancel -> revoke calls syncPolicy() and returns admin
-    const uBegin = await env.handler(RPC_METHODS.USER_AUTH, { action: 'begin', preset: 'min' });
+    const uBegin = await env.handler(RPC_METHODS.USER_AUTH, { action: 'begin', preset: 'all' });
     assert.equal(uBegin.ok, true);
     assert.equal(uBegin.value.userAuth.login.state, 'pending');
     assert.equal(uBegin.value.userAuth.login.userCode, 'ABCD-1234');
@@ -402,12 +402,13 @@ test('console RPC handles snapshot, app.register, app.update, app.health, app.re
     assert.equal(cleared.value.app, null);
     assert.equal(cleared.value.bot.state, 'stopped');
     assert.equal(cleared.value.admin.source, 'none');
+    assert.equal(Object.hasOwn(cleared.value, 'boundSkills'), false);
   } finally {
     await env.cleanup();
   }
 });
 
-test('console RPC handles bridge.manage lifecycle and independent skill.manage bindings before app setup', async () => {
+test('console RPC handles bridge.manage lifecycle', async () => {
   const fakeAvatar = {
     status() {
       return {
@@ -420,25 +421,7 @@ test('console RPC handles bridge.manage lifecycle and independent skill.manage b
   };
   const env = await setupConsoleEnv({ avatar: fakeAvatar });
   try {
-    // 1. skill.manage bind works BEFORE app is configured & strictly accepts avatarDefault only (no bridgeDefault)
-    const preBind = await env.handler(RPC_METHODS.SKILL_MANAGE, {
-      action: 'bind',
-      bridgeDefault: ['feishu-docs'],
-      avatarDefault: [],
-    });
-    assert.equal(preBind.ok, true);
-    assert.deepEqual(preBind.value.boundSkills, { avatarDefault: [] });
-    assert.equal(Object.hasOwn(preBind.value.boundSkills, 'bridgeDefault'), false);
-    assert.equal(preBind.value.boundSkills.chats, undefined);
-
-    const preBind2 = await env.handler(RPC_METHODS.SKILL_MANAGE, {
-      action: 'bind',
-      avatarDefault: ['feishu-im-reply'],
-    });
-    assert.equal(preBind2.ok, true);
-    assert.deepEqual(preBind2.value.boundSkills, { avatarDefault: ['feishu-im-reply'] });
-
-    // 2. Configure app manually
+    // 1. Configure app manually
     const setup = await env.handler(RPC_METHODS.APP_UPDATE, {
       appId: 'cli_manual',
       appSecret: 'sec_manual',
@@ -599,7 +582,7 @@ test('console RPC handles bridge.manage lifecycle and independent skill.manage b
     assert.equal(env.harness.selectedModels.length, modelCallsBeforeBiz, 'changing business model must NOT touch live control session');
     assert.equal(env.harness.renamed.length, renameCallsBeforeBiz);
 
-    // 9c. Customizable control* fields live-sync title/model/effort on active control session, clear*, & rebuildControl
+    // 9c. Customizable controlWorkspace/controlTitle live-sync title, ignore legacy controlModel/controlReasoningEffort, clear*, & rebuildControl
     const renameCountBefore = env.harness.renamed.length;
     const modelCountBefore = env.harness.selectedModels.length;
     const ctrlCfg = await env.handler(RPC_METHODS.BRIDGE_MANAGE, {
@@ -612,47 +595,21 @@ test('console RPC handles bridge.manage lifecycle and independent skill.manage b
     assert.equal(ctrlCfg.ok, true);
     assert.equal(ctrlCfg.value.bridge.controlWorkspace, '/tmp/custom-ctrl');
     assert.equal(ctrlCfg.value.bridge.controlTitle, '我的总控台');
-    assert.equal(ctrlCfg.value.bridge.controlModel.model, 'deepseek-reasoner');
-    assert.equal(ctrlCfg.value.bridge.controlReasoningEffort, 'high');
+    assert.equal(Object.hasOwn(ctrlCfg.value.bridge, 'controlModel'), false);
+    assert.equal(Object.hasOwn(ctrlCfg.value.bridge, 'controlReasoningEffort'), false);
     assert.equal(env.harness.renamed.length, renameCountBefore + 1);
     assert.deepEqual(env.harness.renamed.at(-1), { sessionId: controlId, title: '我的总控台' });
     assert.equal(env.router.state.activeSessionTitle, '我的总控台');
-    assert.equal(env.harness.selectedModels.length, modelCountBefore + 1);
-    assert.deepEqual(env.harness.selectedModels.at(-1), {
-      sessionId: controlId,
-      selection: { provider: 'deepseek', model: 'deepseek-reasoner', reasoningEffort: 'high' },
-    });
+    assert.equal(env.harness.selectedModels.length, modelCountBefore, 'bridge.manage config must ignore legacy controlModel/controlReasoningEffort');
 
-    // clearControlReasoningEffort strips nested controlModel.reasoningEffort without requiring a new controlModel
-    const effortCleared = await env.handler(RPC_METHODS.BRIDGE_MANAGE, {
-      action: 'config',
-      clearControlReasoningEffort: true,
-    });
-    assert.equal(effortCleared.ok, true);
-    assert.equal(effortCleared.value.bridge.controlReasoningEffort, null);
-    assert.equal(effortCleared.value.bridge.controlModel.provider, 'deepseek');
-    assert.equal(effortCleared.value.bridge.controlModel.model, 'deepseek-reasoner');
-    assert.equal(effortCleared.value.bridge.controlModel.reasoningEffort, undefined);
-    assert.deepEqual(env.harness.selectedModels.at(-1), {
-      sessionId: controlId,
-      selection: { provider: 'deepseek', model: 'deepseek-reasoner' },
-    });
-
-    // clearControlModel must NOT fall back to business bridge.model on live control session
-    const modelCallsBeforeClear = env.harness.selectedModels.length;
     const ctrlCleared = await env.handler(RPC_METHODS.BRIDGE_MANAGE, {
       action: 'config',
       clearControlWorkspace: true,
       clearControlTitle: true,
-      clearControlModel: true,
-      clearControlReasoningEffort: true,
     });
     assert.equal(ctrlCleared.ok, true);
     assert.equal(ctrlCleared.value.bridge.controlWorkspace, null);
     assert.equal(ctrlCleared.value.bridge.controlTitle, null);
-    assert.equal(ctrlCleared.value.bridge.controlModel, null);
-    assert.equal(ctrlCleared.value.bridge.controlReasoningEffort, null);
-    assert.equal(env.harness.selectedModels.length, modelCallsBeforeClear, 'clearing controlModel must NOT push business bridge.model');
     assert.deepEqual(env.harness.renamed.at(-1), { sessionId: controlId, title: '飞书总控' });
 
     // rebuildControl: true provisions a new singleton control session with saved controlWorkspace
@@ -673,8 +630,6 @@ test('console RPC handles bridge.manage lifecycle and independent skill.manage b
       forceNew: true,
       workspace: '/tmp/ws-a',
       title: '显式总控',
-      model: { provider: 'deepseek', model: 'deepseek-chat' },
-      reasoningEffort: 'low',
     });
     assert.equal(explicitCtrl.ok, true);
     assert.equal(env.harness.created.at(-1).workspaceId, 'ws_a');
@@ -696,34 +651,12 @@ test('console RPC handles bridge.manage lifecycle and independent skill.manage b
     assert.equal(stAll.ok, true);
     assert.equal(stAll.value.sessions.some((s) => s.sessionId === 'sess_blank_flag'), true);
     assert.equal(stAll.value.sessions.some((s) => s.sessionId === 'sess_blank_cold'), true);
-
-    // 10. Skill management CRUD (read bundled, save custom, delete custom)
-    const readBundled = await env.handler(RPC_METHODS.SKILL_MANAGE, {
-      action: 'read',
-      name: 'feishu-im-reply',
-      prefer: 'bundled',
-    });
-    assert.equal(readBundled.ok, true);
-    assert.equal(readBundled.value.skill.source, 'bundled');
-    assert.ok(readBundled.value.skill.files.some((entry) => entry.file === 'references/message-context.md'));
-
-    const savedSkill = await env.handler(RPC_METHODS.SKILL_MANAGE, {
-      action: 'save',
-      name: 'feishu-weekly',
-      content: '---\nname: feishu-weekly\ndescription: 周报技能\n---\n\n整理本周进展。',
-    });
-    assert.equal(savedSkill.ok, true);
-    assert.equal(savedSkill.value.custom.some((s) => s.name === 'feishu-weekly'), true);
-
-    const del = await env.handler(RPC_METHODS.SKILL_MANAGE, { action: 'delete', name: 'feishu-weekly' });
-    assert.equal(del.ok, true);
-    assert.equal(del.value.custom.some((s) => s.name === 'feishu-weekly'), false);
   } finally {
     await env.cleanup();
   }
 });
 
-test('createControlService exposes all 33 locked methods, omits clearApp/revokeUserAuth, and guards inputs', async () => {
+test('createControlService exposes all 31 locked methods, omits clearApp/revokeUserAuth, and guards inputs', async () => {
   const avatarCalls = [];
   const fakeAvatar = {
     status: () => ({ enabled: false, chats: [] }),
@@ -762,8 +695,6 @@ test('createControlService exposes all 33 locked methods, omits clearApp/revokeU
       'reconnectBot',
       'getBridgeStatus',
       'updateBridgeConfig',
-      'listSkills',
-      'bindSkills',
       'avatarStatus',
       'avatarUpdateConfig',
       'avatarPoll',
@@ -777,10 +708,12 @@ test('createControlService exposes all 33 locked methods, omits clearApp/revokeU
       'avatarRemoveGroup',
       'avatarUpdateChatWorker',
     ];
-    assert.equal(expectedMethods.length, 33);
+    assert.equal(expectedMethods.length, 31);
     for (const m of expectedMethods) {
       assert.equal(typeof svc[m], 'function', `expected method ${m}`);
     }
+    assert.equal(Object.hasOwn(svc, 'listSkills'), false);
+    assert.equal(Object.hasOwn(svc, 'bindSkills'), false);
     // Security invariant: destructive credential/auth operations strictly omitted
     assert.equal(Object.hasOwn(svc, 'clearApp'), false);
     assert.equal(Object.hasOwn(svc, 'revokeUserAuth'), false);
@@ -882,21 +815,17 @@ test('createControlService exposes all 33 locked methods, omits clearApp/revokeU
     await assert.rejects(() => svc.updateSessionConfig('sess_1', { model: { provider: 'deepseek' } }), (err) => err?.code === 'bad-request');
     await assert.rejects(() => svc.updateSessionConfig('sess_plan_err', { planMode: false }), (err) => err?.code === 'bad-request');
 
-    // Empty-string reasoningEffort / controlReasoningEffort strips nested model.reasoningEffort & workspace change flags rebuild
+    // Empty-string reasoningEffort strips nested business model.reasoningEffort & controlWorkspace change flags rebuild
     await svc.updateBridgeConfig({
       model: { provider: 'deepseek', model: 'deepseek-chat', reasoningEffort: 'high' },
-      controlModel: { provider: 'deepseek', model: 'deepseek-reasoner', reasoningEffort: 'high' },
       controlWorkspace: '/tmp/new-ctrl-ws',
     });
     const clearedEff = await svc.updateBridgeConfig({
       reasoningEffort: '',
-      controlReasoningEffort: '',
       controlWorkspace: '/tmp/another-ctrl-ws',
     });
     assert.equal(clearedEff.bridge.reasoningEffort, null);
     assert.equal(clearedEff.bridge.model.reasoningEffort, undefined);
-    assert.equal(clearedEff.bridge.controlReasoningEffort, null);
-    assert.equal(clearedEff.bridge.controlModel.reasoningEffort, undefined);
     assert.equal(clearedEff.controlWorkspaceRequiresRebuild, true);
 
     // avatarUpdateConfig strips nested worker.model.reasoningEffort when reasoningEffort is cleared with ""
@@ -994,25 +923,13 @@ test('built client.js loads via __ModuleLoader__, mounts slots, and wires host e
   assert.ok(Array.isArray(plugin.inject));
 
   const registered = [];
-  const rpcCalls = [];
   const bus = new Map();
   const effectDisposers = [];
   plugin.apply({
     connection: {
       rpc: {
-        async call(_ch, _ep, body) {
-          rpcCalls.push(body);
-          return {
-            ok: true,
-            value: {
-              isAvatarSession: body?.payload?.sessionId === 'sess_av',
-              configured: true,
-              enabled: true,
-              chat: body?.payload?.sessionId === 'sess_av'
-                ? { chatId: 'oc_av', chatType: 'p2p', suspended: false, configured: true }
-                : null,
-            },
-          };
+        async call() {
+          return { ok: true, value: {} };
         },
       },
     },
@@ -1033,26 +950,16 @@ test('built client.js loads via __ModuleLoader__, mounts slots, and wires host e
     },
   });
 
-  assert.equal(registered.length, 4);
+  assert.equal(registered.length, 2);
   assert.equal(registered.some((r) => r.meta.name === 'main' && r.meta.key === 'feishu-im'), true);
-  assert.equal(registered.some((r) => r.meta.name === 'conversation.input.dock' && r.meta.id === 'feishu-im-avatar-suspend'), true);
-  assert.equal(registered.some((r) => r.meta.name === 'conversation.session.header.utilities' && r.meta.id === 'feishu-im-avatar-state'), true);
   assert.equal(registered.some((r) => r.meta.name === 'sidebar.panellist' && r.meta.id === 'feishu-im'), true);
+  assert.equal(registered.some((r) => r.meta.name === 'conversation.input.dock'), false);
+  assert.equal(registered.some((r) => r.meta.name === 'conversation.session.header.utilities'), false);
 
-  assert.equal(bus.get('command/executed')?.size, 1);
+  assert.equal(bus.get('command/executed'), undefined);
   assert.equal(bus.get('connection/reset')?.size, 1);
-  for (const fn of bus.get('command/executed')) fn('sess_av', 'compact', { kind: 'success' });
-  await new Promise((r) => setTimeout(r, 10));
-  assert.equal(rpcCalls.length, 0);
-
-  for (const fn of bus.get('command/executed')) fn('sess_av', 'avatar', { kind: 'success' });
-  await new Promise((r) => setTimeout(r, 10));
-  assert.equal(rpcCalls.length, 1);
-  assert.equal(rpcCalls[0].method, 'avatar.manage');
-  assert.deepEqual({ ...rpcCalls[0].payload }, { action: 'session_status', sessionId: 'sess_av' });
 
   for (const d of effectDisposers) d();
-  assert.equal(bus.get('command/executed')?.size, 0);
   assert.equal(bus.get('connection/reset')?.size, 0);
 
   // Gracefully skips slot registration when connection is unavailable
@@ -1074,7 +981,7 @@ test('built client.js loads via __ModuleLoader__, mounts slots, and wires host e
   assert.equal(skipped.length, 0);
 });
 
-test('avatar.manage RPC and /avatar slash command enforce configured checks and resume_all defaults', async () => {
+test('avatar.manage RPC enforces configured checks and resume_all defaults', async () => {
   const env = await setupConsoleEnv();
   try {
     const resumeAllCalls = [];
@@ -1089,14 +996,13 @@ test('avatar.manage RPC and /avatar slash command enforce configured checks and 
           enabled: true,
           directEnabled: true,
           authorized: true,
-          suspendedCount: 1,
-          takeoverCount: 1,
-          manualSuspendedCount: 0,
-          ownerInitiatedCount: 2,
+          suspendedCount: 3,
+          takeoverCount: 2,
+          manualSuspendedCount: 1,
           chats: [
             { chatId: 'oc_1', chatType: 'p2p', configured: true, suspended: true, suspendReason: 'owner_takeover' },
-            { chatId: 'oc_2', chatType: 'p2p', configured: true, suspended: true, suspendReason: 'owner_initiated' },
-            { chatId: 'oc_3', chatType: 'p2p', configured: true, suspended: true, suspendReason: 'owner_initiated' },
+            { chatId: 'oc_2', chatType: 'p2p', configured: true, suspended: true, suspendReason: 'owner_takeover' },
+            { chatId: 'oc_3', chatType: 'p2p', configured: true, suspended: true, suspendReason: 'manual' },
           ],
         };
       },
@@ -1139,23 +1045,22 @@ test('avatar.manage RPC and /avatar slash command enforce configured checks and 
         }
         return this.status();
       },
-      async resumeAllSuspended(opts) {
-        resumeAllCalls.push(opts);
-        return { resumedCount: opts?.includeOwnerInitiated ? 3 : 1, avatar: this.status() };
+      async resumeAllSuspended(...args) {
+        resumeAllCalls.push(args);
+        return { resumedCount: 3, avatar: this.status() };
       },
     };
 
     const handler = createConsoleRpcHandler({
       core: env.core,
-      skills: env.skills,
       connectors: { bot: env.bot, router: env.router, harness: createFakeHarness(), avatar: fakeAvatar },
       version: '0.1.0-test',
     });
 
     const st = await handler(RPC_METHODS.AVATAR_MANAGE, { action: 'status' });
     assert.equal(st.ok, true);
-    assert.equal(st.value.avatar.suspendedCount, 1);
-    assert.equal(st.value.avatar.ownerInitiatedCount, 2);
+    assert.equal(st.value.avatar.suspendedCount, 3);
+    assert.equal('ownerInitiatedCount' in st.value.avatar, false);
 
     const rmInfo = await handler(RPC_METHODS.AVATAR_MANAGE, { action: 'session_status', sessionId: 'sess_removed_grp' });
     assert.equal(rmInfo.ok, true);
@@ -1176,119 +1081,13 @@ test('avatar.manage RPC and /avatar slash command enforce configured checks and 
     assert.equal(badResume.ok, false);
     assert.equal(badResume.error.code, 'not_configured');
 
-    const resDefault = await handler(RPC_METHODS.AVATAR_MANAGE, { action: 'resume_all' });
-    assert.equal(resDefault.ok, true);
-    assert.equal(resDefault.value.resumedCount, 1);
-    assert.deepEqual(resumeAllCalls[0], { includeOwnerInitiated: false });
-
-    const resInclude = await handler(RPC_METHODS.AVATAR_MANAGE, { action: 'resume_all', includeOwnerInitiated: true });
-    assert.equal(resInclude.ok, true);
-    assert.equal(resInclude.value.resumedCount, 3);
-    assert.deepEqual(resumeAllCalls[1], { includeOwnerInitiated: true });
+    const resAll = await handler(RPC_METHODS.AVATAR_MANAGE, { action: 'resume_all' });
+    assert.equal(resAll.ok, true);
+    assert.equal(resAll.value.resumedCount, 3);
+    assert.deepEqual(resumeAllCalls, [[]]);
   } finally {
     await env.cleanup();
   }
-
-  // `/avatar` DSH slash command logic
-  const states = new Map([
-    ['sess_grp_rm', {
-      isAvatarSession: true,
-      configured: false,
-      enabled: false,
-      chat: { chatId: 'oc_g1', chatType: 'group', title: '已移除群', configured: false, suspended: false },
-    }],
-    ['sess_p2p_off', {
-      isAvatarSession: true,
-      configured: false,
-      enabled: false,
-      chat: { chatId: 'oc_p1', chatType: 'p2p', title: '王五', configured: false, suspended: true, suspendReason: 'owner_takeover' },
-    }],
-    ['sess_init', {
-      isAvatarSession: true,
-      configured: true,
-      enabled: true,
-      chat: { chatId: 'oc_p2', chatType: 'p2p', title: '赵六', configured: true, suspended: true, suspendedAt: 1700000000000, suspendReason: 'owner_initiated' },
-    }],
-    ['sess_live', {
-      isAvatarSession: true,
-      configured: true,
-      enabled: true,
-      chat: { chatId: 'oc_g2', chatType: 'group', title: '活跃群', configured: true, suspended: false, suspendedAt: null, suspendReason: null },
-    }],
-    ['sess_race', {
-      isAvatarSession: true,
-      configured: true,
-      enabled: true,
-      chat: { chatId: 'oc_g3', chatType: 'group', title: '竞态群', configured: true, suspended: false },
-    }],
-  ]);
-
-  let suspendCalls = 0;
-  let resumeCalls = 0;
-  const cmd = createAvatarCommand({
-    sessionStatus: (sid) => states.get(sid) ?? { isAvatarSession: false, configured: false, enabled: false, chat: null },
-    async suspendChat({ sessionId }) {
-      suspendCalls += 1;
-      if (sessionId === 'sess_race') {
-        const err = new Error('群聊刚刚被移除');
-        err.code = 'not_configured';
-        throw err;
-      }
-      const s = states.get(sessionId);
-      s.chat = { ...s.chat, suspended: true, suspendedAt: Date.now(), suspendReason: 'manual' };
-    },
-    async resumeChat({ sessionId }) {
-      resumeCalls += 1;
-      const s = states.get(sessionId);
-      s.chat = { ...s.chat, suspended: false, suspendedAt: null, suspendReason: null };
-    },
-  });
-
-  const invoke = (sessionId, rawInput) => cmd.handler({ agent: { session: { id: sessionId } }, rawInput });
-
-  const nonAv = await invoke('sess_other', 'status');
-  assert.equal(nonAv.kind, 'error');
-
-  const rmPause = await invoke('sess_grp_rm', 'pause');
-  assert.equal(rmPause.kind, 'error');
-  assert.match(rmPause.text, /已移出分身监听列表/);
-  const rmResume = await invoke('sess_grp_rm', 'resume');
-  assert.equal(rmResume.kind, 'error');
-  assert.match(rmResume.text, /已移出分身监听列表/);
-  const rmStatus = await invoke('sess_grp_rm', 'status');
-  assert.equal(rmStatus.kind, 'success');
-  assert.match(rmStatus.text, /已移出分身监听列表/);
-  assert.equal(suspendCalls, 0);
-  assert.equal(resumeCalls, 0);
-
-  const p2pPause = await invoke('sess_p2p_off', 'pause');
-  assert.equal(p2pPause.kind, 'error');
-  assert.match(p2pPause.text, /活跃私聊监听/);
-  const p2pResume = await invoke('sess_p2p_off', 'resume');
-  assert.equal(p2pResume.kind, 'error');
-  const p2pStatus = await invoke('sess_p2p_off', 'status');
-  assert.equal(p2pStatus.kind, 'success');
-  assert.match(p2pStatus.text, /活跃私聊监听未开启/);
-  assert.match(p2pStatus.text, /本人接管/);
-
-  const initStatus = await invoke('sess_init', 'status');
-  assert.equal(initStatus.kind, 'success');
-  assert.match(initStatus.text, /未接入/);
-  assert.match(initStatus.text, /本人发起/);
-
-  const paused = await invoke('sess_live', 'pause');
-  assert.equal(paused.kind, 'success');
-  assert.equal(suspendCalls, 1);
-  const pausedSt = await invoke('sess_live', 'status');
-  assert.match(pausedSt.text, /手动挂起/);
-  const resumed = await invoke('sess_live', 'resume');
-  assert.equal(resumed.kind, 'success');
-  assert.match(resumed.text, /同步近期对话上下文/);
-  assert.equal(resumeCalls, 1);
-
-  const racePause = await invoke('sess_race', 'pause');
-  assert.equal(racePause.kind, 'error');
-  assert.match(racePause.text, /刚刚被移除/);
 });
 
 test('installConsoleEvents streams both avatar and bridge SSE events lazily and cleans up on dispose', async () => {
@@ -1399,203 +1198,6 @@ test('installConsoleEvents streams both avatar and bridge SSE events lazily and 
 
   const afterDispose = await savedRoute.fetch(new Request('http://local/api/feishu-im/events', { method: 'GET' }));
   assert.equal(afterDispose.status, 503);
-});
-
-async function loadJsxModule(relPath, fakeReact) {
-  const rootDir = fileURLToPath(new URL('..', import.meta.url));
-  const out = await esbuild({
-    absWorkingDir: rootDir,
-    entryPoints: [relPath],
-    bundle: true,
-    write: false,
-    format: 'cjs',
-    platform: 'browser',
-    target: ['es2022'],
-    jsx: 'transform',
-    jsxFactory: 'React.createElement',
-    jsxFragment: 'React.Fragment',
-    loader: { '.svg': 'dataurl' },
-    external: ['react'],
-  });
-  const mod = { exports: {} };
-  const fn = new Function('module', 'exports', 'require', out.outputFiles[0].text);
-  fn(mod, mod.exports, (id) => {
-    if (id === 'react') return fakeReact;
-    throw new Error(`unexpected require: ${id}`);
-  });
-  return mod.exports;
-}
-
-test('createAvatarSessionStore avoids focus/SSE spam, isolates bridge SSE events, and syncs via SSE + fallback', async () => {
-  const fakeReact = {
-    createElement: (type, props, ...children) => ({ type, props: props ?? {}, children }),
-    Fragment: Symbol('Fragment'),
-    useState: (init) => [typeof init === 'function' ? init() : init, () => {}],
-    useRef: (init) => ({ current: init }),
-    useEffect: () => {},
-  };
-  const mod = await loadJsxModule('client/AvatarSessionControls.jsx', fakeReact);
-
-  const windowListeners = new Map();
-  const docListeners = new Map();
-  const prevWin = globalThis.window;
-  const prevDoc = globalThis.document;
-  globalThis.window = {
-    addEventListener(ev, fn) { windowListeners.set(ev, fn); },
-    removeEventListener(ev, fn) { if (windowListeners.get(ev) === fn) windowListeners.delete(ev); },
-  };
-  globalThis.document = {
-    visibilityState: 'visible',
-    addEventListener(ev, fn) { docListeners.set(ev, fn); },
-    removeEventListener(ev, fn) { if (docListeners.get(ev) === fn) docListeners.delete(ev); },
-  };
-
-  const createdSources = [];
-  const makeFakeEventSource = (url) => {
-    const handlers = new Map();
-    const src = {
-      url,
-      readyState: 0,
-      closed: false,
-      addEventListener(ev, fn) { handlers.set(ev, fn); },
-      emit(ev, payload) { handlers.get(ev)?.(payload); },
-      close() { this.closed = true; this.readyState = 2; },
-    };
-    createdSources.push(src);
-    return src;
-  };
-
-  const calls = [];
-  const payloads = new Map([
-    ['sess_plain', { isAvatarSession: false, configured: false, enabled: false, chat: null }],
-    ['sess_avatar', {
-      isAvatarSession: true,
-      configured: true,
-      enabled: true,
-      chat: { chatId: 'oc_av_1', chatType: 'p2p', configured: true, suspended: false, suspendReason: null },
-    }],
-  ]);
-  const connection = {
-    rpc: {
-      async call(_ch, _ep, body) {
-        calls.push(body.payload.sessionId);
-        return { ok: true, value: payloads.get(body.payload.sessionId) };
-      },
-    },
-  };
-
-  const store = mod.createAvatarSessionStore(connection, { eventSourceFactory: makeFakeEventSource });
-  try {
-    const unsubPlain = store.subscribe('sess_plain', () => {});
-    await new Promise((r) => setTimeout(r, 10));
-    assert.deepEqual(calls, ['sess_plain']);
-    assert.equal(createdSources.length, 0);
-
-    windowListeners.get('focus')?.();
-    docListeners.get('visibilitychange')?.();
-    store.invalidateAll();
-    await new Promise((r) => setTimeout(r, 10));
-    assert.deepEqual(calls, ['sess_plain']);
-
-    unsubPlain();
-    const unsubPlain2 = store.subscribe('sess_plain', () => {});
-    await new Promise((r) => setTimeout(r, 10));
-    assert.deepEqual(calls, ['sess_plain']);
-
-    const liveEvents = [];
-    const unsubEvents = store.subscribeEvents((evt) => liveEvents.push(evt));
-    const unsubAv = store.subscribe('sess_avatar', () => {});
-    await new Promise((r) => setTimeout(r, 10));
-    assert.deepEqual(calls, ['sess_plain', 'sess_avatar']);
-    assert.equal(createdSources.length, 1);
-    assert.equal(createdSources[0].url, mod.EVENTS_ROUTE);
-
-    windowListeners.get('focus')?.();
-    await new Promise((r) => setTimeout(r, 10));
-    assert.deepEqual(calls, ['sess_plain', 'sess_avatar', 'sess_avatar']);
-
-    // Bridge SSE event forwards `channel: 'bridge'` to ConsoleApp listener and fires ZERO session_status RPCs
-    createdSources[0].readyState = 1;
-    createdSources[0].emit('open');
-    const callsBeforeBridge = calls.length;
-    createdSources[0].emit('bridge', { data: JSON.stringify({ type: 'focus_changed', sessionId: 'sess_biz' }) });
-    await new Promise((r) => setTimeout(r, 10));
-    assert.equal(calls.length, callsBeforeBridge, 'bridge SSE must NOT trigger avatar session_status RPCs');
-    assert.equal(liveEvents.length, 1);
-    assert.equal(liveEvents[0].channel, 'bridge');
-    assert.equal(liveEvents[0].type, 'focus_changed');
-
-    // Avatar SSE event tags `channel: 'avatar'` and refreshes matching avatar session
-    payloads.set('sess_avatar', {
-      isAvatarSession: true,
-      configured: true,
-      enabled: true,
-      chat: { chatId: 'oc_av_1', chatType: 'p2p', configured: true, suspended: true, suspendedAt: 1700000000000, suspendReason: 'owner_takeover' },
-    });
-    createdSources[0].emit('avatar', { data: JSON.stringify({ type: 'suspended', chatId: 'oc_av_1', sessionId: 'sess_avatar', reason: 'owner_takeover' }) });
-    await new Promise((r) => setTimeout(r, 10));
-    assert.equal(store.getSnapshot('sess_avatar').chat.suspended, true);
-    assert.equal(liveEvents.at(-1).channel, 'avatar');
-    assert.equal(calls.filter((s) => s === 'sess_plain').length, 1);
-
-    unsubEvents();
-    unsubAv();
-    assert.equal(createdSources[0].closed, true);
-    unsubPlain2();
-    assert.equal(windowListeners.size, 0);
-    assert.equal(docListeners.size, 0);
-
-    // ConsoleApp visibility hide -> show closes/reopens SSE and emits visibility_resync once
-    const consoleEvents = [];
-    const unsubConsole = store.subscribeEvents((evt) => consoleEvents.push(evt));
-    assert.equal(createdSources.length, 2);
-    const consoleSse1 = createdSources[1];
-    consoleSse1.readyState = 1;
-    consoleSse1.emit('open');
-    assert.equal(consoleEvents.length, 0);
-
-    globalThis.document.visibilityState = 'hidden';
-    docListeners.get('visibilitychange')?.();
-    assert.equal(consoleSse1.closed, true, 'hiding tab should close SSE');
-    assert.equal(consoleEvents.length, 0);
-
-    globalThis.document.visibilityState = 'visible';
-    docListeners.get('visibilitychange')?.();
-    assert.equal(createdSources.length, 3, 'returning visible should reopen SSE');
-    assert.equal(consoleEvents.length, 1);
-    assert.equal(consoleEvents[0].type, 'visibility_resync');
-    createdSources[2].readyState = 1;
-    createdSources[2].emit('open');
-    assert.equal(consoleEvents.length, 1);
-    unsubConsole();
-    assert.equal(createdSources[2].closed, true);
-    assert.equal(windowListeners.size, 0);
-    assert.equal(docListeners.size, 0);
-
-    // 3 early SSE failures disable SSE cleanly
-    const failSources = [];
-    const store2 = mod.createAvatarSessionStore(connection, {
-      eventSourceFactory: (url) => {
-        const s = makeFakeEventSource(url);
-        failSources.push(s);
-        return s;
-      },
-    });
-    const unsub2 = store2.subscribe('sess_avatar', () => {});
-    await new Promise((r) => setTimeout(r, 10));
-    assert.equal(failSources.length, 1);
-    failSources[0].emit('error');
-    failSources[0].emit('error');
-    assert.equal(failSources[0].closed, false);
-    failSources[0].emit('error');
-    assert.equal(failSources[0].closed, true, '3rd early error should close and disable SSE');
-    unsub2();
-    store2.dispose();
-  } finally {
-    store.dispose();
-    globalThis.window = prevWin;
-    globalThis.document = prevDoc;
-  }
 });
 
 test('apply() removes control-agent restrict disposer from plugin tracking when agent.ctx.effect disposes', async () => {
@@ -1724,5 +1326,160 @@ test('apply() removes control-agent restrict disposer from plugin tracking when 
     assert.equal(liveCtrl.stats().rawDisposeCalls, 1);
   } finally {
     await rm(dir, { recursive: true, force: true });
+  }
+});
+
+test('console RPC hardening: clear cancels flows, health skips no-op save, custom preset rejected, launcherUrls, chatWorker effort strip, poll forceAll, error mapping', async () => {
+  const pollOpts = [];
+  const chatWorkerCalls = [];
+  const fakeAvatar = {
+    status: () => ({
+      enabled: true,
+      chats: [
+        {
+          chatId: 'oc_cw',
+          worker: { model: { provider: 'deepseek', model: 'deepseek-chat', reasoningEffort: 'high' }, reasoningEffort: 'high' },
+        },
+      ],
+    }),
+    updateConfig: async (patch) => ({ enabled: false, ...patch }),
+    pollOnce: async (opts) => { pollOpts.push(opts); return { polledChats: 1, queuedMessages: 0 }; },
+    updateChatWorker: async (chatId, worker) => { chatWorkerCalls.push({ chatId, worker }); return { enabled: true, chats: [] }; },
+  };
+  const env = await setupConsoleEnv({ avatar: fakeAvatar });
+  try {
+    // Default version fallback is 0.1.2
+    const defaultSvc = createControlService({ core: env.core, connectors: { router: env.router, harness: env.harness } });
+    assert.equal((await defaultSvc.getSystemStatus()).version, '0.1.2');
+
+    // Setup app and check launcherUrls includes distinct allWithoutSendAsUser
+    const up = await env.handler(RPC_METHODS.APP_UPDATE, { appId: 'cli_h1', appSecret: 'sec_h1' });
+    assert.equal(up.ok, true);
+    assert.match(up.value.launcherUrls.all, /^https:\/\/open\.feishu\.cn\/page\/launcher\?clientID=cli_h1&addons=/);
+    assert.match(up.value.launcherUrls.allWithoutSendAsUser, /^https:\/\/open\.feishu\.cn\/page\/launcher\?clientID=cli_h1&addons=/);
+    assert.notEqual(up.value.launcherUrls.all, up.value.launcherUrls.allWithoutSendAsUser);
+
+    // probeAppHealth saves once when botName/botOpenId change, and skips no-op saveApp on repeat call
+    let saveCalls = 0;
+    const origSaveApp = env.core.configStore.saveApp.bind(env.core.configStore);
+    env.core.configStore.saveApp = async (...args) => {
+      saveCalls += 1;
+      return origSaveApp(...args);
+    };
+    const h1 = await env.handler(RPC_METHODS.APP_HEALTH, {});
+    assert.equal(h1.ok, true);
+    assert.equal(saveCalls, 1);
+    const h2 = await env.handler(RPC_METHODS.APP_HEALTH, {});
+    assert.equal(h2.ok, true);
+    assert.equal(saveCalls, 1, 'probeAppHealth must skip saveApp when botName/botOpenId are unchanged');
+    env.core.configStore.saveApp = origSaveApp;
+
+    // permissionPreset: 'custom' rejected with bad-request across all worker writers
+    for (const fn of [
+      () => env.controlService.createBusinessSession({ permissionPreset: 'custom' }),
+      () => env.controlService.updateSessionConfig('sess_1', { permissionPreset: 'custom' }),
+      () => env.controlService.updateBridgeConfig({ permissionPreset: 'custom' }),
+      () => env.controlService.avatarUpdateConfig({ permissionPreset: 'custom' }),
+      () => env.controlService.avatarUpdateConfig({ worker: { permissionPreset: 'custom' } }),
+      () => env.controlService.avatarUpdateChatWorker('oc_cw', { permissionPreset: 'custom' }),
+    ]) {
+      await assert.rejects(fn, (err) => err?.code === 'bad-request');
+    }
+
+    // avatarUpdateChatWorker strips nested model.reasoningEffort when reasoningEffort cleared via "" or null
+    await env.controlService.avatarUpdateChatWorker('oc_cw', { reasoningEffort: '' });
+    assert.deepEqual(chatWorkerCalls.at(-1), {
+      chatId: 'oc_cw',
+      worker: { reasoningEffort: null, model: { provider: 'deepseek', model: 'deepseek-chat' } },
+    });
+    await env.controlService.avatarUpdateChatWorker('oc_cw', {
+      model: { provider: 'deepseek', model: 'deepseek-reasoner', reasoningEffort: 'medium' },
+      reasoningEffort: null,
+    });
+    assert.deepEqual(chatWorkerCalls.at(-1), {
+      chatId: 'oc_cw',
+      worker: { reasoningEffort: null, model: { provider: 'deepseek', model: 'deepseek-reasoner' } },
+    });
+
+    // avatar.manage poll forwards forceAll (default true)
+    assert.equal((await env.handler(RPC_METHODS.AVATAR_MANAGE, { action: 'poll' })).ok, true);
+    assert.equal((await env.handler(RPC_METHODS.AVATAR_MANAGE, { action: 'poll', forceAll: false })).ok, true);
+    assert.deepEqual(pollOpts, [{ forceAll: true }, { forceAll: false }]);
+
+    // ensure_control does not forward model or reasoningEffort
+    let routerEnsureArgs = null;
+    const origEnsure = env.router.ensureControlSession.bind(env.router);
+    env.router.ensureControlSession = async (opts) => {
+      routerEnsureArgs = opts;
+      return origEnsure(opts);
+    };
+    const ensured = await env.handler(RPC_METHODS.BRIDGE_MANAGE, {
+      action: 'ensure_control',
+      workspace: '/tmp/ws-a',
+      title: '自定义总控',
+      model: { provider: 'deepseek', model: 'deepseek-chat' },
+      reasoningEffort: 'high',
+    });
+    assert.equal(ensured.ok, true);
+    assert.equal(Object.hasOwn(routerEnsureArgs, 'model'), false);
+    assert.equal(Object.hasOwn(routerEnsureArgs, 'reasoningEffort'), false);
+    env.router.ensureControlSession = origEnsure;
+
+    // normalizeSessions honors harness.isSessionArchived(sid) and falls back control title
+    const ctrlId = ensured.value.controlSessionId;
+    env.harness.sessions.set(ctrlId, { sessionId: ctrlId, cwd: '/tmp/ws-a', projections: { values: {} } });
+    env.harness.sessions.set('sess_hook_arch', { sessionId: 'sess_hook_arch', cwd: '/tmp/ws-a', projections: { values: { title: '动态归档' } } });
+    const origIsArch = env.harness.isSessionArchived;
+    env.harness.isSessionArchived = (sid) => sid === 'sess_hook_arch' || origIsArch(sid);
+    await env.core.configStore.saveBridge({ controlTitle: '兜底总控名' });
+    const listed = await env.controlService.listSessions();
+    assert.equal(listed.items.some((s) => s.sessionId === 'sess_hook_arch'), false);
+    assert.equal(listed.items.find((s) => s.sessionId === ctrlId)?.title, '兜底总控名');
+    env.harness.isSessionArchived = origIsArch;
+
+    // KNOWN_ERROR_CODES mapping on APP_REGISTER / APP_UPDATE / APP_HEALTH / USER_AUTH + bot-less tolerance
+    const botless = createConsoleRpcHandler({ core: env.core, connectors: { router: env.router, harness: env.harness } });
+    for (const [method, payload, patchObj, key, code] of [
+      [RPC_METHODS.APP_REGISTER, { action: 'begin' }, env.core.registration, 'begin', 'gateway/bad-request'],
+      [RPC_METHODS.APP_UPDATE, { appId: 'cli_h1' }, env.core.configStore, 'saveApp', 'app_not_configured'],
+      [RPC_METHODS.USER_AUTH, { action: 'begin' }, env.core.userAuth, 'beginLogin', 'session/not-found'],
+    ]) {
+      const orig = patchObj[key];
+      patchObj[key] = async () => { throw Object.assign(new Error(code), { code }); };
+      try {
+        const res = await botless(method, payload);
+        assert.equal(res.ok, false);
+        assert.equal(res.error.code, code);
+      } finally {
+        patchObj[key] = orig;
+      }
+    }
+    const origFocus = env.router.focusSession;
+    env.router.focusSession = async () => { throw Object.assign(new Error('invalid'), { code: 'invalid_session' }); };
+    const invRes = await botless(RPC_METHODS.BRIDGE_MANAGE, { action: 'focus', sessionId: 's_bad' });
+    env.router.focusSession = origFocus;
+    assert.equal(invRes.ok, false);
+    assert.equal(invRes.error.code, 'invalid_session');
+
+    // app.update({ clear: true }) cancels in-flight registration & userAuth login before clearing and returns userAuth + avatar
+    const clearOrder = [];
+    const origRegCancel = env.core.registration.cancel.bind(env.core.registration);
+    const origAuthCancel = env.core.userAuth.cancelLogin.bind(env.core.userAuth);
+    const origClearApp = env.core.configStore.clearApp.bind(env.core.configStore);
+    env.core.registration.cancel = () => { clearOrder.push('reg.cancel'); return origRegCancel(); };
+    env.core.userAuth.cancelLogin = () => { clearOrder.push('auth.cancel'); return origAuthCancel(); };
+    env.core.configStore.clearApp = async () => { clearOrder.push('clearApp'); return origClearApp(); };
+    const cleared = await env.handler(RPC_METHODS.APP_UPDATE, { clear: true });
+    assert.equal(cleared.ok, true);
+    assert.equal(clearOrder.indexOf('reg.cancel'), 0);
+    assert.equal(clearOrder.indexOf('auth.cancel'), 1);
+    assert.ok(clearOrder.indexOf('clearApp') > clearOrder.indexOf('auth.cancel'));
+    assert.equal(cleared.value.app, null);
+    assert.equal(Object.hasOwn(cleared.value, 'userAuth'), true);
+    assert.equal(Object.hasOwn(cleared.value, 'avatar'), true);
+    assert.equal(cleared.value.userAuth.authorized, false);
+    assert.equal(cleared.value.avatar.enabled, true);
+  } finally {
+    await env.cleanup();
   }
 });

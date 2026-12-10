@@ -33,15 +33,14 @@ const MAX_QUOTES_PER_BATCH = 5;
 const RETRY_BACKOFF_MS = [5_000, 15_000, 45_000, 120_000, 300_000];
 const MIN_PREFLIGHT_BACKOFF_MS = 1_000;
 const MAX_PREFLIGHT_BACKOFF_MS = 300_000;
-const DEFAULT_PREFLIGHT_RETRY_DELAY_MS = 0;
 const MAX_RECENT_CONTEXT_MESSAGES = 20;
 const MAX_CONTEXT_MSG_CHARS = 500;
 const MAX_CONTEXT_BLOCK_CHARS = 10_000;
 const MAX_LAST_MANUAL_ENTRIES = 500;
-const AMBIGUOUS_SNIPPET_MAX_CHARS = 64;
-const AMBIGUOUS_MIN_PREFIX_MATCH_CHARS = 16;
 const TERMINAL_TURN_EVENTS = new Set(['turn/end', 'turn/error', 'turn/cancelled', 'turn/aborted']);
 const RECENT_CONTEXT_TAG_RE = /<\/?recent_chat_context\b[^>]*>/gi;
+
+export const AVATAR_PRIORITY_SKILLS = Object.freeze(['feishu-im-reply']);
 
 function isRateLimitError(err) {
   return Boolean(
@@ -56,21 +55,6 @@ function clampBackoffMs(ms, fallback = RETRY_BACKOFF_MS[0]) {
   const n = Number(ms);
   if (!Number.isFinite(n) || n <= 0) return fallback;
   return Math.min(MAX_PREFLIGHT_BACKOFF_MS, Math.max(MIN_PREFLIGHT_BACKOFF_MS, Math.round(n)));
-}
-
-function normalizeSnippet(text) {
-  return String(text ?? '').replace(/\s+/g, ' ').trim();
-}
-
-function normalizeMediaKeys(imageKey, imageKeys) {
-  const out = new Set();
-  if (typeof imageKey === 'string' && imageKey.trim()) out.add(imageKey.trim());
-  if (Array.isArray(imageKeys)) {
-    for (const k of imageKeys) {
-      if (typeof k === 'string' && k.trim()) out.add(k.trim());
-    }
-  }
-  return [...out];
 }
 
 function isOwnerManualSource(source) {
@@ -222,7 +206,6 @@ export class AvatarDispatcher {
   #now;
   #setTimeout;
   #clearTimeout;
-  #preflightRetryDelayMs;
   #preflightHook = null;            // (chatId) => Promise<PreflightResult>
   #resumeHook = null;               // (chatId, opts) => Promise<any>
   #recentMessagesHook = null;       // (chatId, opts) => Promise<{ ok, messages, error?, rateLimited? }>
@@ -231,15 +214,19 @@ export class AvatarDispatcher {
   #scheduledAt = new Map();         // chatId -> epoch ms
   #inflight = new Map();            // chatId -> dispatch Promise
   #outboundChains = new Map();      // chatId -> tail Promise (separate from store.withChatLock to avoid deadlock)
-  #sendingChats = new Map();        // chatId -> in-flight avatar user-send count
-  #recentSelfIds = new Map();       // chatId -> Set<messageId>
+  #sendingChats = new Map();        // chatId -> in-flight user-send count
+  #recentSelfIds = new Map();       // chatId -> Set<messageId> (LRU-capped at MAX_LAST_MANUAL_ENTRIES chats)
   #manualTurns = new Set();         // sessionId strings currently running a direct Owner prompt
   #lastTurnWasManual = new Map();   // sessionId -> boolean (inherited by source.kind === 'retry')
-  #ambiguousSelfSends = new Map();  // chatId -> Array<{ startedAt, expiresAt, snippet, msgType, imageKeys, fileKey }>
   #lastErrors = new Map();          // chatId -> latest dispatch error string
   #retryAttempts = new Map();       // chatId -> consecutive failure count
   #ownerSpokeWatermark = new Map(); // chatId -> Feishu server ownerSpokeAt snapshot at latest dispatch
   #pendingInitialContext = new Set(); // sessionId strings awaiting first successful prompt()
+  #activeReactions = new Map();     // chatId -> { seq, sessionId, requestId, messageId, reactionId, cleared }
+  #reactionSeq = 0;
+  #turnReactionSeq = new Map();     // sessionId -> reaction token seq active when turn/start fired
+  #activeRequestBySession = new Map(); // sessionId -> active user rpcId admitted to the turn
+  #disposeController = new AbortController();
   #paused = false;
   #disposed = false;
 
@@ -251,7 +238,6 @@ export class AvatarDispatcher {
     now = () => Date.now(),
     setTimeout: setTimeoutImpl = setTimeout,
     clearTimeout: clearTimeoutImpl = clearTimeout,
-    preflightRetryDelayMs = DEFAULT_PREFLIGHT_RETRY_DELAY_MS,
   }) {
     this.#core = core;
     this.#store = store;
@@ -260,7 +246,6 @@ export class AvatarDispatcher {
     this.#now = now;
     this.#setTimeout = setTimeoutImpl;
     this.#clearTimeout = clearTimeoutImpl;
-    this.#preflightRetryDelayMs = Math.max(0, Number(preflightRetryDelayMs) || 0);
   }
 
   /** Register poller pre-flight hook used before dispatch and right before outbound writes. */
@@ -298,6 +283,10 @@ export class AvatarDispatcher {
 
   hasExhaustedRetries(chatId) {
     return (this.#retryAttempts.get(chatId) ?? 0) > RETRY_BACKOFF_MS.length;
+  }
+
+  get isEnabled() {
+    return Boolean(this.#store.config.enabled);
   }
 
   /** Whether `sessionId` belongs to a managed Avatar Worker session. */
@@ -342,15 +331,45 @@ export class AvatarDispatcher {
   dispatchSessionEvent(session, event) {
     const sessionId = sessionIdOf(session);
     if (!sessionId || !event) return;
-    if (event.type === 'turn/start' || TERMINAL_TURN_EVENTS.has(event.type)) {
+    if (event.type === 'turn/start') {
       this.#manualTurns.delete(sessionId);
+      this.#activeRequestBySession.delete(sessionId);
+      const chatId = this.chatIdForSession(sessionId);
+      if (chatId) {
+        this.#turnReactionSeq.set(sessionId, this.#activeReactions.get(chatId)?.seq ?? 0);
+      }
+      return;
+    }
+    if (TERMINAL_TURN_EVENTS.has(event.type)) {
+      this.#manualTurns.delete(sessionId);
+      const turnSeq = this.#turnReactionSeq.has(sessionId) ? this.#turnReactionSeq.get(sessionId) : null;
+      const activeReqId = this.#activeRequestBySession.get(sessionId) ?? null;
+      this.#turnReactionSeq.delete(sessionId);
+      this.#activeRequestBySession.delete(sessionId);
+      const eventReqId = typeof event.data?.requestId === 'string' && event.data.requestId
+        ? event.data.requestId
+        : activeReqId;
+      this.clearTurnReaction(this.chatIdForSession(sessionId), {
+        sessionId,
+        seq: turnSeq,
+        requestId: eventReqId,
+      });
       return;
     }
     if (event.type !== 'user/message' || event.surfaceOp !== 'append' || !this.isAvatarSession(sessionId)) return;
     const source = event.data?.source;
 
     if (source?.kind === 'user') {
-      // DSH omits the Owner principal. Our own Bot and Avatar prompts use `feishu-` request IDs.
+      // DSH omits the Owner principal. Only automated Avatar prompts use `feishu-avatar-` request IDs.
+      const rpcId = typeof source.rpcId === 'string' ? source.rpcId : '';
+      if (rpcId) {
+        this.#activeRequestBySession.set(sessionId, rpcId);
+        const chatId = this.chatIdForSession(sessionId);
+        const activeToken = chatId ? this.#activeReactions.get(chatId) : null;
+        if (activeToken && activeToken.requestId === rpcId) {
+          this.#turnReactionSeq.set(sessionId, activeToken.seq);
+        }
+      }
       const manual = isOwnerManualSource(source);
       this.#rememberLastTurnManual(sessionId, manual);
       if (manual) this.#manualTurns.add(sessionId);
@@ -419,119 +438,49 @@ export class AvatarDispatcher {
     return null;
   }
 
-  async #invokePreflight(chatId) {
-    if (!this.#preflightHook) {
-      return { status: 'no_hook', ok: true };
-    }
+  async #invokePreflight(chatId, opts = undefined) {
+    if (!this.#preflightHook) return { status: 'no_hook', ok: true };
     try {
-      const res = await this.#preflightHook(chatId);
+      const res = await (opts ? this.#preflightHook(chatId, opts) : this.#preflightHook(chatId));
       if (!res || typeof res !== 'object') {
-        return {
-          status: 'error',
-          ok: false,
-          reason: 'invalid_response',
-          error: 'empty preflight response',
-          retryAfterMs: null,
-        };
+        return { status: 'error', ok: false, reason: 'invalid_response', error: 'empty preflight response' };
       }
-      if (res.status === 'ok' || (res.ok === true && !res.skipped)) {
-        return { ...res, status: 'ok', ok: true };
-      }
+      if (res.status === 'ok' || (res.ok === true && !res.skipped)) return { ...res, status: 'ok', ok: true };
       if (res.status === 'backoff' || res.reason === 'backoff' || res.reason === 'rate_limit' || res.rateLimited) {
-        const retryAfterMs = res.retryAfterMs
-          ?? (res.backoffUntil ? Math.max(0, res.backoffUntil - this.#now()) : null);
-        return {
-          ...res,
-          status: 'backoff',
-          ok: false,
-          reason: res.reason || 'backoff',
-          retryAfterMs,
-        };
+        const retryAfterMs = res.retryAfterMs ?? (res.backoffUntil ? Math.max(0, res.backoffUntil - this.#now()) : null);
+        return { ...res, status: 'backoff', ok: false, reason: res.reason || 'backoff', retryAfterMs };
       }
       if (res.reason === 'suspended' || res.suspended === true) {
         return { ...res, status: 'skipped', ok: false, reason: 'suspended' };
       }
-      if (res.status === 'error' || res.reason === 'poll_failed') {
-        return {
-          ...res,
-          status: 'error',
-          ok: false,
-          reason: res.reason || 'poll_failed',
-          error: res.error || 'preflight failed',
-          retryAfterMs: res.retryAfterMs ?? null,
-        };
-      }
-      if (res.status === 'skipped' || res.skipped === true) {
+      if (res.status === 'skipped' || (res.skipped === true && res.status !== 'error' && res.reason !== 'poll_failed')) {
         return { ...res, status: 'skipped', ok: false, reason: res.reason || 'skipped' };
       }
-      return {
-        ...res,
-        status: 'error',
-        ok: false,
-        reason: res.reason || 'poll_failed',
-        error: res.error || 'preflight failed',
-        retryAfterMs: res.retryAfterMs ?? null,
-      };
+      return { ...res, status: 'error', ok: false, reason: res.reason || 'poll_failed', error: res.error || 'preflight failed' };
     } catch (err) {
       if (isRateLimitError(err)) {
-        const retryAfterMs = Number.isFinite(Number(err?.retryAfterSeconds))
-          ? Number(err.retryAfterSeconds) * 1000
-          : null;
-        return {
-          status: 'backoff',
-          ok: false,
-          reason: 'rate_limit',
-          error: err?.message || String(err),
-          retryAfterMs,
-        };
+        const retryAfterMs = Number.isFinite(Number(err?.retryAfterSeconds)) ? Number(err.retryAfterSeconds) * 1000 : null;
+        return { status: 'backoff', ok: false, reason: 'rate_limit', error: err?.message || String(err), retryAfterMs };
       }
-      return {
-        status: 'error',
-        ok: false,
-        reason: 'poll_failed',
-        error: err?.message || String(err),
-        retryAfterMs: null,
-      };
+      return { status: 'error', ok: false, reason: 'poll_failed', error: err?.message || String(err) };
     }
-  }
-
-  #sleep(ms) {
-    if (!ms || ms <= 0) return Promise.resolve();
-    return new Promise((resolve) => {
-      const timer = this.#setTimeout(resolve, ms);
-      timer?.unref?.();
-    });
   }
 
   /**
    * Automatic outbound guard for a single `chatId`.
-   * Checks local suspension & watermark first; when `preflight: true`, refreshes via poller.
-   * Retries once on transient non-backoff error, never retries on backoff/429, and fails closed
-   * with `{ allowed: false, reason: 'preflight_unavailable' }` when freshness cannot be verified.
+   * Checks local suspension & watermark first; when `preflight: true`, runs a single-page
+   * freshness poll and fails closed with `preflight_unavailable` whenever freshness cannot be verified.
    */
   async checkSendAllowed(chatId, { preflight = true, allowUnmonitored = true } = {}) {
     if (!chatId) return { allowed: true };
     if (this.#disposed) {
       return { allowed: false, reason: 'preflight_unavailable', chatId, detail: 'disposed' };
     }
-
     const preBlocked = this.#localBlockReason(chatId);
     if (preBlocked) return preBlocked;
 
     if (preflight && this.#preflightHook) {
-      let pf = await this.#invokePreflight(chatId);
-      if (pf.status === 'error') {
-        if (this.#preflightRetryDelayMs > 0) {
-          await this.#sleep(this.#preflightRetryDelayMs);
-        }
-        if (this.#disposed) {
-          return { allowed: false, reason: 'preflight_unavailable', chatId, detail: 'disposed' };
-        }
-        const midBlocked = this.#localBlockReason(chatId);
-        if (midBlocked) return midBlocked;
-        pf = await this.#invokePreflight(chatId);
-      }
-
+      const pf = await this.#invokePreflight(chatId, { headOnly: true });
       if (pf.reason === 'suspended' || pf.suspended === true || pf.ownerSpoke === true) {
         return this.#localBlockReason(chatId) ?? {
           allowed: false,
@@ -541,29 +490,14 @@ export class AvatarDispatcher {
           suspendReason: pf.suspendReason ?? 'owner_takeover',
         };
       }
-      if (pf.status === 'backoff') {
-        return {
-          allowed: false,
-          reason: 'preflight_unavailable',
-          chatId,
-          detail: pf.error || pf.reason || 'backoff',
-          ...(pf.retryAfterMs != null ? { retryAfterMs: pf.retryAfterMs } : {}),
-        };
-      }
-      if (pf.status === 'error') {
+      const allowedSkip = pf.status === 'skipped' && allowUnmonitored && pf.reason === 'not_monitored';
+      if (pf.status !== 'ok' && !allowedSkip) {
         return {
           allowed: false,
           reason: 'preflight_unavailable',
           chatId,
           detail: pf.error || pf.reason || 'poll_failed',
-        };
-      }
-      if (pf.status === 'skipped' && !(allowUnmonitored && pf.reason === 'not_monitored')) {
-        return {
-          allowed: false,
-          reason: 'preflight_unavailable',
-          chatId,
-          detail: pf.reason || 'skipped',
+          ...(pf.status === 'backoff' && pf.retryAfterMs != null ? { retryAfterMs: pf.retryAfterMs } : {}),
         };
       }
     }
@@ -634,8 +568,8 @@ export class AvatarDispatcher {
    * Execute an outbound write serialized per `chatId` (sorted lock order to avoid AB/BA deadlock,
    * dedicated chain separate from `store.withChatLock` to avoid preflight re-entrancy deadlock).
    * - Auto turns run `guardAvatarOutbound` inside the lock before executing `fn`.
-   * - When `trackSelfSend: true` inside an Avatar session (auto OR manual), wraps `fn` in
-   *   `beginSelfSend`/`releaseSelfSend` for `selfSendChatId` (defaults to `targetChatId` when omitted).
+   * - When `trackSelfSend: true` (across Avatar auto/manual and non-Avatar sessions), wraps `fn`
+   *   in `beginSelfSend`/`releaseSelfSend` for `selfSendChatId` (defaults to `targetChatId` when omitted).
    */
   async runWithAvatarOutboundGuard(
     session,
@@ -657,7 +591,7 @@ export class AvatarDispatcher {
           return { blocked: true, check };
         }
       }
-      const trackingId = trackSelfSend && isAvatar ? cleanSelf : '';
+      const trackingId = trackSelfSend ? cleanSelf : '';
       if (trackingId) this.beginSelfSend(trackingId);
       try {
         const result = await fn();
@@ -676,6 +610,7 @@ export class AvatarDispatcher {
   async onChatSuspended(chatId) {
     if (!chatId) return { removedQueued: 0, dismissedInteractions: 0 };
     this.cancel(chatId);
+    this.clearTurnReaction(chatId);
     const sessionId = this.#store.state.chats[chatId]?.sessionId;
     if (!sessionId) return { removedQueued: 0, dismissedInteractions: 0 };
 
@@ -713,13 +648,79 @@ export class AvatarDispatcher {
     this.#retryAttempts.delete(chatId);
   }
 
-  /** Record a `message_id` sent by an Avatar Worker so poller never treats it as manual owner takeover. */
+  #deleteTurnReaction(messageId, reactionId) {
+    if (!messageId || !reactionId || typeof this.#core?.client?.call !== 'function') return;
+    void Promise.resolve(this.#core.client.call(
+      (sdk, opt) => sdk?.im?.v1?.messageReaction?.delete?.({
+        path: { message_id: messageId, reaction_id: reactionId },
+      }, opt),
+      { identity: 'user' },
+    )).catch(() => undefined);
+  }
+
+  #startTurnReaction(chatId, sessionId, messageId, requestId = '') {
+    if (!chatId || !sessionId || !messageId) return null;
+    if (this.#disposed || this.#store.state.chats[chatId]?.suspendedAt) return null;
+    if (this.#core?.configStore?.bridge?.reactionEnabled === false) return null;
+    if (typeof this.#core?.client?.call !== 'function') return null;
+    this.clearTurnReaction(chatId);
+    const emoji = this.#core?.configStore?.bridge?.reactionEmoji || 'Typing';
+    const seq = ++this.#reactionSeq;
+    const token = { seq, sessionId, requestId: requestId || '', messageId, reactionId: null, cleared: false };
+    this.#activeReactions.set(chatId, token);
+    void Promise.resolve(this.#core.client.call(
+      (sdk, opt) => sdk?.im?.v1?.messageReaction?.create?.({
+        path: { message_id: messageId },
+        data: { reaction_type: { emoji_type: emoji } },
+      }, opt),
+      { identity: 'user' },
+    )).then((res) => {
+      const reactionId = typeof res?.data?.reaction_id === 'string' ? res.data.reaction_id.trim() : '';
+      if (!reactionId) {
+        if (this.#activeReactions.get(chatId) === token) this.#activeReactions.delete(chatId);
+        return;
+      }
+      if (token.cleared || this.#disposed) {
+        this.#deleteTurnReaction(messageId, reactionId);
+        return;
+      }
+      token.reactionId = reactionId;
+    }).catch(() => {
+      if (this.#activeReactions.get(chatId) === token) this.#activeReactions.delete(chatId);
+    });
+    return seq;
+  }
+
+  /** Best-effort removal of the in-progress processing emoji reaction for `chatId`. */
+  clearTurnReaction(chatId, { sessionId = null, seq = null, requestId = null } = {}) {
+    if (!chatId) return;
+    const token = this.#activeReactions.get(chatId);
+    if (!token) return;
+    if (sessionId && token.sessionId !== sessionId) return;
+    if (seq !== null && token.seq !== seq) return;
+    if (requestId && token.requestId && token.requestId !== requestId) return;
+    this.#activeReactions.delete(chatId);
+    token.cleared = true;
+    if (token.reactionId) {
+      this.#deleteTurnReaction(token.messageId, token.reactionId);
+    }
+  }
+
+  /** Record a `message_id` sent as the owner user so poller never treats it as manual owner takeover. */
   async recordSelfMessage(chatId, messageId) {
     if (!chatId || !messageId) return;
+    this.clearTurnReaction(chatId);
     let mem = this.#recentSelfIds.get(chatId);
-    if (!mem) {
+    if (mem) {
+      this.#recentSelfIds.delete(chatId);
+    } else {
       mem = new Set();
-      this.#recentSelfIds.set(chatId, mem);
+    }
+    this.#recentSelfIds.set(chatId, mem);
+    while (this.#recentSelfIds.size > MAX_LAST_MANUAL_ENTRIES) {
+      const oldest = this.#recentSelfIds.keys().next().value;
+      if (oldest === undefined) break;
+      this.#recentSelfIds.delete(oldest);
     }
     mem.add(messageId);
     if (mem.size > AVATAR_MAX_RECENT_IDS) {
@@ -741,92 +742,6 @@ export class AvatarDispatcher {
 
   isSelfMessage(chatId, messageId) {
     return Boolean(chatId && messageId && this.#recentSelfIds.get(chatId)?.has(messageId));
-  }
-
-  /**
-   * Record a short-lived fingerprint when an Avatar user-send fails with a transport/timeout
-   * error (where Feishu may still have delivered the message without returning `message_id`).
-   * Empty fingerprints (no text snippet and no media keys) are dropped so they can never
-   * wildcard-match a real manual Owner takeover.
-   */
-  recordAmbiguousSelfSend(chatId, {
-    elapsedMs = 0,
-    text = '',
-    msgType = '',
-    imageKey = '',
-    imageKeys = [],
-    fileKey = '',
-  } = {}) {
-    if (!chatId) return;
-    const snippet = normalizeSnippet(text).slice(0, AMBIGUOUS_SNIPPET_MAX_CHARS);
-    const normType = String(msgType ?? '').trim().toLowerCase();
-    const normImageKeys = normalizeMediaKeys(imageKey, imageKeys);
-    const normFileKey = String(fileKey ?? '').trim();
-
-    if (!snippet && normImageKeys.length === 0 && !normFileKey) return;
-
-    const now = this.#now();
-    const safeElapsed = Number.isFinite(Number(elapsedMs)) && Number(elapsedMs) > 0 ? Number(elapsedMs) : 0;
-    const list = (this.#ambiguousSelfSends.get(chatId) ?? []).filter((e) => e.expiresAt > now);
-    list.push({
-      startedAt: Math.max(0, now - safeElapsed - 2_000),
-      expiresAt: now + 60_000,
-      snippet,
-      msgType: normType,
-      imageKeys: normImageKeys,
-      fileKey: normFileKey,
-    });
-    this.#ambiguousSelfSends.set(chatId, list.slice(-5));
-  }
-
-  /**
-   * Match and consume a prior ambiguous self-send so poller doesn't misclassify it as Owner takeover.
-   * Conservatively returns `false` when both snippet and media keys are absent.
-   */
-  consumeAmbiguousSelfSend(chatId, {
-    createTimeMs = 0,
-    text = '',
-    msgType = '',
-    imageKey = '',
-    imageKeys = [],
-    fileKey = '',
-  } = {}) {
-    if (!chatId) return false;
-    const list = this.#ambiguousSelfSends.get(chatId);
-    if (!list?.length) return false;
-    const now = this.#now();
-    const active = list.filter((e) => e.expiresAt > now);
-    const norm = normalizeSnippet(text);
-    const inType = String(msgType ?? '').trim().toLowerCase();
-    const inImageKeys = new Set(normalizeMediaKeys(imageKey, imageKeys));
-    const inFileKey = String(fileKey ?? '').trim();
-
-    const idx = active.findIndex((e) => {
-      if (createTimeMs && (createTimeMs < e.startedAt || createTimeMs > e.expiresAt)) return false;
-      if (!e.snippet && !e.imageKeys.length && !e.fileKey) return false;
-      if (e.msgType && inType && e.msgType !== inType) return false;
-      if (e.imageKeys.length > 0 && !e.imageKeys.some((k) => inImageKeys.has(k))) return false;
-      if (e.fileKey && e.fileKey !== inFileKey) return false;
-      if (e.snippet) {
-        if (!norm) return false;
-        const prefix = norm.slice(0, AMBIGUOUS_SNIPPET_MAX_CHARS);
-        const minLen = Math.min(e.snippet.length, AMBIGUOUS_MIN_PREFIX_MATCH_CHARS);
-        if (!norm.includes(e.snippet) && !(norm.length >= minLen && e.snippet.includes(prefix))) {
-          return false;
-        }
-      }
-      return true;
-    });
-
-    if (idx === -1) {
-      if (active.length) this.#ambiguousSelfSends.set(chatId, active);
-      else this.#ambiguousSelfSends.delete(chatId);
-      return false;
-    }
-    active.splice(idx, 1);
-    if (active.length) this.#ambiguousSelfSends.set(chatId, active);
-    else this.#ambiguousSelfSends.delete(chatId);
-    return true;
   }
 
   pause() {
@@ -1003,7 +918,7 @@ export class AvatarDispatcher {
     await this.#resumeHook(chatId, { preservePending: true });
   }
 
-  async #resolveQuotedSenderName(senderId, senderType, batch) {
+  async #resolveQuotedSenderName(senderId, senderType, batch, signal = undefined) {
     if (!senderId) return '';
     const app = this.#core.configStore?.app;
     if (senderType === 'app' || (app?.botOpenId && senderId === app.botOpenId)) {
@@ -1020,7 +935,7 @@ export class AvatarDispatcher {
       return fromBatch;
     }
     if (this.#core.contactCache?.resolve) {
-      return this.#core.contactCache.resolve(senderId, { identity: 'user' });
+      return this.#core.contactCache.resolve(senderId, { identity: 'user', ...(signal ? { signal } : {}) });
     }
     try {
       const res = await this.#core.client.request({
@@ -1028,6 +943,7 @@ export class AvatarDispatcher {
         path: `/open-apis/contact/v3/users/${encodeURIComponent(senderId)}`,
         params: { user_id_type: 'open_id' },
         identity: 'user',
+        ...(signal ? { signal } : {}),
       });
       return String(res?.data?.user?.name ?? res?.data?.user?.en_name ?? '').trim();
     } catch {
@@ -1035,21 +951,22 @@ export class AvatarDispatcher {
     }
   }
 
-  async #loadBatchQuotes(messages) {
+  async #loadBatchQuotes(messages, signal = undefined) {
     const quotedMap = new Map();
     const ids = [...new Set(messages.map((m) => m.parentId).filter(Boolean))].slice(0, MAX_QUOTES_PER_BATCH);
     if (!ids.length) return quotedMap;
     await Promise.all(ids.map(async (id) => {
       const quote = await fetchQuotedMessageSummary(this.#core.client, id, {
         identity: 'user',
-        resolveSenderName: (sid, stype) => this.#resolveQuotedSenderName(sid, stype, messages),
+        resolveSenderName: (sid, stype) => this.#resolveQuotedSenderName(sid, stype, messages, signal),
+        ...(signal ? { signal } : {}),
       });
       if (quote) quotedMap.set(id, quote);
     }));
     return quotedMap;
   }
 
-  async #loadBatchImages(messages) {
+  async #loadBatchImages(messages, signal = undefined) {
     const imageParts = [];
     const imageNotes = new Map();
     const attachedKeysByMsg = new Map();
@@ -1072,6 +989,7 @@ export class AvatarDispatcher {
           harness: this.#harness,
           maxBytes: MAX_BATCH_IMAGE_BYTES,
           namePrefix: 'feishu-avatar',
+          ...(signal ? { signal } : {}),
         });
         if (!img) {
           notes.push(`[图片 image_key=${key} 未附带：拉取失败或格式不支持]`);
@@ -1096,7 +1014,7 @@ export class AvatarDispatcher {
     // 1. Pre-flight freshness check: catches Owner replies sent during the debounce blind window
     //    AND folds in extra colleague messages. Never blindly dispatch when unverifiable.
     if (!force && this.#preflightHook) {
-      const pf = await this.#invokePreflight(chatId);
+      const pf = await this.#invokePreflight(chatId, { maxStaleMs: 500 });
       if (pf.reason === 'suspended' || pf.suspended === true || pf.ownerSpoke === true) {
         return { dispatched: 0, skipped: 'suspended' };
       }
@@ -1154,14 +1072,17 @@ export class AvatarDispatcher {
       }
 
       const liveEntry = this.#store.state.chats[chatId] ?? entry;
-      const ensured = await this.#ensureWorkerSession(liveEntry);
-      let { sessionId } = ensured;
-      const pendingSync = (this.#store.state.chats[chatId] ?? liveEntry).pendingContextSync ?? null;
-      const needsContext = ensured.created || this.#pendingInitialContext.has(sessionId) || Boolean(pendingSync);
+      const prevSessionId = liveEntry.sessionId || '';
+      const willCreate = !prevSessionId || this.#harness.isSessionArchived(prevSessionId);
+      const pendingSync = liveEntry.pendingContextSync ?? null;
+      const needsContext = willCreate || this.#pendingInitialContext.has(prevSessionId) || Boolean(pendingSync);
 
-      const [{ imageParts, imageNotes, attachedKeysByMsg }, quotedMap, initialContext] = await Promise.all([
-        this.#loadBatchImages(batch),
-        this.#loadBatchQuotes(batch),
+      // Run session provisioning in parallel with media, quote, and 20-message gap backfill fetches.
+      const dispatchSignal = this.#disposeController.signal;
+      const [ensured, { imageParts, imageNotes, attachedKeysByMsg }, quotedMap, initialContext] = await Promise.all([
+        this.#ensureWorkerSession(liveEntry),
+        this.#loadBatchImages(batch, dispatchSignal),
+        this.#loadBatchQuotes(batch, dispatchSignal),
         needsContext
           ? this.#loadRecentContext(chatId, {
             reason: pendingSync ? 'resume' : 'initial',
@@ -1171,7 +1092,19 @@ export class AvatarDispatcher {
           })
           : Promise.resolve({ ok: false, block: '', fetched: false }),
       ]);
+      let { sessionId } = ensured;
       let contextResult = initialContext;
+      let syncToClear = pendingSync;
+      if (!needsContext && (ensured.created || this.#pendingInitialContext.has(sessionId))) {
+        const liveSync = this.#store.state.chats[chatId]?.pendingContextSync ?? pendingSync;
+        syncToClear = liveSync;
+        contextResult = await this.#loadRecentContext(chatId, {
+          reason: liveSync ? 'resume' : 'initial',
+          syncWindow: liveSync,
+          toMs: batchMaxMs || liveSync?.toMs || null,
+          excludeIds: batchIds,
+        });
+      }
 
       // Re-check suspension right before prompting in case Owner spoke or paused while loading media.
       const latestBeforePrompt = this.#store.state.chats[chatId];
@@ -1191,25 +1124,37 @@ export class AvatarDispatcher {
       const ownerWatermark = this.#store.state.chats[chatId]?.ownerSpokeAt ?? 0;
       this.#ownerSpokeWatermark.set(chatId, ownerWatermark);
 
-      let syncToClear = pendingSync;
+      const triggerMsgId = batch[batch.length - 1]?.messageId || '';
+      const reactionSeq = this.#startTurnReaction(chatId, sessionId, triggerMsgId, requestId);
       try {
-        await this.#harness.prompt(sessionId, buildParts(contextResult.block), { mode: 'queue', requestId });
-      } catch (promptErr) {
-        if (!isSessionNotFoundError(promptErr)) throw promptErr;
-        // Auto-recover when the bound DSH Session was deleted (not archived) by the user.
-        this.#logger.warn?.(`[feishu-im] avatar session missing (${sessionId}), recreating for ${chatId}`);
-        ({ sessionId } = await this.#ensureWorkerSession(this.#store.state.chats[chatId] ?? liveEntry, { forceNew: true }));
-        if (!contextResult.fetched) {
-          const rebuildSync = this.#store.state.chats[chatId]?.pendingContextSync ?? pendingSync;
-          syncToClear = rebuildSync;
-          contextResult = await this.#loadRecentContext(chatId, {
-            reason: rebuildSync ? 'resume' : 'initial',
-            syncWindow: rebuildSync,
-            toMs: batchMaxMs || rebuildSync?.toMs || null,
-            excludeIds: batchIds,
-          });
+        try {
+          await this.#harness.prompt(sessionId, buildParts(contextResult.block), { mode: 'queue', requestId });
+        } catch (promptErr) {
+          if (!isSessionNotFoundError(promptErr)) throw promptErr;
+          // Auto-recover when the bound DSH Session was deleted (not archived) by the user.
+          this.#logger.warn?.(`[feishu-im] avatar session missing (${sessionId}), recreating for ${chatId}`);
+          ({ sessionId } = await this.#ensureWorkerSession(this.#store.state.chats[chatId] ?? liveEntry, { forceNew: true }));
+          const activeReaction = this.#activeReactions.get(chatId);
+          if (activeReaction && activeReaction.seq === reactionSeq) {
+            activeReaction.sessionId = sessionId;
+          }
+          if (!contextResult.fetched) {
+            const rebuildSync = this.#store.state.chats[chatId]?.pendingContextSync ?? syncToClear;
+            syncToClear = rebuildSync;
+            contextResult = await this.#loadRecentContext(chatId, {
+              reason: rebuildSync ? 'resume' : 'initial',
+              syncWindow: rebuildSync,
+              toMs: batchMaxMs || rebuildSync?.toMs || null,
+              excludeIds: batchIds,
+            });
+          }
+          await this.#harness.prompt(sessionId, buildParts(contextResult.block), { mode: 'queue', requestId });
         }
-        await this.#harness.prompt(sessionId, buildParts(contextResult.block), { mode: 'queue', requestId });
+      } catch (err) {
+        if (reactionSeq !== null) {
+          this.clearTurnReaction(chatId, { seq: reactionSeq });
+        }
+        throw err;
       }
 
       // Remove only the dispatched IDs; preserve any messages that arrived concurrently.
@@ -1257,29 +1202,50 @@ export class AvatarDispatcher {
   }
 
   /** Clean Markdown session context strictly scoped to Avatar Worker Sessions. */
-  contextForSession(sessionId) {
-    const entry = this.#store.findChatBySession(sessionId);
+  contextForSession(session) {
+    const sessionId = sessionIdOf(session);
+    const entry = sessionId ? this.#store.findChatBySession(sessionId) : null;
     if (!entry) return '';
     const ownerOpenId = this.#store.state.ownerOpenId || this.#core.userAuth?.status()?.user?.openId || '';
-    const uniqueSkills = [...new Set(this.#core.configStore.boundSkills?.avatarDefault ?? [])];
     const kind = entry.chatType === 'group' ? 'Group' : 'P2P';
     const chatLabel = entry.title
       ? `${kind} · ${entry.title} (${entry.chatId})`
       : `${kind} (${entry.chatId})`;
+    const sessionFields = [
+      ['chat', chatLabel],
+      ['owner', ownerOpenId],
+    ];
+
+    if (this.isManualTurn(session)) {
+      return renderFeishuSystemContext({
+        mode: 'avatar',
+        session: sessionFields,
+      });
+    }
+
+    const botName = typeof this.#core.configStore?.app?.botName === 'string'
+      ? this.#core.configStore.app.botName.trim()
+      : '';
+    const autoSessionFields = botName
+      ? [...sessionFields, ['assistant', botName]]
+      : sessionFields;
 
     return renderFeishuSystemContext({
       mode: 'avatar',
-      session: [
-        ['chat', chatLabel],
-        ['owner', ownerOpenId],
-      ],
-      delivery: `To reply, call \`feishu_im(action="send", identity="user", chatId="${entry.chatId}", ...)\` once. Use \`content\` for a brief reply or \`card\` for a custom Card 2.0 layout. To stay silent, finish without sending.`,
-      prioritySkills: uniqueSkills,
+      session: autoSessionFields,
+      delivery: `To reply, call \`feishu_im(action="send", identity="user", chatId="${entry.chatId}", ...)\` once (always Card 2.0). Pass only \`content\` for a brief reply, or add semantic fields (\`title\`, \`subtitle\`, \`tone\`, \`tags\`, \`fields\`, \`table\`, \`details\`, \`footer\`, \`widthMode\`) for structured replies. To escalate to the owner with quick-action buttons, call \`feishu_im(action="handover", content="...", suggestedReply?)\`. To stay silent, finish without sending.`,
+      prioritySkills: AVATAR_PRIORITY_SKILLS,
     });
   }
 
   dispose() {
     this.#disposed = true;
+    this.#disposeController.abort();
+    for (const chatId of [...this.#activeReactions.keys()]) {
+      this.clearTurnReaction(chatId);
+    }
+    this.#turnReactionSeq.clear();
+    this.#activeRequestBySession.clear();
     this.pause();
     this.#inflight.clear();
     this.#outboundChains.clear();
@@ -1287,7 +1253,6 @@ export class AvatarDispatcher {
     this.#recentSelfIds.clear();
     this.#manualTurns.clear();
     this.#lastTurnWasManual.clear();
-    this.#ambiguousSelfSends.clear();
     this.#lastErrors.clear();
     this.#retryAttempts.clear();
     this.#ownerSpokeWatermark.clear();
@@ -1296,5 +1261,6 @@ export class AvatarDispatcher {
     this.#resumeHook = null;
     this.#recentMessagesHook = null;
     this.#suspendSessionHook = null;
+    this.#store.flushSync?.();
   }
 }

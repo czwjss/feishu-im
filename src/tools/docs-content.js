@@ -3,7 +3,7 @@
  *   fetch, history, create, update
  */
 import { FeishuError } from '../core/errors.js';
-import { assertWriteAllowed, parseFeishuResourceRef, renderToolResult } from './contract.js';
+import { parseFeishuResourceRef, renderToolResult, sleepWithSignal } from './contract.js';
 import { resolveDocToken } from './docs-shared.js';
 
 const VALID_COMMANDS = new Set([
@@ -26,6 +26,7 @@ function buildExportOption(detail = 'simple') {
 async function pollAsyncDocTask(core, taskId, { identity, signal, maxPolls = 12, intervalMs = 1_000 }) {
   for (let i = 0; i < maxPolls; i++) {
     signal?.throwIfAborted?.();
+    if (i > 0) await sleepWithSignal(intervalMs, signal);
     const res = await core.client.request({
       method: 'GET',
       path: `/open-apis/docs_ai/v1/async_tasks/${encodeURIComponent(taskId)}`,
@@ -44,7 +45,6 @@ async function pollAsyncDocTask(core, taskId, { identity, signal, maxPolls = 12,
         message: data.error_msg || `文档异步创建失败 (taskId=${taskId})`,
       });
     }
-    await new Promise((r) => setTimeout(r, intervalMs));
   }
   return { task_id: taskId, status: 'pending' };
 }
@@ -99,7 +99,6 @@ export async function executeOnlineDocAction({ core, args, env, identity, format
   }
 
   if (args.action === 'create') {
-    assertWriteAllowed(env, 'feishu_docs.create');
     if (!args.title && !args.content) {
       throw new FeishuError({ type: 'validation', subtype: 'missing_param', message: 'create 至少需要提供 title 或 content' });
     }
@@ -134,7 +133,6 @@ export async function executeOnlineDocAction({ core, args, env, identity, format
   }
 
   if (args.action === 'update') {
-    assertWriteAllowed(env, 'feishu_docs.update');
     if (!docRefInput) throw new FeishuError({ type: 'validation', subtype: 'missing_param', message: 'update 需要提供 doc' });
     if (!args.command || !VALID_COMMANDS.has(args.command)) {
       throw new FeishuError({ type: 'validation', subtype: 'invalid_command', message: `update 需要有效 command (${[...VALID_COMMANDS].join(' | ')})` });

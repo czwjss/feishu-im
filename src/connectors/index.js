@@ -103,6 +103,7 @@ export async function createConnectors({
     avatar,
     async dispose() {
       avatar.dispose();
+      await avatarStore.flush().catch(() => undefined);
       router.dispose();
       interactions.dispose();
       await bot.dispose();

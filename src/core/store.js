@@ -7,6 +7,7 @@
  *   expansion only needs to promote `app` -> `apps[]`.
  * - Secrets never live in config.json; they are stored in DSH `credentials`.
  */
+import { mkdirSync, renameSync, unlinkSync, writeFileSync } from 'node:fs';
 import { mkdir, readFile, rename, unlink, writeFile } from 'node:fs/promises';
 import { dirname, join, resolve } from 'node:path';
 import { homedir } from 'node:os';
@@ -64,7 +65,6 @@ export function resolvePaths(config = {}) {
     avatarConfig: resolve(config.avatarConfigPath ?? join(root, 'avatar-config.json')),
     avatarState: resolve(config.avatarStatePath ?? join(root, 'avatar-state.json')),
     inboxDir: resolve(config.inboxDir ?? join(root, 'inbox')),
-    customSkillsDir: resolve(config.customSkillsDir ?? join(home, 'feishu-skills')),
   });
 }
 
@@ -85,16 +85,39 @@ export class JsonStore {
   #path;
   #normalize;
   #value;
+  #compact;
+  #flushDelayMs;
+  #dirEnsured = false;
+  #dirty = false;
+  #flushTimer = null;
   #queue = Promise.resolve();
 
-  constructor(path, normalize = (v) => v) {
+  constructor(path, normalize = (v) => v, { compact = false, flushDelayMs = 0 } = {}) {
     this.#path = path;
     this.#normalize = normalize;
     this.#value = normalize(null);
+    this.#compact = compact === true;
+    this.#flushDelayMs = Math.max(0, Number(flushDelayMs) || 0);
   }
 
   get path() { return this.#path; }
   get value() { return this.#value; }
+
+  #clearFlushTimer() {
+    if (this.#flushTimer) {
+      clearTimeout(this.#flushTimer);
+      this.#flushTimer = null;
+    }
+  }
+
+  #scheduleFlush() {
+    if (this.#flushTimer) return;
+    this.#flushTimer = setTimeout(() => {
+      this.#flushTimer = null;
+      void this.flush().catch(() => undefined);
+    }, this.#flushDelayMs);
+    this.#flushTimer.unref?.();
+  }
 
   async load() {
     try {
@@ -107,23 +130,82 @@ export class JsonStore {
         throw err;
       }
     }
+    this.#clearFlushTimer();
+    this.#dirty = false;
     return this;
   }
 
-  async update(mutator) {
+  async update(mutator, { immediate = false } = {}) {
     const run = this.#queue.then(async () => {
       const next = this.#normalize(await mutator(this.#value));
-      await this.#writeAtomic(next);
-      this.#value = next;
+      const writeNow = this.#flushDelayMs <= 0
+        || (typeof immediate === 'function' ? immediate(next, this.#value) === true : immediate === true);
+      if (writeNow) {
+        this.#clearFlushTimer();
+        try {
+          await this.#writeAtomic(next);
+        } catch (err) {
+          if (this.#dirty && this.#flushDelayMs > 0) this.#scheduleFlush();
+          throw err;
+        }
+        this.#value = next;
+        this.#dirty = false;
+      } else {
+        this.#value = next;
+        this.#dirty = true;
+        this.#scheduleFlush();
+      }
       return next;
     });
     this.#queue = run.catch(() => undefined);
     return run;
   }
 
-  async clear() {
+  async flush() {
+    this.#clearFlushTimer();
     const run = this.#queue.then(async () => {
+      if (!this.#dirty) return this.#value;
+      this.#dirty = false;
+      try {
+        await this.#writeAtomic(this.#value);
+      } catch (err) {
+        this.#dirty = true;
+        if (this.#flushDelayMs > 0) this.#scheduleFlush();
+        throw err;
+      }
+      return this.#value;
+    });
+    this.#queue = run.catch(() => undefined);
+    return run;
+  }
+
+  flushSync() {
+    this.#clearFlushTimer();
+    if (!this.#dirty) return;
+    this.#dirty = false;
+    const dir = dirname(this.#path);
+    const payload = this.#compact ? JSON.stringify(this.#value) : `${JSON.stringify(this.#value, null, 2)}\n`;
+    const tmp = `${this.#path}.${process.pid}.${randomBytes(4).toString('hex')}.tmp`;
+    try {
+      if (!this.#dirEnsured) {
+        mkdirSync(dir, { recursive: true, mode: 0o700 });
+        this.#dirEnsured = true;
+      }
+      writeFileSync(tmp, payload, { mode: 0o600 });
+      renameSync(tmp, this.#path);
+    } catch (err) {
+      this.#dirty = true;
+      if (err?.code === 'ENOENT') this.#dirEnsured = false;
+      try { unlinkSync(tmp); } catch {}
+    }
+  }
+
+  async clear() {
+    this.#clearFlushTimer();
+    const run = this.#queue.then(async () => {
+      this.#clearFlushTimer();
       this.#value = this.#normalize(null);
+      this.#dirty = false;
       try {
         await unlink(this.#path);
       } catch (err) {
@@ -136,13 +218,17 @@ export class JsonStore {
   }
 
   async #writeAtomic(data) {
-    const dir = dirname(this.#path);
-    await mkdir(dir, { recursive: true, mode: 0o700 });
+    if (!this.#dirEnsured) {
+      await mkdir(dirname(this.#path), { recursive: true, mode: 0o700 });
+      this.#dirEnsured = true;
+    }
+    const payload = this.#compact ? JSON.stringify(data) : `${JSON.stringify(data, null, 2)}\n`;
     const tmp = `${this.#path}.${process.pid}.${randomBytes(4).toString('hex')}.tmp`;
     try {
-      await writeFile(tmp, JSON.stringify(data, null, 2) + '\n', { mode: 0o600 });
+      await writeFile(tmp, payload, { mode: 0o600 });
       await rename(tmp, this.#path);
     } catch (err) {
+      if (err?.code === 'ENOENT') this.#dirEnsured = false;
       await unlink(tmp).catch(() => undefined);
       throw err;
     }
@@ -156,11 +242,6 @@ function normalizeModel(value) {
   if (!provider || !model) return null;
   const reasoningEffort = cleanString(value.reasoningEffort);
   return Object.freeze({ provider, model, ...(reasoningEffort ? { reasoningEffort } : {}) });
-}
-
-function cleanSkillList(value, limit = 20) {
-  if (!Array.isArray(value)) return [];
-  return [...new Set(value.map(cleanString).filter(Boolean))].slice(0, limit);
 }
 
 export function normalizeAppConfig(value) {
@@ -189,8 +270,15 @@ function cleanBoundedString(value, maxChars) {
 
 export function normalizeBridgeConfig(value) {
   const src = value && typeof value === 'object' ? value : {};
-  const model = normalizeModel(src.model);
-  const reasoningEffort = cleanString(src.reasoningEffort) ?? model?.reasoningEffort ?? null;
+  const rawModel = normalizeModel(src.model);
+  const explicitEffort = Object.hasOwn(src, 'reasoningEffort') && src.reasoningEffort !== undefined;
+  const cleanedEffort = cleanString(src.reasoningEffort);
+  const model = explicitEffort && !cleanedEffort && rawModel && Object.hasOwn(rawModel, 'reasoningEffort')
+    ? Object.freeze({ provider: rawModel.provider, model: rawModel.model })
+    : rawModel;
+  const reasoningEffort = explicitEffort
+    ? cleanedEffort
+    : (model?.reasoningEffort ?? null);
   const rawPreset = cleanString(src.agentPreset);
   const agentPreset = rawPreset === CONTROL_PRESET_ID ? null : rawPreset;
   return Object.freeze({
@@ -205,15 +293,6 @@ export function normalizeBridgeConfig(value) {
     permissionPreset: cleanString(src.permissionPreset),
     controlWorkspace: cleanString(src.controlWorkspace),
     controlTitle: cleanBoundedString(src.controlTitle, CONTROL_TITLE_MAX_CHARS),
-    controlModel: normalizeModel(src.controlModel),
-    controlReasoningEffort: cleanString(src.controlReasoningEffort),
-  });
-}
-
-export function normalizeBoundSkills(value) {
-  const src = value && typeof value === 'object' ? value : {};
-  return Object.freeze({
-    avatarDefault: Object.freeze(cleanSkillList(src.avatarDefault, 20)),
   });
 }
 
@@ -240,13 +319,13 @@ function normalizeConfigDoc(value) {
     version: CONFIG_VERSION,
     app: normalizeAppConfig(src.app),
     bridge: normalizeBridgeConfig(src.bridge),
-    boundSkills: normalizeBoundSkills(src.boundSkills),
   });
 }
 
 export class AppConfigStore {
   #store;
   #credentials;
+  #appMutex = Promise.resolve();
 
   constructor({ path, credentials = null }) {
     this.#store = new JsonStore(path, normalizeConfigDoc);
@@ -255,10 +334,15 @@ export class AppConfigStore {
       : null;
   }
 
+  #withAppMutex(fn) {
+    const run = this.#appMutex.then(fn, fn);
+    this.#appMutex = run.catch(() => undefined);
+    return run;
+  }
+
   get path() { return this.#store.path; }
   get app() { return this.#store.value.app; }
   get bridge() { return this.#store.value.bridge; }
-  get boundSkills() { return this.#store.value.boundSkills; }
   get document() { return this.#store.value; }
 
   resolveAdmin(userAuth = null) {
@@ -275,24 +359,26 @@ export class AppConfigStore {
   }
 
   async saveApp(patch, { appSecret } = {}) {
-    const fields = definedFields(patch);
-    const nextRef = cleanString(fields.secretRef) ?? this.app?.secretRef ?? APP_SECRET_REF;
-    if (typeof appSecret === 'string' && appSecret.trim()) {
-      if (!this.#credentials) {
-        throw new Error('DSH credentials service is required to store appSecret securely');
+    return this.#withAppMutex(async () => {
+      const fields = definedFields(patch);
+      const nextRef = cleanString(fields.secretRef) ?? this.app?.secretRef ?? APP_SECRET_REF;
+      if (typeof appSecret === 'string' && appSecret.trim()) {
+        if (!this.#credentials) {
+          throw new Error('DSH credentials service is required to store appSecret securely');
+        }
+        await this.#credentials.set(nextRef, appSecret.trim());
       }
-      await this.#credentials.set(nextRef, appSecret.trim());
-    }
-    const doc = await this.#store.update((prev) => ({
-      ...prev,
-      version: CONFIG_VERSION,
-      app: {
-        ...(prev.app ?? {}),
-        ...fields,
-        secretRef: nextRef,
-      },
-    }));
-    return doc.app;
+      const doc = await this.#store.update((prev) => ({
+        ...prev,
+        version: CONFIG_VERSION,
+        app: {
+          ...(prev.app ?? {}),
+          ...fields,
+          secretRef: nextRef,
+        },
+      }));
+      return doc.app;
+    });
   }
 
   async saveBridge(patch = {}) {
@@ -311,15 +397,6 @@ export class AppConfigStore {
     return doc.bridge;
   }
 
-  async updateBoundSkills(update) {
-    const doc = await this.#store.update((prev) => ({
-      ...prev,
-      version: CONFIG_VERSION,
-      boundSkills: update(prev.boundSkills),
-    }));
-    return doc.boundSkills;
-  }
-
   async resolveSecret() {
     const app = this.app;
     if (!app || !this.#credentials) return null;
@@ -332,15 +409,16 @@ export class AppConfigStore {
   }
 
   async clearApp() {
-    const ref = this.app?.secretRef ?? APP_SECRET_REF;
-    if (this.#credentials) {
-      await this.#credentials.unset?.(ref).catch(() => undefined);
-    }
-    await this.#store.update(() => ({
-      version: CONFIG_VERSION,
-      app: null,
-      bridge: normalizeBridgeConfig(null),
-      boundSkills: normalizeBoundSkills(null),
-    }));
+    return this.#withAppMutex(async () => {
+      const ref = this.app?.secretRef ?? APP_SECRET_REF;
+      if (this.#credentials) {
+        await this.#credentials.unset?.(ref).catch(() => undefined);
+      }
+      await this.#store.update(() => ({
+        version: CONFIG_VERSION,
+        app: null,
+        bridge: normalizeBridgeConfig(null),
+      }));
+    });
   }
 }

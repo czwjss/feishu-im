@@ -16,7 +16,7 @@
 {"action":"export","target":"docx:<文档 token>","fileExtension":"pdf"}
 ```
 
-拿到 `ticket` 后用同一身份查询状态（`target` 传原文档链接或 token）：
+拿到 `ticket` 后以 `identity="user"` 查询状态（`target` 传原文档链接或 token）：
 
 ```json
 {"action":"task","taskKind":"export","taskId":"<ticket>","target":"docx:<文档 token>","identity":"user"}

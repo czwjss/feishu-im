@@ -35,9 +35,6 @@ async function setupAvatarEnv({
   };
   const configStore = await new AppConfigStore({ path: join(dir, 'config.json'), credentials: creds }).load();
   await configStore.saveApp({ appId: 'cli_a1' }, { appSecret: 'sec_1' });
-  await configStore.updateBoundSkills(() => ({
-    avatarDefault: ['feishu-im-reply'],
-  }));
 
   const userAuth = {
     status: () => (currentOwner
@@ -46,7 +43,7 @@ async function setupAvatarEnv({
   };
 
   const core = {
-    paths: { home: dir, customSkillsDir: join(dir, 'skills') },
+    paths: { home: dir },
     configStore,
     userAuth,
     resolveAdmin: () => configStore.resolveAdmin(userAuth),
@@ -95,7 +92,14 @@ async function setupAvatarEnv({
   }).load();
 
   const dispatcher = new AvatarDispatcher({ core, store, harness, now: nowFn });
-  const poller = new UserAvatarPoller({ core, store, dispatcher, now: nowFn });
+  const poller = new UserAvatarPoller({
+    core,
+    store,
+    dispatcher,
+    now: nowFn,
+    setTimeout: (fn, ms) => ({ fn, ms, cleared: false, unref() {} }),
+    clearTimeout: (h) => { if (h) h.cleared = true; },
+  });
 
   return {
     dir,
@@ -112,7 +116,7 @@ async function setupAvatarEnv({
   };
 }
 
-test('avatar polling: P2P discovery, Rank-Diff, muted/bot filtering, idle group stride, and CardKit quotes', async () => {
+test('avatar polling: P2P discovery, uniform concurrency, muted/bot filtering, and CardKit quotes', async () => {
   {
   let clock = 1_700_000_000_000;
   const seenRequests = [];
@@ -208,12 +212,6 @@ test('avatar polling: P2P discovery, Rank-Diff, muted/bot filtering, idle group 
     assert.ok(ctxText.includes('<session>\nchat: P2P · 李四 (oc_p2p_active)\nowner: ou_owner\n</session>'));
     assert.ok(!ctxText.includes('feishu-avatar'));
     assert.ok(ctxText.includes('<priority_skills>\nBefore handling this request, use the skill tool to read the full instructions of each skill listed below.\nfeishu-im-reply\n</priority_skills>'));
-    assert.deepEqual(env.core.configStore.boundSkills, { avatarDefault: ['feishu-im-reply'] });
-    await env.core.configStore.updateBoundSkills(() => ({ avatarDefault: ['feishu-workspace-ops'] }));
-    assert.deepEqual(env.core.configStore.boundSkills, { avatarDefault: ['feishu-workspace-ops'] });
-    const updatedContext = env.dispatcher.contextForSession('avatar_sess_1');
-    assert.ok(updatedContext.includes('<priority_skills>\nBefore handling this request, use the skill tool to read the full instructions of each skill listed below.\nfeishu-workspace-ops\n</priority_skills>'));
-    assert.ok(!updatedContext.includes('feishu-im-reply'));
   } finally {
     await env.cleanup();
   }
@@ -423,7 +421,7 @@ test('avatar polling: 429 backoff, concurrency abort, account switch, and cursor
   });
 
   try {
-    const skills = new FeishuSkillManager({ customDir: env.core.paths.customSkillsDir });
+    const skills = new FeishuSkillManager();
     const rpc = createConsoleRpcHandler({
       core: env.core,
       skills,
@@ -626,7 +624,7 @@ test('avatar polling: 429 backoff, concurrency abort, account switch, and cursor
     await env.poller.updateConfig({ enabled: true, directEnabled: true, excludeMuted: false });
 
     const r1 = await env.poller.pollOnce({ forceAll: true });
-    assert.equal(maxInFlight, 3, 'concurrency must be bounded to 3');
+    assert.equal(maxInFlight, 4, 'initial AIMD concurrency must be bounded to base 4');
     assert.equal(r1.polledChats, 6);
     assert.equal(r1.queuedMessages, 1, 'reply to owner resolved via in-batch map');
     assert.equal(parentApiCalls, 0, '#isReplyToOwner must check rawItems Map before API');
@@ -671,7 +669,7 @@ test('avatar polling: 429 backoff, concurrency abort, account switch, and cursor
     failGroupOn429 = 'oc_c2';
     const r429 = await env.poller.pollOnce({ forceAll: true });
     assert.equal(r429.rateLimited, true);
-    assert.ok(started.length <= 3, `expected <=3 started before 429 abort, got ${started.length}`);
+    assert.ok(started.length <= 4, `expected <=4 started before 429 abort, got ${started.length}`);
     assert.equal(env.poller.status().backoffUntil, clock + 25_000);
     for (const c of env.poller.status().chats) {
       assert.equal(c.lastError, null, 'aborted siblings must not record AbortError as lastError');
@@ -704,7 +702,7 @@ test('avatar polling: 429 backoff, concurrency abort, account switch, and cursor
   }
 });
 
-test('avatar self-send: explicit sends and structured ambiguous timeout fingerprints', async () => {
+test('avatar self-send: explicit sends bypass takeover; unrecorded timeout degrades safely to suspend', async () => {
   {
   let clock = 1_700_000_000_000;
   let pollItems = [];
@@ -758,7 +756,7 @@ test('avatar self-send: explicit sends and structured ambiguous timeout fingerpr
     assert.equal(env.dispatcher.isAvatarSession(sid), true);
     const ctxText = env.dispatcher.contextForSession(sid);
     assert.ok(ctxText.includes('feishu_im(action="send", identity="user", chatId="oc_g_tool", ...)'));
-    assert.ok(ctxText.includes('Use `content` for a brief reply or `card` for a custom Card 2.0 layout.'));
+    assert.ok(ctxText.includes('Pass only `content` for a brief reply, or add semantic fields'));
     assert.equal(ctxText.includes('[NO_REPLY]'), false);
     assert.equal(ctxText.includes('[REPLY]'), false);
 
@@ -867,7 +865,7 @@ test('avatar self-send: explicit sends and structured ambiguous timeout fingerpr
       /network timeout/,
     );
 
-    // 2. Next poll observes that delivered self-message + colleague follow-up -> NO false takeover!
+    // 2. Without a recorded message_id, a timeout-delivered message safely degrades to owner_takeover
     clock += 3_000;
     liveMessages = [
       {
@@ -875,12 +873,7 @@ test('avatar self-send: explicit sends and structured ambiguous timeout fingerpr
         create_time: String(clock - 2_000),
         msg_type: 'interactive',
         sender: { id: 'ou_owner', sender_type: 'user', sender_name: '张明' },
-        body: {
-          content: JSON.stringify({
-            schema: '2.0',
-            body: { elements: [{ tag: 'markdown', content: '结论已同步到文档，稍后发链接。' }] },
-          }),
-        },
+        body: { content: JSON.stringify({ schema: '2.0', body: { elements: [{ tag: 'markdown', content: '结论已同步到文档，稍后发链接。' }] } }) },
       },
       {
         message_id: 'om_col_next',
@@ -891,115 +884,9 @@ test('avatar self-send: explicit sends and structured ambiguous timeout fingerpr
       },
     ];
     const p1 = await env.poller.pollOnce({ forceAll: true });
-    assert.equal(p1.queuedMessages, 1, 'colleague follow-up must still be queued');
-    assert.equal(env.store.state.chats.oc_timeout_chat.suspendedAt, null);
-
-    // 3. A genuinely different manual Owner message STILL triggers takeover suspend as expected
-    clock += 2_000;
-    liveMessages = [{
-      message_id: 'om_real_owner',
-      create_time: String(clock),
-      msg_type: 'text',
-      sender: { id: 'ou_owner', sender_type: 'user', sender_name: '张明' },
-      body: { content: JSON.stringify({ text: '我亲自发你吧' }) },
-    }];
-    await env.poller.pollOnce({ forceAll: true });
-    assert.equal(env.store.state.chats.oc_timeout_chat.suspendedAt, clock);
+    assert.equal(p1.queuedMessages, 0);
+    assert.equal(env.store.state.chats.oc_timeout_chat.suspendedAt, clock - 2_000);
     assert.equal(env.store.state.chats.oc_timeout_chat.suspendReason, 'owner_takeover');
-    assert.equal(env.store.state.chats.oc_timeout_chat.pending.length, 0);
-  } finally {
-    await env.cleanup();
-  }
-  }
-
-  {
-  let clock = 1_700_000_000_000;
-  let liveMessages = [];
-  const seenPayloads = [];
-  const env = await setupAvatarEnv({
-    nowFn: () => clock,
-    requestImpl: async (req) => (
-      req.path === '/open-apis/im/v1/messages' ? { data: { items: liveMessages } } : { data: { items: [] } }
-    ),
-  });
-  env.dispatcher.consumeAmbiguousSelfSend = (_chatId, payload) => {
-    seenPayloads.push(payload);
-    return true;
-  };
-  try {
-    await env.poller.addGroup({ chatId: 'oc_fp', title: '指纹群', mode: 'all' });
-    await env.poller.updateConfig({ enabled: true, excludeMuted: false });
-    liveMessages = [
-      {
-        message_id: 'om_fp_card',
-        create_time: String(clock + 1_000),
-        msg_type: 'interactive',
-        sender: { id: 'ou_owner', sender_type: 'user' },
-        body: {
-          content: JSON.stringify({
-            schema: '2.0',
-            header: { title: { tag: 'plain_text', content: '发布单' } },
-            body: { elements: [{ tag: 'markdown', content: 'v1.2 已灰度' }] },
-          }),
-        },
-      },
-      {
-        message_id: 'om_fp_img_card',
-        create_time: String(clock + 2_000),
-        msg_type: 'interactive',
-        sender: { id: 'ou_owner', sender_type: 'user' },
-        body: {
-          content: JSON.stringify({
-            schema: '2.0',
-            body: { elements: [{ tag: 'img', img_key: 'img_only_card' }] },
-          }),
-        },
-      },
-      {
-        message_id: 'om_fp_btn_card',
-        create_time: String(clock + 3_000),
-        msg_type: 'interactive',
-        sender: { id: 'ou_owner', sender_type: 'user' },
-        body: {
-          content: JSON.stringify({
-            schema: '2.0',
-            body: { elements: [{ tag: 'button', text: { tag: 'plain_text', content: '确认' } }] },
-          }),
-        },
-      },
-      {
-        message_id: 'om_fp_img',
-        create_time: String(clock + 4_000),
-        msg_type: 'image',
-        sender: { id: 'ou_owner', sender_type: 'user' },
-        body: { content: JSON.stringify({ image_key: 'img_direct_9' }) },
-      },
-      {
-        message_id: 'om_fp_file',
-        create_time: String(clock + 5_000),
-        msg_type: 'file',
-        sender: { id: 'ou_owner', sender_type: 'user' },
-        body: { content: JSON.stringify({ file_key: 'file_doc_7', file_name: 'plan.pdf' }) },
-      },
-    ];
-
-    await env.poller.pollOnce({ forceAll: true });
-    assert.equal(seenPayloads.length, 5);
-    assert.equal(seenPayloads[0].msgType, 'interactive');
-    assert.equal(seenPayloads[0].text, '[卡片: 发布单] v1.2 已灰度');
-    assert.equal(seenPayloads[1].msgType, 'interactive');
-    assert.equal(seenPayloads[1].text, '');
-    assert.equal(seenPayloads[1].imageKey, 'img_only_card');
-    assert.deepEqual(seenPayloads[1].imageKeys, ['img_only_card']);
-    assert.equal(seenPayloads[2].msgType, 'interactive');
-    assert.equal(seenPayloads[2].text, '');
-    assert.equal(seenPayloads[2].imageKey, '');
-    assert.equal(seenPayloads[3].msgType, 'image');
-    assert.equal(seenPayloads[3].text, '');
-    assert.equal(seenPayloads[3].imageKey, 'img_direct_9');
-    assert.equal(seenPayloads[4].msgType, 'file');
-    assert.equal(seenPayloads[4].text, '');
-    assert.equal(seenPayloads[4].fileKey, 'file_doc_7');
   } finally {
     await env.cleanup();
   }
@@ -1110,7 +997,7 @@ test('avatar takeover: suspends monitoring, clears pending, blocks auto replies,
   env.harness.cancel = async (sid) => { cancelCalls.push(sid); };
 
   try {
-    await env.poller.updateConfig({ enabled: true, directEnabled: true, excludeMuted: false });
+    await env.poller.updateConfig({ enabled: true, directEnabled: true, excludeMuted: false, autoResumeAfterMs: 0 });
 
     // 1. P2P discovery skips app/bot chats, does NOT persist quiet 0-msg P2P chats, extracts Card 2.0 text,
     //    prunes dormant active P2P, and NEVER prunes suspended P2P chats!
@@ -1156,7 +1043,7 @@ test('avatar takeover: suspends monitoring, clears pending, blocks auto replies,
       chatType: 'p2p',
       title: '张明',
       suspendedAt: clock - 1_000,
-      suspendReason: 'owner_initiated',
+      suspendReason: 'owner_takeover',
     }));
     assert.equal(env.store.isChatConfigured('oc_p2p_self'), false);
     assert.equal(env.poller.status().chats.some((c) => c.chatId === 'oc_p2p_self'), false);
@@ -1446,7 +1333,7 @@ test('avatar takeover: suspends monitoring, clears pending, blocks auto replies,
   }
 });
 
-test('avatar resume & suspend reasons: owner_initiated vs owner_takeover/manual, locking, and clock anchoring', async () => {
+test('avatar resume & suspend reasons: owner_takeover/manual unification, legacy normalization, locking, and clock anchoring', async () => {
   {
   let clock = 1_700_000_000_000;
   let releasePoll;
@@ -1649,46 +1536,43 @@ test('avatar resume & suspend reasons: owner_initiated vs owner_takeover/manual,
     await env.poller.suspendChat('oc_grp_manual');
 
     await env.poller.pollOnce({ forceAll: true });
-    assert.equal(env.store.state.chats.oc_init.suspendReason, AVATAR_SUSPEND_REASONS.OWNER_INITIATED);
+    assert.equal(env.store.state.chats.oc_init.suspendReason, AVATAR_SUSPEND_REASONS.OWNER_TAKEOVER);
     assert.equal(env.store.state.chats.oc_same_batch.suspendReason, AVATAR_SUSPEND_REASONS.OWNER_TAKEOVER);
     assert.equal(env.store.state.chats.oc_grp_first.suspendReason, AVATAR_SUSPEND_REASONS.OWNER_TAKEOVER);
     assert.equal(env.store.state.chats.oc_grp_manual.suspendReason, AVATAR_SUSPEND_REASONS.MANUAL);
 
     const st = env.poller.status();
-    assert.equal(st.takeoverCount, 2);
+    assert.equal(st.takeoverCount, 3);
     assert.equal(st.manualSuspendedCount, 1);
-    assert.equal(st.ownerInitiatedCount, 1);
-    assert.equal(st.suspendedCount, 3, 'suspendedCount must exclude owner_initiated');
+    assert.equal('ownerInitiatedCount' in st, false);
+    assert.equal(st.suspendedCount, 4);
 
-    // Default resumeAllSuspended skips owner_initiated
-    const rDefault = await env.poller.resumeAllSuspended();
-    assert.equal(rDefault.resumedCount, 3);
-    assert.equal(env.store.isChatSuspended('oc_init'), true);
-
-    // Explicit includeOwnerInitiated resumes it
-    const rAll = await env.poller.resumeAllSuspended({ includeOwnerInitiated: true });
-    assert.equal(rAll.resumedCount, 1);
+    // resumeAllSuspended restores all suspended configured chats uniformly
+    const rAll = await env.poller.resumeAllSuspended();
+    assert.equal(rAll.resumedCount, 4);
     assert.equal(env.store.isChatSuspended('oc_init'), false);
 
-    // Pruning: 10d owner_initiated kept; 15d owner_initiated pruned outside Top-30; 30d takeover/manual protected
+    // Legacy `owner_initiated` normalizes to `owner_takeover` and all suspended chats are protected when autoResumeAfterMs=0
+    await env.poller.updateConfig({ autoResumeAfterMs: 0 });
     activeP2p = [];
-    await env.store.updateChatState('oc_oi_10d', () => ({
-      chatType: 'p2p', cursorMs: clock - 10 * DAY, suspendedAt: clock - 10 * DAY, suspendReason: 'owner_initiated',
-    }));
-    await env.store.updateChatState('oc_oi_15d', () => ({
+    await env.store.updateChatState('oc_legacy_oi', () => ({
       chatType: 'p2p', cursorMs: clock - 15 * DAY, suspendedAt: clock - 15 * DAY, suspendReason: 'owner_initiated',
     }));
+    assert.equal(env.store.state.chats.oc_legacy_oi.suspendReason, AVATAR_SUSPEND_REASONS.OWNER_TAKEOVER);
     await env.store.updateChatState('oc_tk_30d', () => ({
       chatType: 'p2p', cursorMs: clock - 30 * DAY, suspendedAt: clock - 30 * DAY, suspendReason: 'owner_takeover',
     }));
     await env.store.updateChatState('oc_mn_30d', () => ({
       chatType: 'p2p', cursorMs: clock - 30 * DAY, suspendedAt: clock - 30 * DAY, suspendReason: 'manual',
     }));
+    await env.store.updateChatState('oc_idle_10d', () => ({
+      chatType: 'p2p', title: '旧私聊', cursorMs: clock - 10 * DAY, recentIds: ['om_old'],
+    }));
     await env.poller.pollOnce({ forceAll: true });
-    assert.ok(env.store.state.chats.oc_oi_10d, '10d owner_initiated should remain');
-    assert.equal(env.store.state.chats.oc_oi_15d, undefined, '15d dormant owner_initiated outside Top-30 should be pruned');
+    assert.ok(env.store.state.chats.oc_legacy_oi, 'normalized legacy owner_initiated must be protected while suspended');
     assert.ok(env.store.state.chats.oc_tk_30d, 'owner_takeover must be permanently protected');
     assert.ok(env.store.state.chats.oc_mn_30d, 'manual suspend must be permanently protected');
+    assert.equal(env.store.state.chats.oc_idle_10d, undefined, '10d inactive non-suspended P2P outside Top-20 should be pruned');
   } finally {
     await env.cleanup();
   }
@@ -2188,5 +2072,538 @@ test('avatar & worker-session: reserved feishu-control preset and cross-model re
     assert.equal(reloaded.config.chatWorkers.oc_guard, undefined);
   } finally {
     await env.cleanup();
+  }
+});
+
+test('avatar auto-resume: default 10m window, active chat slides deadline, quiet chat resumes with context sync', async () => {
+  const MIN = 60_000;
+  let clock = 1_700_000_000_000;
+  const latestByChat = new Map();
+  let networkDown = false;
+  const events = [];
+
+  const env = await setupAvatarEnv({
+    nowFn: () => clock,
+    requestImpl: async (req) => {
+      if (req.path === '/open-apis/im/v1/messages' && req.params?.sort_type === 'ByCreateTimeDesc') {
+        if (networkDown) throw new Error('network down');
+        const item = latestByChat.get(req.params.container_id);
+        return { data: { items: item ? [item] : [] } };
+      }
+      return { data: { items: [] } };
+    },
+  });
+  env.poller.onStateChange((e) => events.push(e));
+
+  try {
+    assert.equal(env.store.config.autoResumeAfterMs, 10 * MIN, 'default autoResumeAfterMs should be 10 minutes');
+    assert.equal(env.poller.status().autoResumeAfterMs, 10 * MIN);
+
+    await env.poller.addGroup({ chatId: 'oc_tk', title: '接管群', mode: 'all' });
+    await env.poller.addGroup({ chatId: 'oc_man', title: '手动群', mode: 'all' });
+    await env.poller.updateConfig({ enabled: true, directEnabled: true, excludeMuted: false });
+
+    await env.store.updateChatState('oc_tk', () => ({
+      cursorMs: clock - 1_000,
+      ownerSpokeAt: clock,
+      suspendedAt: clock,
+      suspendReason: AVATAR_SUSPEND_REASONS.OWNER_TAKEOVER,
+      sessionId: 'sess_tk',
+    }));
+    await env.store.updateChatState('oc_man', () => ({
+      cursorMs: clock - 1_000,
+      suspendedAt: clock,
+      suspendReason: AVATAR_SUSPEND_REASONS.MANUAL,
+    }));
+
+    // Before 10m window elapses -> nothing resumed
+    clock += 9 * MIN;
+    assert.deepEqual(await env.poller.autoResumeExpired(), { resumedCount: 0, extendedCount: 0 });
+    assert.equal(env.store.isChatSuspended('oc_tk'), true);
+
+    // At +10m, network failure fails safe (does NOT blindly resume)
+    clock += 1 * MIN;
+    networkDown = true;
+    assert.deepEqual(await env.poller.autoResumeExpired(), { resumedCount: 0, extendedCount: 0 });
+    assert.equal(env.store.isChatSuspended('oc_tk'), true);
+    networkDown = false;
+
+    // oc_tk still active (latest msg at +7m, only 3m ago) -> slides suspendedAt forward; oc_man quiet -> resumes
+    const activeMsgMs = 1_700_000_000_000 + 7 * MIN;
+    latestByChat.set('oc_tk', { message_id: 'om_tk_mid', create_time: String(activeMsgMs) });
+    latestByChat.set('oc_man', { message_id: 'om_man_old', create_time: String(1_700_000_000_000) });
+    const first = await env.poller.autoResumeExpired();
+    assert.deepEqual(first, { resumedCount: 1, extendedCount: 1 });
+    assert.equal(env.store.isChatSuspended('oc_tk'), true);
+    assert.equal(env.store.state.chats.oc_tk.suspendedAt, activeMsgMs);
+    assert.equal(env.store.isChatSuspended('oc_man'), false);
+    assert.equal(env.store.state.chats.oc_man.pendingContextSync?.reason, 'resume');
+
+    // Advance 10m past slid timestamp -> oc_tk auto-resumes and preserves original takeover timestamp in pendingContextSync.fromMs
+    clock = activeMsgMs + 10 * MIN;
+    const second = await env.poller.autoResumeExpired();
+    assert.deepEqual(second, { resumedCount: 1, extendedCount: 0 });
+    assert.equal(env.store.isChatSuspended('oc_tk'), false);
+    assert.equal(env.store.state.chats.oc_tk.resumedAt, activeMsgMs);
+    assert.equal(env.store.state.chats.oc_tk.pendingContextSync.fromMs, 1_700_000_000_000);
+    assert.equal(events.at(-1).type, 'resumed');
+    assert.equal(events.at(-1).reason, 'auto_resume');
+
+    // Setting 0 disables auto-resume; clamping enforces [1m, 24h]
+    await env.poller.updateConfig({ autoResumeAfterMs: 0 });
+    assert.equal(env.store.config.autoResumeAfterMs, 0);
+    await env.poller.updateConfig({ autoResumeAfterMs: 1_000 });
+    assert.equal(env.store.config.autoResumeAfterMs, MIN);
+    await env.poller.updateConfig({ autoResumeAfterMs: 99 * 60 * MIN });
+    assert.equal(env.store.config.autoResumeAfterMs, 24 * 60 * MIN);
+  } finally {
+    await env.cleanup();
+  }
+});
+
+test('avatar P2P discovery: filters bots, self-chat, inactive chats, and cross-page duplicates before capping at Top-20 humans', async () => {
+  const bots = Array.from({ length: 15 }, (_, i) => ({
+    chat_id: `oc_bot_${i + 1}`,
+    name: `机器人${i + 1}`,
+    p2p_target_type: 'app',
+  }));
+  const humans = Array.from({ length: 22 }, (_, i) => ({
+    chat_id: `oc_human_${i + 1}`,
+    name: `同事${i + 1}`,
+    p2p_target_type: 'user',
+    p2p_target_id: `ou_human_${i + 1}`,
+  }));
+  const pageCalls = [];
+  const polledChats = [];
+  const env = await setupAvatarEnv({
+    requestImpl: async (req) => {
+      if (req.path === '/open-apis/im/v1/chats' && req.params?.types === 'p2p') {
+        const token = req.params.page_token ?? '';
+        pageCalls.push({ token, pageSize: req.params.page_size });
+        if (!token) {
+          return {
+            data: {
+              has_more: true,
+              page_token: 'p2',
+              items: [
+                ...bots,
+                { chat_id: 'oc_self', name: '张明', p2p_target_type: 'user', p2p_target_id: 'ou_owner' },
+                { chat_id: 'oc_dissolved', name: '失效会话', chat_status: 'dissolved', p2p_target_type: 'user', p2p_target_id: 'ou_x' },
+                ...humans.slice(0, 12),
+              ],
+            },
+          };
+        }
+        if (token === 'p2') {
+          return {
+            data: {
+              has_more: true,
+              page_token: 'p3',
+              items: [
+                humans[11], // shifted duplicate from page 1 must not consume a slot
+                ...humans.slice(12),
+              ],
+            },
+          };
+        }
+        throw new Error('should stop paginating once 20 human P2P chats are collected');
+      }
+      if (req.path === '/open-apis/im/v1/messages') {
+        polledChats.push(req.params.container_id);
+        return { data: { items: [] } };
+      }
+      return { data: { items: [] } };
+    },
+  });
+
+  try {
+    await env.poller.updateConfig({ enabled: true, directEnabled: true, excludeMuted: false });
+    await env.poller.pollOnce({ forceAll: true });
+    assert.deepEqual(pageCalls, [
+      { token: '', pageSize: 50 },
+      { token: 'p2', pageSize: 50 },
+    ]);
+    assert.equal(polledChats.length, 20);
+    assert.deepEqual(
+      [...polledChats].sort(),
+      humans.slice(0, 20).map((h) => h.chat_id).sort(),
+    );
+  } finally {
+    await env.cleanup();
+  }
+});
+
+test('avatar muteCache: in-place update keeps warning visible in status() and honors excludeMuted cache invalidation', async () => {
+  let muteCalls = 0;
+  let failMute = true;
+  const env = await setupAvatarEnv({
+    requestImpl: async (req) => {
+      if (req.path === '/open-apis/im/v1/chat_user_setting/batch_get_mute_status') {
+        muteCalls += 1;
+        if (failMute) throw new Error('missing scope');
+        return { data: { items: [{ chat_id: 'oc_m1', is_muted: true }] } };
+      }
+      return { data: { items: [] } };
+    },
+  });
+  try {
+    await env.poller.addGroup({ chatId: 'oc_m1', title: '静音测试群', mode: 'all' });
+    await env.poller.updateConfig({ enabled: true, excludeMuted: true });
+    await env.poller.pollOnce();
+    assert.match(env.poller.status().lastCycleError ?? '', /免打扰查询不可用/);
+
+    failMute = false;
+    await env.poller.updateConfig({ excludeMuted: false });
+    await env.poller.updateConfig({ excludeMuted: true });
+    const callsBefore = muteCalls;
+    await env.poller.pollOnce();
+    assert.equal(muteCalls, callsBefore + 1, 'toggling excludeMuted must invalidate poller muteCache');
+    assert.equal(env.poller.status().lastCycleError, null);
+  } finally {
+    await env.cleanup();
+  }
+});
+
+test('avatar optimization: monotonic prefix early-stop (P2P + groups + proven-quiet auto-resume), adaptive 5s-10s-15s poll, AIMD, and preflight fast paths', async () => {
+  const MIN = 60_000;
+  let clock = 1_700_000_000_000;
+  let p2pOrder = ['oc_p1', 'oc_p2', 'oc_p3', 'oc_p4', 'oc_p5', 'oc_p6'];
+  let groupOrder = ['oc_g1', 'oc_g2', 'oc_g3', 'oc_g4', 'oc_g5'];
+  const msgsByChat = new Map([
+    ['oc_p1', [{ message_id: 'om_p1', create_time: String(clock - 12 * MIN), msg_type: 'text', sender: { id: 'ou_1', sender_type: 'user' }, body: { content: '{"text":"old1"}' } }]],
+    ['oc_p2', [{ message_id: 'om_p2', create_time: String(clock - 13 * MIN), msg_type: 'text', sender: { id: 'ou_2', sender_type: 'user' }, body: { content: '{"text":"old2"}' } }]],
+  ]);
+  const polledInCycle = [];
+  const descCalls = [];
+  let holdPreflight = null;
+  let trigger429 = false;
+
+  const env = await setupAvatarEnv({
+    nowFn: () => clock,
+    requestImpl: async (req) => {
+      if (req.path === '/open-apis/im/v1/chats' && req.params?.types === 'p2p') {
+        return { data: { items: p2pOrder.map((id) => ({ chat_id: id, name: id, p2p_target_type: 'user', p2p_target_id: `ou_${id}` })) } };
+      }
+      if (req.path === '/open-apis/im/v1/chats' && req.params?.types === 'group') {
+        return { data: { items: groupOrder.map((id) => ({ chat_id: id, name: id })) } };
+      }
+      if (req.path === '/open-apis/im/v1/messages') {
+        if (trigger429) {
+          throw new FeishuError({ type: 'rate_limit', subtype: 'throttled', message: 'limit', retryAfterSeconds: 5 });
+        }
+        if (holdPreflight && req.params.container_id === 'oc_g1') {
+          const w = holdPreflight;
+          holdPreflight = null;
+          await w;
+        }
+        if (req.params.sort_type === 'ByCreateTimeDesc') {
+          descCalls.push({ chatId: req.params.container_id, pageSize: req.params.page_size });
+          const items = msgsByChat.get(req.params.container_id) ?? [];
+          return { data: { items: items.length ? [items.at(-1)] : [] } };
+        }
+        polledInCycle.push(req.params.container_id);
+        return { data: { items: msgsByChat.get(req.params.container_id) ?? [] } };
+      }
+      return { data: { items: [] } };
+    },
+  });
+
+  try {
+    assert.equal(env.store.config.pollIntervalMs, 15_000, 'default idle poll ceiling should be 15s');
+    assert.equal(env.poller.pollConcurrency, 4);
+    clock -= 15 * MIN;
+    for (const gid of [...groupOrder, 'oc_g_unlisted']) {
+      await env.poller.addGroup({ chatId: gid, title: gid, mode: 'all' });
+    }
+    await env.poller.updateConfig({ enabled: true, directEnabled: true, excludeMuted: false });
+    clock += 15 * MIN;
+    // Keep oc_p1 / oc_p2 cursors populated so headMs reflects server create_time (after floorMs)
+    await env.store.updateChatState('oc_p1', () => ({ chatType: 'p2p', title: 'oc_p1', cursorMs: clock - 12 * MIN, cursorIds: ['om_p1'], recentIds: ['om_p1'] }));
+    await env.store.updateChatState('oc_p2', () => ({ chatType: 'p2p', title: 'oc_p2', cursorMs: clock - 13 * MIN, cursorIds: ['om_p2'], recentIds: ['om_p2'] }));
+
+    // Cycle 1 (initial): full sweep covers all 6 P2P + 6 groups (incl. unlisted)
+    const r1 = await env.poller.pollOnce();
+    assert.equal(r1.polledChats, 12);
+
+    // Cycle 2 (idle, unchanged order): early-stops after K=2 on P2P, K=2 on ordered groups, plus 1 unlisted group = 5
+    // Also place suspended oc_p6 behind K=2 boundary (headMs <= clock - 12m): auto-resumes with 0 ByCreateTimeDesc calls!
+    await env.store.updateChatState('oc_p6', () => ({
+      chatType: 'p2p',
+      cursorMs: clock - 15 * MIN,
+      suspendedAt: clock - 15 * MIN,
+      suspendReason: 'owner_takeover',
+    }));
+    polledInCycle.length = 0;
+    descCalls.length = 0;
+    const r2 = await env.poller.pollOnce();
+    assert.equal(r2.polledChats, 5, `got polled=${JSON.stringify(polledInCycle)}`);
+    assert.ok(polledInCycle.includes('oc_p1') && polledInCycle.includes('oc_p2'));
+    assert.equal(polledInCycle.includes('oc_p3'), false);
+    assert.ok(polledInCycle.includes('oc_g_unlisted'), 'group omitted from ByActiveTimeDesc must still be polled');
+    assert.equal(env.store.isChatSuspended('oc_p6'), false, 'suspended chat past quiet boundary must auto-resume');
+    assert.equal(descCalls.length, 0, 'proven-quiet auto-resume must avoid extra ByCreateTimeDesc HTTP call');
+
+    // AIMD scaled up from 4 -> 5 after 2 clean heavy cycles (12 >= 4 and 5 >= 4)
+    assert.equal(env.poller.pollConcurrency, 5);
+
+    // Cycle 3: oc_p5 jumps to index 0 with a new message -> polls oc_p5 (shifted) + oc_p1, oc_p2 (K=2) on P2P
+    clock += 10_000;
+    p2pOrder = ['oc_p5', 'oc_p1', 'oc_p2', 'oc_p3', 'oc_p4', 'oc_p6'];
+    msgsByChat.set('oc_p5', [{
+      message_id: 'om_p5_new',
+      create_time: String(clock),
+      msg_type: 'text',
+      sender: { id: 'ou_5', sender_type: 'user', sender_name: '五号' },
+      body: { content: JSON.stringify({ text: '刚发的消息' }) },
+    }]);
+    polledInCycle.length = 0;
+    const r3 = await env.poller.pollOnce();
+    assert.equal(r3.queuedMessages, 1);
+    assert.ok(polledInCycle.includes('oc_p5'));
+    assert.equal(polledInCycle.includes('oc_p3'), false);
+
+    // Adaptive cadence: 5s active (<60s), 10s warm (60-180s), 15s idle (>=180s)
+    assert.equal(env.poller.computeNextPollDelay(clock + 10_000), 5_000);
+    assert.equal(env.poller.computeNextPollDelay(clock + 90_000), 10_000);
+    assert.equal(env.poller.computeNextPollDelay(clock + 200_000), 15_000);
+
+    // Cycle 4: advancing 5 minutes forces full reconciliation sweep (all 12 chats)
+    clock += 5 * MIN;
+    polledInCycle.length = 0;
+    const r4 = await env.poller.pollOnce();
+    assert.equal(r4.polledChats, 12);
+
+    // Preflight maxStaleMs skip, singleflight coalescing, and lightweight headOnly probe
+    polledInCycle.length = 0;
+    const cachedPf = await env.poller.preflightChat('oc_g1', { maxStaleMs: 500 });
+    assert.equal(cachedPf.ok, true);
+    assert.equal(cachedPf.cached, true);
+    assert.equal(polledInCycle.length, 0);
+
+    let releasePf;
+    holdPreflight = new Promise((r) => { releasePf = r; });
+    const [pfA, pfB] = [env.poller.preflightChat('oc_g1'), env.poller.preflightChat('oc_g1')];
+    releasePf();
+    const [resA, resB] = await Promise.all([pfA, pfB]);
+    assert.equal(resA.ok, true);
+    assert.equal(resB.ok, true);
+    assert.equal(polledInCycle.length, 1, 'concurrent preflightChat calls must coalesce via singleflight');
+
+    // headOnly skips ascending #pollChat when head matches stored cursor
+    polledInCycle.length = 0;
+    descCalls.length = 0;
+    const headOk = await env.poller.preflightChat('oc_p1', { headOnly: true });
+    assert.equal(headOk.ok, true);
+    assert.deepEqual(descCalls, [{ chatId: 'oc_p1', pageSize: 1 }]);
+    assert.equal(polledInCycle.length, 0);
+
+    // AIMD ramped 4 -> 5 (after cycles 1-2) -> 6 (after cycles 3-4), then halves to 3 on HTTP 429
+    assert.equal(env.poller.pollConcurrency, 6);
+    trigger429 = true;
+    await env.poller.preflightChat('oc_g1');
+    assert.equal(env.poller.pollConcurrency, 3);
+  } finally {
+    await env.cleanup();
+  }
+});
+
+test('avatar poller & service regressions: headOnly owner takeover, truncated preflight fail-closed, raised-floor quiet bound, mute 429, FeishuError abort, quarantined status, adaptive reschedule, live concurrency', async () => {
+  const MIN = 60_000;
+  let clock = 1_700_000_000_000;
+  let headMsg = null;
+  let ascRes = { items: [] };
+  let ascCalls = 0;
+  let descCalls = 0;
+  let failMute429 = false;
+  let muteCalls = 0;
+  let failAbortGroup = '';
+  let inFlightDesc = 0;
+  let maxInFlightDesc = 0;
+  let delayDescMs = 0;
+  let p2pList = ['oc_p1', 'oc_p2', 'oc_p3'];
+
+  const dir = await mkdtemp(join(tmpdir(), 'feishu-im-av-reg-'));
+  const timers = [];
+  const creds = { async set() {}, async resolve() { return { value: 'sec' }; }, async unset() {} };
+  const configStore = await new AppConfigStore({ path: join(dir, 'config.json'), credentials: creds }).load();
+  await configStore.saveApp({ appId: 'cli_reg' }, { appSecret: 'sec' });
+  const store = await new AvatarStore({
+    configPath: join(dir, 'avatar-config.json'),
+    statePath: join(dir, 'avatar-state.json'),
+  }).load();
+  const core = {
+    paths: { home: dir },
+    configStore,
+    userAuth: { status: () => ({ authorized: true, user: { openId: 'ou_owner', name: '主人' } }) },
+    client: {
+      request: async (req) => {
+        if (req.path === '/open-apis/im/v1/chats' && req.params?.types === 'p2p') {
+          return { data: { items: p2pList.map((id) => ({ chat_id: id, name: id, p2p_target_type: 'user', p2p_target_id: `ou_${id}` })) } };
+        }
+        if (req.path === '/open-apis/im/v1/chats' && req.params?.types === 'group') {
+          return { data: { items: [] } };
+        }
+        if (req.path === '/open-apis/im/v1/chat_user_setting/batch_get_mute_status') {
+          muteCalls += 1;
+          if (failMute429) {
+            throw new FeishuError({ type: 'rate_limit', subtype: 'throttled', message: '429 mute', retryAfterSeconds: 20 });
+          }
+          return { data: { items: [] } };
+        }
+        if (req.path === '/open-apis/im/v1/messages') {
+          if (req.params.sort_type === 'ByCreateTimeDesc') {
+            descCalls += 1;
+            inFlightDesc += 1;
+            if (inFlightDesc > maxInFlightDesc) maxInFlightDesc = inFlightDesc;
+            try {
+              if (delayDescMs > 0) await new Promise((r) => setTimeout(r, delayDescMs));
+              return { data: { items: headMsg ? [headMsg] : [] } };
+            } finally {
+              inFlightDesc -= 1;
+            }
+          }
+          if (failAbortGroup && req.params.container_id === failAbortGroup) {
+            throw new FeishuError({ type: 'cancelled', subtype: 'aborted', code: 'ERR_CANCELED', message: 'canceled' });
+          }
+          ascCalls += 1;
+          return { data: ascRes };
+        }
+        return { data: { items: [] } };
+      },
+    },
+  };
+  const harness = { isSessionArchived: () => false, prompt: async () => {} };
+  const dispatcher = new AvatarDispatcher({ core, store, harness, now: () => clock });
+  const poller = new UserAvatarPoller({
+    core,
+    store,
+    dispatcher,
+    now: () => clock,
+    setTimeout: (fn, ms) => { const h = { fn, ms, cleared: false, unref() {} }; timers.push(h); return h; },
+    clearTimeout: (h) => { if (h) h.cleared = true; },
+  });
+
+  try {
+    await poller.addGroup({ chatId: 'oc_g1', title: '群1', mode: 'all' });
+    await poller.addGroup({ chatId: 'oc_g2', title: '群2', mode: 'all' });
+
+    // 1. updateConfig false -> true reschedules immediately (0ms)
+    timers.length = 0;
+    await poller.updateConfig({ enabled: true, directEnabled: false, excludeMuted: false });
+    assert.equal(timers.at(-1).ms, 0, 'enabling from disabled must schedule immediate poll');
+
+    // Seed baseline cursor on oc_g1 and poll once to populate lastSuccessPollAt
+    await store.updateChatState('oc_g1', () => ({
+      chatType: 'group',
+      title: '群1',
+      cursorMs: clock - 1_000,
+      cursorIds: ['om_0'],
+      recentIds: ['om_0'],
+    }));
+    await poller.pollOnce({ forceAll: true });
+    const prevSuccessAt = poller.getLastSuccessPollAt('oc_g1');
+
+    // 2. Truncated ascending preflight (has_more: true) fails closed without refreshing lastSuccessPollAt
+    clock += 2_000;
+    ascRes = {
+      items: [{ message_id: 'om_1', create_time: String(clock), msg_type: 'text', sender: { id: 'ou_col', sender_type: 'user' }, body: { content: '{"text":"burst"}' } }],
+      has_more: true,
+      page_token: 'next_p',
+    };
+    const truncPf = await poller.preflightChat('oc_g1');
+    assert.equal(truncPf.status, 'error');
+    assert.equal(truncPf.ok, false);
+    assert.equal(truncPf.reason, 'preflight_unavailable');
+    assert.equal(poller.getLastSuccessPollAt('oc_g1'), prevSuccessAt);
+    ascRes = { items: [] };
+
+    // 3. headOnly preflight sees self-message -> does NOT suspend; sees owner message -> immediately suspends without ascending fetch
+    await dispatcher.recordSelfMessage('oc_g1', 'om_self_head');
+    headMsg = { message_id: 'om_self_head', create_time: String(clock + 1_000), msg_type: 'text', sender: { id: 'ou_owner', sender_type: 'user' }, body: { content: '{"text":"ai"}' } };
+    const selfPf = await poller.preflightChat('oc_g1', { headOnly: true });
+    assert.equal(selfPf.ok, true);
+    assert.equal(store.isChatSuspended('oc_g1'), false);
+
+    ascCalls = 0;
+    headMsg = { message_id: 'om_owner_head', create_time: String(clock + 2_000), msg_type: 'text', sender: { id: 'ou_owner', sender_type: 'user' }, body: { content: '{"text":"我来回"}' } };
+    const ownerPf = await poller.preflightChat('oc_g1', { headOnly: true });
+    assert.equal(ownerPf.ownerSpoke, true);
+    assert.equal(ownerPf.suspended, true);
+    assert.equal(store.isChatSuspended('oc_g1'), true);
+    assert.equal(ascCalls, 0, 'headOnly owner takeover must suspend without extra ascending fetch');
+    headMsg = null;
+
+    // 4. Updating config while already enabled during active (<60s) window preserves adaptive 5s cadence
+    timers.length = 0;
+    await poller.updateConfig({ debounceMs: 4_000 });
+    assert.equal(timers.at(-1).ms, 5_000, 'active updateConfig must keep 5s adaptive cadence instead of pollIntervalMs ceiling');
+
+    // 5. FeishuError cancelled/aborted does not record lastError on sibling chat
+    failAbortGroup = 'oc_g2';
+    await poller.pollOnce({ forceAll: true });
+    assert.equal(poller.status().chats.find((c) => c.chatId === 'oc_g2').lastError, null);
+    failAbortGroup = '';
+
+    // 6. Raised floor (re-enabling directEnabled at current clock) prevents stale cursorMs from prematurely forming a quiet bound
+    await store.updateChatState('oc_p1', () => ({ chatType: 'p2p', title: 'p1', cursorMs: clock - 15 * MIN, cursorIds: ['om_p1'], recentIds: ['om_p1'] }));
+    await store.updateChatState('oc_p2', () => ({ chatType: 'p2p', title: 'p2', cursorMs: clock - 15 * MIN, cursorIds: ['om_p2'], recentIds: ['om_p2'] }));
+    await store.updateChatState('oc_p3', () => ({ chatType: 'p2p', title: 'p3', cursorMs: clock - 15 * MIN, suspendedAt: clock - 15 * MIN, suspendReason: 'owner_takeover' }));
+    await poller.updateConfig({ directEnabled: true }); // sets directStartedAt = clock
+    headMsg = { message_id: 'om_p3_recent', create_time: String(clock - 1_000), msg_type: 'text', sender: { id: 'ou_p3', sender_type: 'user' }, body: { content: '{"text":"刚说完"}' } };
+    descCalls = 0;
+    await poller.pollOnce(); // baseline order + headSig
+    await poller.pollOnce(); // K=2 unchanged with headMs === clock (not clock - 15m)
+    assert.ok(descCalls >= 1, 'raised preFetchCursor must force ByCreateTimeDesc check instead of premature proven-quiet auto-resume');
+    assert.equal(store.isChatSuspended('oc_p3'), true);
+    headMsg = null;
+    await poller.updateConfig({ directEnabled: false });
+
+    // 7. Quarantined botP2pIds row retaining historical sessionId reports configured: false in status()
+    await store.updateState((prev) => ({
+      ...prev,
+      botP2pIds: ['oc_bot_hist'],
+      chats: {
+        ...prev.chats,
+        oc_bot_hist: { chatId: 'oc_bot_hist', chatType: 'p2p', title: '旧机器人', sessionId: 'sess_old_bot', recentIds: [], cursorIds: [], pending: [] },
+      },
+    }));
+    await poller.updateConfig({ directEnabled: true });
+    const botRow = poller.status().chats.find((c) => c.chatId === 'oc_bot_hist');
+    assert.equal(botRow.configured, false);
+    await poller.updateConfig({ directEnabled: false });
+
+    // 8. #fetchMutedChatIds HTTP 429 records rate-limit backoff and does NOT seal a 3-minute cold cache TTL
+    failMute429 = true;
+    muteCalls = 0;
+    await poller.updateConfig({ excludeMuted: true });
+    await poller.pollOnce({ forceAll: true });
+    assert.equal(muteCalls, 1);
+    assert.ok(poller.status().backoffUntil >= clock + 20_000);
+    // Re-enabling while backed off must not schedule earlier than remaining backoff
+    await poller.updateConfig({ enabled: false });
+    timers.length = 0;
+    await poller.updateConfig({ enabled: true });
+    assert.ok(timers.at(-1).ms >= 20_000, 'immediate reschedule on re-enable must still respect backoffUntil');
+    // After 25s (< 3-minute mute TTL, > 20s backoff), mute API is retried instead of served from poisoned cold cache
+    clock += 25_000;
+    failMute429 = false;
+    await poller.pollOnce({ forceAll: true });
+    assert.equal(muteCalls, 2);
+    await poller.updateConfig({ excludeMuted: false });
+
+    // 9. Live getPollConcurrency() caps resumeAllSuspended after AIMD halved concurrency on 429 (4 -> 2)
+    assert.equal(poller.pollConcurrency, 2);
+    for (const gid of ['oc_r1', 'oc_r2', 'oc_r3', 'oc_r4']) {
+      await poller.addGroup({ chatId: gid, title: gid, mode: 'all' });
+      await store.updateChatState(gid, () => ({ chatType: 'group', suspendedAt: clock - 5_000, suspendReason: 'manual' }));
+    }
+    inFlightDesc = 0;
+    maxInFlightDesc = 0;
+    delayDescMs = 15;
+    await poller.resumeAllSuspended();
+    assert.ok(maxInFlightDesc <= 2, `expected resumeAllSuspended concurrency <= 2, got ${maxInFlightDesc}`);
+  } finally {
+    poller.dispose();
+    await rm(dir, { recursive: true, force: true });
   }
 });

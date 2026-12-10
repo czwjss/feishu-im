@@ -3,8 +3,8 @@
  *
  * Responsibilities:
  * - Strict single-admin P2P allowlist (fail-closed when no admin is resolved or bridge is disabled).
- * - Direct Chinese slash commands (`/总控`, `/会话`, `/切换`, `/新建`, `/停止`, `/状态`, `/分身`,
- *   supporting both half-width `/` and full-width `／`) and Card 2.0 `{ kind: 'bridge_action', op, ... }`
+ * - Direct Chinese slash commands (`/总控`, `/会话`, `/切换`, `/新建`, `/停止`, `/状态`, `/设置`,
+ *   `/模型`, `/分身`, supporting both half-width `/` and full-width `／`) and Card 2.0 `{ kind: 'bridge_action', op, ... }`
  *   callbacks with zero LLM token overhead.
  * - CardKit 2.0 streaming (30K auto-overflow) + plain-text fallback for direct admin DM turns
  *   (`requestId = feishu-bridge-<uuid>`).
@@ -20,6 +20,7 @@ import { randomUUID } from 'node:crypto';
 import { mkdir, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { BRANDS } from '../core/store.js';
+import { buildStructuredCard } from '../core/card-builder.js';
 import {
   fetchQuotedMessageSummary,
   sanitizeCardMarkdown,
@@ -30,6 +31,7 @@ import { isSessionNotFoundError } from './harness.js';
 import {
   NEW_SESSION_DEFAULT_SENTINEL,
   buildAvatarAddGroupCard,
+  buildAvatarHandoverCard,
   buildAvatarStatusCard,
   buildClosedCard,
   buildNewSessionCard,
@@ -42,6 +44,10 @@ import { TurnStreamManager } from './turn-stream.js';
 import { normalizeModelCatalog } from './worker-session.js';
 
 const MAX_INBOUND_IMAGE_BYTES = 10 * 1024 * 1024;
+const MAX_INBOUND_FILE_BYTES = 30 * 1024 * 1024;
+const ADMIN_NAME_NEG_CACHE_TTL_MS = 5 * 60_000;
+const STREAM_IMAGE_HOLDBACK_RE = /!(?:\[[^\]]*(?:\](?:\([^)]*)?)?)?$/;
+const MAX_STREAM_IMAGE_HOLDBACK_CHARS = 2_048;
 const STREAM_CHUNK_FALLBACK_LIMIT = 3_500;
 const MAX_MIRROR_PREVIEW_CHARS = 300;
 const MAX_ORIGIN_CACHE_ENTRIES = 500;
@@ -79,6 +85,9 @@ const KNOWN_BRIDGE_CARD_OPS = new Set([
   'avatar_add_group_page',
   'avatar_add_group_confirm',
   'avatar_remove_group',
+  'av_card_focus',
+  'av_card_suspend',
+  'av_handover_reply',
   'close_card',
 ]);
 
@@ -128,6 +137,9 @@ const CONTROL_CARD_CLOSED_TITLES = {
 
 const MAX_NEW_SESSION_DRAFTS = 30;
 const MAX_AVATAR_GROUP_DRAFTS = 15;
+const MAX_HANDOVER_DRAFTS = 100;
+const CATALOG_CACHE_TTL_MS = 30_000;
+const SESSION_PAGE_CACHE_TTL_MS = 15_000;
 
 function putBounded(map, key, value, maxSize) {
   if (!key) return;
@@ -344,12 +356,18 @@ export class BotConnector {
   #submitChains = new Map();       // sessionId -> Promise (serializes prompt submission only)
   #cardActionChains = new Map();   // messageId -> Promise (serializes deferred card PATCHes)
   #lastOriginBySession = new Map(); // sessionId -> 'bridge' | 'control' | 'avatar' | 'web'
+  #controlPromptWebByRpcId = new Map(); // feishu-bridge-ctrl-* rpcId -> whether queued from Web control turn
   #activeMenuCard = null;           // { messageId, kind } — single active menu card across all commands
   #newSessionDrafts = new Map();   // draftId -> draft config object
   #avatarGroupDrafts = new Map();  // draftId -> { query, mode, keywords, groups, page, returnFilter, returnPage }
+  #handoverDrafts = new Map();     // handoverId -> { id, chatId, sessionId, chatTitle, title, content, fields, suggestedReply }
   #adminNames = new Map();         // openId -> display name
+  #adminNameNegCache = new Map();  // `${openId}:${authFlag}` -> negative cache expiry epoch ms
+  #catalogCache = null;            // { at, modelCatalog, permCatalog }
+  #sessionPageCache = null;        // { key, at, sessions, wsBaseline }
   #listeners = new Set();
   #routerUnsub = null;
+  #harnessPromptUnsub = null;
 
   constructor({
     core,
@@ -377,15 +395,23 @@ export class BotConnector {
     this.#logger = logger;
 
     if (typeof this.#router.onStateChange === 'function') {
-      this.#routerUnsub = this.#router.onStateChange((evt) => this.#emit(evt));
+      this.#routerUnsub = this.#router.onStateChange((evt) => {
+        this.#sessionPageCache = null;
+        this.#emit(evt);
+      });
     }
-  }
-
-  /** Optionally attach `UserAvatarPoller` after construction (used by `connectors/index.js`). */
-  setAvatar(avatar) {
-    this.#avatar = avatar ?? null;
-    if (!this.#avatarStore && avatar?.store) this.#avatarStore = avatar.store;
-    if (!this.#avatarDispatcher && avatar?.dispatcher) this.#avatarDispatcher = avatar.dispatcher;
+    if (typeof this.#harness?.onPrompt === 'function') {
+      this.#harnessPromptUnsub = this.#harness.onPrompt(({ requestId }) => {
+        if (typeof requestId === 'string' && requestId.startsWith(BRIDGE_CTRL_RPC_PREFIX)) {
+          putBounded(
+            this.#controlPromptWebByRpcId,
+            requestId,
+            this.#isCurrentControlOriginWeb(),
+            MAX_ORIGIN_CACHE_ENTRIES,
+          );
+        }
+      });
+    }
   }
 
   get channel() { return this.#channel; }
@@ -500,6 +526,50 @@ export class BotConnector {
     this.#emit({ type: 'config_updated', state: this.#state });
   }
 
+  /** Send an interactive Avatar handover Card 2.0 to the admin Bot DM with loop-closing buttons. */
+  async sendHandoverCard({
+    chatId = '',
+    sessionId = '',
+    chatTitle = '',
+    title = '',
+    content = '',
+    fields = [],
+    suggestedReply = '',
+  } = {}) {
+    const target = this.#resolveAdminCardTarget();
+    if (!this.#channel || !target) return null;
+    const cleanChatId = cleanStr(chatId);
+    const stored = cleanChatId ? this.#avatarStore?.state?.chats?.[cleanChatId] : null;
+    const draft = {
+      id: `ho_${randomUUID().replace(/-/g, '').slice(0, 10)}`,
+      chatId: cleanChatId,
+      sessionId: cleanStr(sessionId) || stored?.sessionId || '',
+      chatTitle: cleanStr(chatTitle) || stored?.title || '',
+      title: cleanStr(title),
+      content: String(content ?? '').trim(),
+      fields: Array.isArray(fields) ? fields.slice(0, 12) : [],
+      suggestedReply: String(suggestedReply ?? '').trim(),
+    };
+    putBounded(this.#handoverDrafts, draft.id, draft, MAX_HANDOVER_DRAFTS);
+    const card = buildAvatarHandoverCard({ ...draft, botName: this.#botName() });
+    let sent;
+    try {
+      sent = await this.sendCard(target, card);
+    } catch (err) {
+      this.#handoverDrafts.delete(draft.id);
+      throw err;
+    }
+    const messageId = extractSentMessageId(sent);
+    if (!messageId) {
+      this.#handoverDrafts.delete(draft.id);
+      return null;
+    }
+    return {
+      messageId,
+      handoverId: draft.id,
+    };
+  }
+
   /** Expose decoupled `AdminNotifier` interface so Avatar has no direct dependency on `BotConnector`. */
   asAdminNotifier() {
     return {
@@ -509,6 +579,7 @@ export class BotConnector {
         if (!this.#channel || !target) return null;
         return this.sendCard(target, card);
       },
+      sendHandoverCard: (spec) => this.sendHandoverCard(spec),
       handleApproval: (request, next) => this.handleApproval(request, next),
       handleQuestion: (request, next) => this.handleQuestion(request, next),
       dismissSession: (sessionId) => this.dismissSessionInteractions(sessionId),
@@ -568,7 +639,16 @@ export class BotConnector {
       this.#logger.warn?.('[feishu-im] channel error:', this.#lastError);
     });
 
-    await channel.connect();
+    try {
+      await channel.connect();
+    } catch (err) {
+      this.#channel = null;
+      this.#state = 'error';
+      this.#lastError = err?.message || String(err);
+      await channel.disconnect?.().catch(() => undefined);
+      this.#emit({ type: 'status_changed', state: this.#state });
+      throw err;
+    }
 
     if (typeof channel.on === 'function') {
       channel.on('cardAction', (evt) => {
@@ -649,6 +729,10 @@ export class BotConnector {
     this.#activeMenuCard = null;
     this.#newSessionDrafts.clear();
     this.#avatarGroupDrafts.clear();
+    this.#handoverDrafts.clear();
+    this.#adminNameNegCache.clear();
+    this.#catalogCache = null;
+    this.#sessionPageCache = null;
     if (this.#channel) {
       await this.#channel.disconnect().catch(() => undefined);
       this.#channel = null;
@@ -667,8 +751,11 @@ export class BotConnector {
   async dispose() {
     this.#routerUnsub?.();
     this.#routerUnsub = null;
+    this.#harnessPromptUnsub?.();
+    this.#harnessPromptUnsub = null;
     this.#listeners.clear();
     this.#lastOriginBySession.clear();
+    this.#controlPromptWebByRpcId.clear();
     await this.stop();
   }
 
@@ -707,10 +794,13 @@ export class BotConnector {
     await this.#channel.updateCard(messageId, card);
   }
 
-  async #listEnrichedSessions({ query = '', includeArchived = false, includeBlank = false } = {}) {
+  async #listEnrichedSessions({ query = '', includeArchived = false, includeBlank = false, wsBaseline = undefined } = {}) {
+    const baselinePromise = wsBaseline !== undefined
+      ? Promise.resolve(wsBaseline)
+      : (this.#harness.workspaceBaseline?.().catch(() => ({ archivedSessionIds: [] })) ?? Promise.resolve({ archivedSessionIds: [] }));
     const [rawSessions, baseline] = await Promise.all([
       this.#harness.listSessions?.().catch(() => []) ?? [],
-      this.#harness.workspaceBaseline?.().catch(() => ({ archivedSessionIds: [] })) ?? { archivedSessionIds: [] },
+      baselinePromise,
     ]);
     const archivedSet = new Set(Array.isArray(baseline?.archivedSessionIds) ? baseline.archivedSessionIds : []);
     for (const s of rawSessions ?? []) {
@@ -766,16 +856,40 @@ export class BotConnector {
     return this.#router.rememberSessionList(list);
   }
 
-  async #buildLiveSessionListCard({ query = '', includeArchived = false, page = 0, notice = '' } = {}) {
+  async #buildLiveSessionListCard({ query = '', includeArchived = false, page = 0, notice = '', useCache = false, useCatalogCache = useCache } = {}) {
     const adminOpenId = this.#resolveAdminOpenId();
     const activeId = this.#router.activeSessionId || '';
-    const [sessions, adminName, wsBaseline, activeMeta] = await Promise.all([
-      this.#listEnrichedSessions({ query, includeArchived }),
-      this.#resolveAdminName(adminOpenId),
-      typeof this.#harness.workspaceBaseline === 'function'
+    const cacheKey = `${query}\0${includeArchived ? '1' : '0'}`;
+    const now = Date.now();
+    const cachedPage = useCache && this.#sessionPageCache && this.#sessionPageCache.key === cacheKey
+      && (now - this.#sessionPageCache.at < SESSION_PAGE_CACHE_TTL_MS)
+      ? this.#sessionPageCache
+      : null;
+
+    if (!useCache) {
+      this.#sessionPageCache = null;
+    }
+    if (!useCatalogCache) {
+      this.#catalogCache = null;
+    }
+
+    const loadSessionsAndWs = async () => {
+      if (cachedPage) return { sessions: cachedPage.sessions, wsBaseline: cachedPage.wsBaseline };
+      const wsPromise = typeof this.#harness.workspaceBaseline === 'function'
         ? this.#harness.workspaceBaseline().catch(() => ({ items: [] }))
-        : Promise.resolve({ items: [] }),
-      activeId ? this.#loadSessionCatalogsAndProjections(activeId) : Promise.resolve(null),
+        : Promise.resolve({ items: [] });
+      const [sessions, wsBaseline] = await Promise.all([
+        this.#listEnrichedSessions({ query, includeArchived, wsBaseline: wsPromise }),
+        wsPromise,
+      ]);
+      this.#sessionPageCache = { key: cacheKey, at: Date.now(), sessions, wsBaseline };
+      return { sessions, wsBaseline };
+    };
+
+    const [{ sessions, wsBaseline }, adminName, activeMeta] = await Promise.all([
+      loadSessionsAndWs(),
+      this.#resolveAdminName(adminOpenId),
+      activeId ? this.#loadSessionCatalogsAndProjections(activeId, { useCatalogCache }) : Promise.resolve(null),
     ]);
     const wsTitleByPath = new Map();
     for (const w of Array.isArray(wsBaseline?.items) ? wsBaseline.items : []) {
@@ -884,47 +998,49 @@ export class BotConnector {
     if (!openId) return '';
     const cached = this.#adminNames.get(openId);
     if (cached) return cached;
-    const authUser = this.#core?.userAuth?.status?.()?.user;
+    const authStatus = this.#core?.userAuth?.status?.();
+    const authorized = authStatus?.authorized === true;
+    const authUser = authStatus?.user;
     const authName = cleanStr(authUser?.name);
     const authOpenId = cleanStr(authUser?.openId ?? authUser?.open_id);
     if (authName && (!authOpenId || authOpenId === openId)) {
       this.#adminNames.set(openId, authName);
       return authName;
     }
+    // Skip contact lookup when userAuth is absent; the minimal 9-scope Bot lacks contact scopes.
+    if (!authorized) return '';
+    const negKey = `${openId}:user`;
+    if ((this.#adminNameNegCache.get(negKey) ?? 0) > Date.now()) return '';
     const client = this.#core?.client;
     if (typeof client?.call === 'function') {
       try {
-        const identity = this.#core?.userAuth?.status?.()?.authorized ? 'user' : 'bot';
         const res = await client.call(
           (sdk, opt) => sdk.contact.v3.user.get({
             path: { user_id: openId },
             params: { user_id_type: 'open_id' },
           }, opt),
-          { identity },
+          { identity: 'user' },
         );
         const name = cleanStr(res?.data?.user?.name ?? res?.user?.name);
         if (name) {
+          this.#adminNameNegCache.delete(negKey);
           this.#adminNames.set(openId, name);
           return name;
         }
       } catch {
         // Best-effort only; fall back to shortened open_id in card header tag.
       }
+      putBounded(this.#adminNameNegCache, negKey, Date.now() + ADMIN_NAME_NEG_CACHE_TTL_MS, MAX_ORIGIN_CACHE_ENTRIES);
     }
     return '';
   }
 
   async #loadNewSessionCatalogs() {
-    const [wsBaseline, modelCatalog, permCatalog] = await Promise.all([
+    const [wsBaseline, { modelCatalog, permCatalog }] = await Promise.all([
       typeof this.#harness.workspaceBaseline === 'function'
         ? this.#harness.workspaceBaseline().catch(() => ({ items: [] }))
         : Promise.resolve({ items: [] }),
-      (typeof this.#harness.getModelCatalog === 'function'
-        ? this.#harness.getModelCatalog()
-        : this.#harness.modelCatalog?.())?.catch?.(() => null) ?? Promise.resolve(null),
-      typeof this.#harness.permissionCatalog === 'function'
-        ? this.#harness.permissionCatalog().catch(() => null)
-        : Promise.resolve(null),
+      this.#getCachedCatalogs({ useCache: true }),
     ]);
     let agentPresets = [];
     try {
@@ -968,17 +1084,32 @@ export class BotConnector {
     return await this.#router.ensureControlSession();
   }
 
-  async #loadSessionCatalogsAndProjections(sessionId) {
-    const [proj, modelCatalog, permCatalog, st] = await Promise.all([
-      typeof this.#harness.getSessionProjections === 'function'
-        ? this.#harness.getSessionProjections(sessionId).catch(() => null)
-        : Promise.resolve(null),
+  async #getCachedCatalogs({ useCache = true } = {}) {
+    const now = Date.now();
+    if (useCache && this.#catalogCache && (now - this.#catalogCache.at < CATALOG_CACHE_TTL_MS)) {
+      return this.#catalogCache;
+    }
+    const [modelCatalog, permCatalog] = await Promise.all([
       (typeof this.#harness.getModelCatalog === 'function'
         ? this.#harness.getModelCatalog()
         : this.#harness.modelCatalog?.())?.catch?.(() => null) ?? Promise.resolve(null),
       typeof this.#harness.permissionCatalog === 'function'
         ? this.#harness.permissionCatalog().catch(() => null)
         : Promise.resolve(null),
+    ]);
+    const entry = { at: Date.now(), modelCatalog, permCatalog };
+    if (modelCatalog !== null || permCatalog !== null) {
+      this.#catalogCache = entry;
+    }
+    return entry;
+  }
+
+  async #loadSessionCatalogsAndProjections(sessionId, { useCatalogCache = true } = {}) {
+    const [proj, { modelCatalog, permCatalog }, st] = await Promise.all([
+      typeof this.#harness.getSessionProjections === 'function'
+        ? this.#harness.getSessionProjections(sessionId).catch(() => null)
+        : Promise.resolve(null),
+      this.#getCachedCatalogs({ useCache: useCatalogCache }),
       (!this.#streams.hasRunningTurn(sessionId) && typeof this.#harness.getSessionState === 'function')
         ? this.#harness.getSessionState(sessionId).catch(() => null)
         : Promise.resolve(null),
@@ -1126,7 +1257,7 @@ export class BotConnector {
           await respondSessions(readSessionView(val));
           return;
         case 'list_sessions':
-          await respondSessions(readSessionView(val));
+          await respondSessions({ ...readSessionView(val), useCache: val.paging === true });
           return;
         case 'stop': {
           const targetSid = cleanStr(val.sessionId) || this.#router.activeSessionId;
@@ -1226,7 +1357,7 @@ export class BotConnector {
             model: parsed.model,
             ...(isEffortAllowedForModel(target, prevEffort) ? { reasoningEffort: prevEffort } : {}),
           });
-          await respondSessions(readSessionView(val));
+          await respondSessions({ ...readSessionView(val), useCatalogCache: true });
           return;
         }
         case 'session_set_effort': {
@@ -1241,11 +1372,11 @@ export class BotConnector {
               ? { provider: models[0].provider, model: models[0].model ?? models[0].id }
               : null);
           if (!base) {
-            await respondSessions(view, '⚠️ 未找到可用模型，请先选择模型。');
+            await respondSessions({ ...view, useCatalogCache: true }, '⚠️ 未找到可用模型，请先选择模型。');
             return;
           }
           await this.#harness.selectModel(sid, { provider: base.provider, model: base.model, reasoningEffort: effort });
-          await respondSessions(view);
+          await respondSessions({ ...view, useCatalogCache: true });
           return;
         }
         case 'session_set_permission': {
@@ -1307,7 +1438,7 @@ export class BotConnector {
           return;
         case 'avatar_resume_all': {
           if (!this.#avatar) return;
-          const res = await this.#avatar.resumeAllSuspended({ includeOwnerInitiated: false });
+          const res = await this.#avatar.resumeAllSuspended();
           await respondAvatar(readAvatarView(val), res?.avatar ?? this.#avatar.status());
           return;
         }
@@ -1391,6 +1522,114 @@ export class BotConnector {
           await respondAddGroup({ draftId, draft: { page: readPageNum(val.page) }, notice });
           return;
         }
+        case 'av_card_focus': {
+          const originChatId = cleanStr(val.chatId);
+          const stored = originChatId ? this.#avatarStore?.state?.chats?.[originChatId] : null;
+          const targetSessionId = cleanStr(val.sessionId) || stored?.sessionId || '';
+          if (!targetSessionId) {
+            if (chatId) await this.#channel?.send(chatId, { text: '该分身会话尚未建立，暂时无法切入。' }).catch(() => undefined);
+            return;
+          }
+          await this.#router.focusSession(targetSessionId, { title: stored?.title ?? null, verify: true });
+          const label = this.#labelForSession(targetSessionId) || stored?.title || targetSessionId.slice(-6);
+          if (chatId) {
+            await this.#channel?.send(chatId, { text: `已切入分身会话「${label}」，现在发消息将直接指令该会话。` }).catch(() => undefined);
+          }
+          return;
+        }
+        case 'av_card_suspend': {
+          const originChatId = cleanStr(val.chatId);
+          if (!originChatId || !this.#avatar) return;
+          // Wait until after the WS callback ACK so `dismissSessionInteractions` / handover PATCH sticks.
+          await delayMs(ackTargetAt - Date.now());
+          const dismissedBefore = this.#interactions?.dismissedTotal ?? 0;
+          await this.#avatar.suspendChat(originChatId);
+          const handoverId = cleanStr(val.handoverId);
+          if (handoverId) {
+            const draft = this.#handoverDrafts.get(handoverId);
+            this.#handoverDrafts.delete(handoverId);
+            const stored = this.#avatarStore?.state?.chats?.[originChatId];
+            await respondCard(buildAvatarHandoverCard({
+              ...(draft ?? {
+                id: handoverId,
+                chatId: originChatId,
+                sessionId: cleanStr(val.sessionId) || stored?.sessionId || '',
+                chatTitle: stored?.title || '',
+              }),
+              botName: this.#botName(),
+              resolved: { kind: 'suspended', text: '⏸ 已挂起该分身会话，停止监听与自动回复。' },
+            }));
+          } else {
+            const stored = this.#avatarStore?.state?.chats?.[originChatId];
+            const targetSessionId = cleanStr(val.sessionId) || stored?.sessionId || '';
+            const dismissedBySuspend = (this.#interactions?.dismissedTotal ?? 0) - dismissedBefore;
+            const dismissedExtra = dismissedBySuspend > 0 ? 0 : this.dismissSessionInteractions(targetSessionId);
+            if (dismissedBySuspend + dismissedExtra === 0) {
+              if (messageId) {
+                await this.#closeCardMessage(messageId, `${this.#botName() || '飞书遥控'} · 分身已挂起`);
+              }
+              if (chatId) {
+                const label = stored?.title || (targetSessionId ? this.#labelForSession(targetSessionId) : originChatId.slice(-6));
+                await this.#channel?.send(chatId, { text: `⏸ 已挂起分身会话「${label}」，原交互请求此前已处理或已过期。` }).catch(() => undefined);
+              }
+            }
+          }
+          return;
+        }
+        case 'av_handover_reply': {
+          const handoverId = cleanStr(val.handoverId);
+          const draft = handoverId ? this.#handoverDrafts.get(handoverId) : null;
+          if (!draft || !draft.suggestedReply || !draft.chatId) {
+            if (chatId) {
+              await this.#channel?.send(chatId, { text: '该转交卡片的建议回复已过期（可能服务已重启），请点击「切入会话」手动回复。' }).catch(() => undefined);
+            }
+            return;
+          }
+          if (draft.sending || draft.replied) return;
+          draft.sending = true;
+          try {
+            const { contentJson } = buildStructuredCard({ content: draft.suggestedReply });
+            const uuid = randomUUID();
+            const doSend = async () => {
+              const res = await this.#core.client.call(
+                (sdk, opt) => sdk.im.v1.message.create({
+                  params: { receive_id_type: 'chat_id' },
+                  data: {
+                    receive_id: draft.chatId,
+                    msg_type: 'interactive',
+                    content: contentJson,
+                    uuid,
+                  },
+                }, opt),
+                { identity: 'user' },
+              );
+              const sentMsgId = res?.data?.message_id ?? '';
+              if (sentMsgId) {
+                await this.#avatarDispatcher?.recordSelfMessage?.(draft.chatId, sentMsgId);
+              }
+              return sentMsgId;
+            };
+            if (typeof this.#avatarDispatcher?.runWithAvatarOutboundGuard === 'function') {
+              await this.#avatarDispatcher.runWithAvatarOutboundGuard(
+                null,
+                { targetChatId: draft.chatId, trackSelfSend: true, selfSendChatId: draft.chatId, preflight: false },
+                doSend,
+              );
+            } else {
+              await doSend();
+            }
+            draft.replied = true;
+            this.#handoverDrafts.delete(handoverId);
+            await respondCard(buildAvatarHandoverCard({
+              ...draft,
+              botName: this.#botName(),
+              resolved: { kind: 'replied', text: '✅ 已以你的身份发送建议回复。' },
+            }));
+          } finally {
+            draft.sending = false;
+          }
+          return;
+        }
         default:
           return;
       }
@@ -1412,7 +1651,7 @@ export class BotConnector {
     if (cmd === '总控') {
       const { sessionId } = await this.#router.focusControl();
       const ctrlTitle = this.#labelForSession(sessionId) || CONTROL_SESSION_TITLE;
-      await reply(`已切回「${ctrlTitle}」（\`${sessionId}\`）。直接发消息即可管理会话、分身与技能。`);
+      await reply(`已切回「${ctrlTitle}」（\`${sessionId}\`）。直接发消息即可管理会话与分身。`);
       return true;
     }
 
@@ -1451,6 +1690,12 @@ export class BotConnector {
         return true;
       }
       const chosen = matches[0] ?? { sessionId: rest, title: null };
+      if (chosen.isControl && (!chosen.sessionId || this.#harness.isSessionArchived?.(chosen.sessionId))) {
+        const { sessionId } = await this.#router.focusControl();
+        const ctrlTitle = this.#labelForSession(sessionId) || CONTROL_SESSION_TITLE;
+        await reply(`已切回「${ctrlTitle}」（\`${sessionId}\`）。`);
+        return true;
+      }
       if (!chosen.sessionId) {
         await reply(`未找到会话：${rest}`);
         return true;
@@ -1527,14 +1772,20 @@ export class BotConnector {
       } else if (res.type === 'file') {
         try {
           const buf = await this.#channel.downloadResource(res.fileKey, 'file');
-          await mkdir(this.#core.paths.inboxDir, { recursive: true });
-          const safeName = (res.fileName || `${res.fileKey}.bin`).replace(/[^\w.\-\u4e00-\u9fa5]/g, '_');
-          const savedPath = join(this.#core.paths.inboxDir, `${msg.messageId}-${safeName}`);
-          await writeFile(savedPath, buf);
-          textLines.push(`[附件已保存: ${savedPath}]`);
-        } catch {
-          textLines.push(`[文件: ${res.fileName || res.fileKey}]`);
-        }
+          if (Buffer.isBuffer(buf) && buf.length <= MAX_INBOUND_FILE_BYTES) {
+            await mkdir(this.#core.paths.inboxDir, { recursive: true });
+            const safeName = (res.fileName || `${res.fileKey}.bin`).replace(/[^\w.\-\u4e00-\u9fa5]/g, '_');
+            const savedPath = join(this.#core.paths.inboxDir, `${msg.messageId}-${safeName}`);
+            await writeFile(savedPath, buf);
+            textLines.push(`[附件已保存: ${savedPath}]`);
+            continue;
+          }
+          if (Buffer.isBuffer(buf) && buf.length > MAX_INBOUND_FILE_BYTES) {
+            textLines.push(`[文件过大已跳过: ${res.fileName || res.fileKey}]`);
+            continue;
+          }
+        } catch {}
+        textLines.push(`[文件: ${res.fileName || res.fileKey}]`);
       }
     }
 
@@ -1599,9 +1850,10 @@ export class BotConnector {
       const ensured = await this.#router.ensureActiveSession();
       const { sessionId, isControl, fallbackToControl } = ensured;
       if (fallbackToControl) {
+        const ctrlTitle = this.#labelForSession(sessionId) || CONTROL_SESSION_TITLE;
         await this.#channel.send(
           msg.chatId,
-          { text: `原焦点会话已归档，已自动切回「${CONTROL_SESSION_TITLE}」（\`${sessionId}\`）。` },
+          { text: `原焦点会话已归档，已自动切回「${ctrlTitle}」（\`${sessionId}\`）。` },
         ).catch(() => undefined);
       }
 
@@ -1721,9 +1973,29 @@ export class BotConnector {
         target,
         {
           markdown: async (ctrl) => {
+            let raw = '';
+            let emitted = '';
+            const flushSanitized = async (final = false) => {
+              const tailMatch = final ? null : raw.match(STREAM_IMAGE_HOLDBACK_RE);
+              const safeRaw = tailMatch && tailMatch[0].length <= MAX_STREAM_IMAGE_HOLDBACK_CHARS
+                ? raw.slice(0, tailMatch.index)
+                : raw;
+              const sanitized = sanitizeCardMarkdown(safeRaw);
+              if (sanitized === emitted) return;
+              if (sanitized.startsWith(emitted)) {
+                await ctrl.append(sanitized.slice(emitted.length));
+              } else if (typeof ctrl.setContent === 'function') {
+                await ctrl.setContent(sanitized);
+              } else {
+                await ctrl.append(sanitized.slice(emitted.length));
+              }
+              emitted = sanitized;
+            };
             for await (const chunk of pump) {
-              await ctrl.append(sanitizeCardMarkdown(chunk));
+              raw += chunk;
+              await flushSanitized(false);
             }
+            await flushSanitized(true);
           },
         },
       ).catch(async (err) => {
@@ -1767,6 +2039,15 @@ export class BotConnector {
 
   #rememberOrigin(sessionId, origin) {
     putBounded(this.#lastOriginBySession, sessionId, origin, MAX_ORIGIN_CACHE_ENTRIES);
+  }
+
+  #isCurrentControlOriginWeb() {
+    const ctrlSessionId = this.#router?.controlSessionId;
+    return Boolean(
+      ctrlSessionId
+      && !this.#streams.hasRunningTurn(ctrlSessionId)
+      && this.#lastOriginBySession.get(ctrlSessionId) === 'web',
+    );
   }
 
   #classifyUserMessageOrigin(sessionId, source) {
@@ -1827,10 +2108,14 @@ export class BotConnector {
       // Web-initiated turns (and `feishu_control` delegations triggered from Web) stay strictly
       // on Web — never mirror their prompt/output to Feishu. Mark the slot unbound so any queued
       // Feishu bridge turn waits cleanly without being hijacked by the running Web turn.
-      const ctrlSessionId = this.#router?.controlSessionId;
-      const isWebTriggeredControl = origin === 'control'
-        && Boolean(ctrlSessionId && !this.#streams.hasRunningTurn(ctrlSessionId) && this.#lastOriginBySession.get(ctrlSessionId) === 'web');
+      let isWebTriggeredControl = false;
+      if (origin === 'control') {
+        isWebTriggeredControl = (rpcId && this.#controlPromptWebByRpcId.has(rpcId))
+          ? this.#controlPromptWebByRpcId.get(rpcId) === true
+          : this.#isCurrentControlOriginWeb();
+      }
       if (origin === 'web' || isWebTriggeredControl) {
+        if (isWebTriggeredControl) this.#rememberOrigin(sessionId, 'web');
         if (!this.#streams.hasRunningTurn(sessionId)) {
           this.#streams.markUnbound(sessionId);
         }
@@ -1887,7 +2172,9 @@ export class BotConnector {
     this.#streams.dispatchSessionEvent(session, event);
   }
 
-  #resolveInteractionTarget(sessionId) {
+  #resolveInteractionTarget(sessionOrId) {
+    const session = sessionOrId && typeof sessionOrId === 'object' ? sessionOrId : null;
+    const sessionId = session ? (session.id ?? session.sessionId ?? '') : (typeof sessionOrId === 'string' ? sessionOrId : '');
     if (!sessionId || !this.#channel) return null;
     const adminOpenId = this.#resolveAdminOpenId();
     if (!adminOpenId) return null;
@@ -1896,13 +2183,24 @@ export class BotConnector {
     const hasFeishuTurn = Boolean(this.#streams.headTurn(sessionId));
     const avatarEntry = this.#avatarStore?.findChatBySession?.(sessionId);
     if (avatarEntry) {
-      // Manual turns started in Web UI stay on Web; Avatar auto turns & Feishu bridge turns push to Feishu.
-      if (!hasFeishuTurn && this.#lastOriginBySession.get(sessionId) === 'web') return null;
+      // Manual turns started in Web UI (incl. unfocused/Web-triggered control delegations and
+      // post-restart manual turns identified by AvatarDispatcher) stay strictly on Web.
+      const lastOrigin = this.#lastOriginBySession.get(sessionId);
+      if (
+        !hasFeishuTurn
+        && (
+          lastOrigin === 'web'
+          || lastOrigin === 'control'
+          || this.#avatarDispatcher?.isManualTurn?.(session ?? sessionId)
+        )
+      ) {
+        return null;
+      }
       sourceLabel = avatarEntry.title
         ? `飞书分身 · ${avatarEntry.title}`
         : `飞书分身 · ${avatarEntry.chatId.slice(-6)}`;
     } else if (hasFeishuTurn && this.#router?.isControlSession?.(sessionId)) {
-      sourceLabel = CONTROL_SESSION_TITLE;
+      sourceLabel = this.#labelForSession(sessionId) || CONTROL_SESSION_TITLE;
     } else if (hasFeishuTurn) {
       const label = this.#labelForSession(sessionId);
       sourceLabel = label ? `遥控会话 · ${label}` : `遥控会话 · ${sessionId.slice(-6)}`;
@@ -1916,6 +2214,8 @@ export class BotConnector {
       chatType: 'p2p',
       sourceLabel,
       allowTargetOpenId: true,
+      sessionId,
+      ...(avatarEntry ? { avatarChatId: avatarEntry.chatId } : {}),
     };
   }
 
@@ -1940,7 +2240,7 @@ export class BotConnector {
     if (this.#isSuspendedAvatarAutoTurn(session)) {
       return Promise.resolve('rejected');
     }
-    const target = this.#resolveInteractionTarget(session?.id);
+    const target = this.#resolveInteractionTarget(session);
     if (!target) return next();
     return this.#interactions.approve(request, next, target);
   }
@@ -1952,7 +2252,7 @@ export class BotConnector {
     if (this.#isSuspendedAvatarAutoTurn(session)) {
       return Promise.reject(createQuestionAbortedError('当前飞书分身会话已挂起，已自动取消提问。'));
     }
-    const target = this.#resolveInteractionTarget(session?.id);
+    const target = this.#resolveInteractionTarget(session);
     if (!target) return next();
     return this.#interactions.ask(request, next, target);
   }

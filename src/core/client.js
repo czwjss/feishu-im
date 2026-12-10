@@ -4,16 +4,51 @@
  * - Single `@larksuiteoapi/node-sdk` Client serves both TAT (`bot`) and UAT (`user`)
  *   via `lark.withUserAccessToken(token)` — zero duplicated HTTP stacks.
  * - Built-in transparent self-healing middleware:
- *   1. HTTP 429 / 99991400 -> exponential or `x-ogw-ratelimit-reset` backoff retries
- *   2. UAT 99991663 / 99991668 -> single force-refresh retry
+ *   1. HTTP 429 / 99991400 / 99991401 -> exponential or `x-ogw-ratelimit-reset` backoff retries
+ *   2. UAT 99991663 / 99991664 / 99991668 / 99991677 -> single force-refresh retry
  *   3. All failures normalized via `classifyFeishuError()`
  */
+import http from 'node:http';
+import https from 'node:https';
 import * as lark from '@larksuiteoapi/node-sdk';
 import { BRANDS, brandEndpoints } from './store.js';
 import { classifyFeishuError, FeishuError } from './errors.js';
 
 const DEFAULT_MAX_RETRIES = 2;
 const DEFAULT_MAX_PAGES = 20;
+const KEEP_ALIVE_AGENT_OPTS = Object.freeze({
+  keepAlive: true,
+  keepAliveMsecs: 30_000,
+  maxSockets: 16,
+  maxFreeSockets: 8,
+});
+
+/**
+ * Clone `@larksuiteoapi/node-sdk`'s default axios instance with persistent HTTP/HTTPS Keep-Alive
+ * agents while preserving its original request/response interceptors (without mutating globals).
+ */
+export function createKeepAliveHttpInstance(base = lark.defaultHttpInstance) {
+  if (!base || typeof base.create !== 'function') return undefined;
+  const instance = base.create({
+    httpAgent: new http.Agent(KEEP_ALIVE_AGENT_OPTS),
+    httpsAgent: new https.Agent(KEEP_ALIVE_AGENT_OPTS),
+  });
+  for (const h of base.interceptors?.request?.handlers ?? []) {
+    if (h) instance.interceptors.request.use(h.fulfilled, h.rejected, h);
+  }
+  for (const h of base.interceptors?.response?.handlers ?? []) {
+    if (h) instance.interceptors.response.use(h.fulfilled, h.rejected, h);
+  }
+  return instance;
+}
+
+let sharedHttpInstance;
+function defaultSdkFactory(opts) {
+  if (sharedHttpInstance === undefined) {
+    sharedHttpInstance = createKeepAliveHttpInstance();
+  }
+  return new lark.Client(sharedHttpInstance ? { httpInstance: sharedHttpInstance, ...opts } : opts);
+}
 
 function sleep(ms, signal) {
   return new Promise((resolve, reject) => {
@@ -71,11 +106,12 @@ export class FeishuCoreClient {
   #maxRetries;
   #sdkClient = null;
   #sdkKey = null;
+  #sdkSecret = null;
 
   constructor({
     configStore,
     userAuth,
-    sdkFactory = (opts) => new lark.Client(opts),
+    sdkFactory = defaultSdkFactory,
     sleepImpl = sleep,
     maxRetries = DEFAULT_MAX_RETRIES,
   }) {
@@ -89,6 +125,7 @@ export class FeishuCoreClient {
   invalidate() {
     this.#sdkClient = null;
     this.#sdkKey = null;
+    this.#sdkSecret = null;
   }
 
   /**
@@ -113,8 +150,8 @@ export class FeishuCoreClient {
         retryable: false,
       });
     }
-    const key = `${app.appId}:${app.brand}:${appSecret.length}:${appSecret.slice(0, 4)}`;
-    if (!this.#sdkClient || this.#sdkKey !== key) {
+    const key = `${app.appId}:${app.brand}`;
+    if (!this.#sdkClient || this.#sdkKey !== key || this.#sdkSecret !== appSecret) {
       const domain = app.brand === BRANDS.LARK ? lark.Domain.Lark : lark.Domain.Feishu;
       this.#sdkClient = this.#sdkFactory({
         appId: app.appId,
@@ -124,6 +161,7 @@ export class FeishuCoreClient {
         loggerLevel: lark.LoggerLevel.warn,
       });
       this.#sdkKey = key;
+      this.#sdkSecret = appSecret;
     }
     return { client: this.#sdkClient, app };
   }
@@ -143,8 +181,9 @@ export class FeishuCoreClient {
     const resolvedIdentity = this.resolveIdentity(identity, { defaultIdentity });
     const { client, app } = await this.getSdkClient();
     let refreshedOnce = false;
+    let retryAttempt = 0;
 
-    for (let attempt = 0; attempt <= maxRetries; attempt++) {
+    while (true) {
       signal?.throwIfAborted?.();
       let reqOpt;
       if (resolvedIdentity === 'user') {
@@ -183,7 +222,7 @@ export class FeishuCoreClient {
           identity: resolvedIdentity,
         });
 
-        // 1. User token expired -> force-refresh once and retry immediately.
+        // 1. User token expired -> force-refresh once and retry immediately (even on final retry slot).
         if (resolvedIdentity === 'user' && err.subtype === 'token_expired' && !refreshedOnce) {
           refreshedOnce = true;
           await this.#userAuth.refreshAccessToken({ force: true });
@@ -191,10 +230,11 @@ export class FeishuCoreClient {
         }
 
         // 2. Rate-limited or transient server/lock error -> backoff and retry.
-        if (err.retryable && attempt < maxRetries) {
+        if (err.retryable && err.subtype !== 'token_expired' && retryAttempt < maxRetries) {
           const delayMs = err.retryAfterSeconds != null
             ? Math.min(err.retryAfterSeconds * 1000, 30_000)
-            : Math.min(500 * (2 ** attempt), 8_000);
+            : Math.min(500 * (2 ** retryAttempt), 8_000);
+          retryAttempt += 1;
           await this.#sleepImpl(delayMs, signal);
           continue;
         }
@@ -205,7 +245,7 @@ export class FeishuCoreClient {
   }
 
   /**
-   * Raw OpenAPI escape hatch (also backs `docs_ai/v1` and L3 `feishu_api` tool).
+   * Raw OpenAPI escape hatch (also backs `docs_ai/v1` and Layer 2 `feishu_api` tool).
    */
   async request({
     method = 'GET',
@@ -229,6 +269,7 @@ export class FeishuCoreClient {
           ...(params ? { params } : {}),
           ...(data !== undefined ? { data } : {}),
           ...(headers ? { headers } : {}),
+          ...(signal ? { signal } : {}),
         },
         reqOpt,
       ),

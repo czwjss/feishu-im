@@ -8,46 +8,63 @@
  * - `history`:       Pull chat / thread / P2P (auto chat_p2p/batch_query) history
  * - `get`:           Inspect single message (expands merge_forward)
  * - `read_image`:    Fetch original image from a message as a multimodal image block
+ *
+ * Local write action (blocked in read-only sandbox and suspended avatar auto turns):
  * - `download_file`: Download a message attachment safely into the workspace sandbox
  *
  * Write actions (blocked in read-only sessions and guarded in avatar auto turns):
- * - `send`:          Send/reply message (default Card 2.0 interactive w/ post fallback for generated cards; custom card, text, image, file)
+ * - `send`:          Send/reply message (strict Card JSON 2.0 via declarative semantic fields; local `image` / `file`)
  * - `recall`:        Delete/recall a sent message
  * - `react`/`unreact`: Add or remove an emoji reaction on a message
  */
-import { createReadStream, createWriteStream } from 'node:fs';
-import { mkdir, rename, stat, unlink, writeFile } from 'node:fs/promises';
-import { basename, dirname, extname } from 'node:path';
-import { pipeline } from 'node:stream/promises';
-import { randomBytes, randomUUID } from 'node:crypto';
+import { createReadStream } from 'node:fs';
+import { basename, extname } from 'node:path';
+import { randomUUID } from 'node:crypto';
 import { assertReadableFile, assertWritableFile } from '../core/sandbox.js';
 import { FeishuError } from '../core/errors.js';
+import { buildStructuredCard } from '../core/card-builder.js';
 import {
-  buildMarkdownCard,
-  buildPostMarkdownContent,
-  extractInteractiveCardText,
   extractMessageContent,
   normalizeMentions,
   readStreamToBuffer,
   sanitizeCardMarkdown,
   sniffImageMediaType,
-  stripCardImagePlaceholders,
 } from '../core/message-codec.js';
 import {
   assertNotControlSession,
   assertWriteAllowed,
+  coreIdentityCacheKey,
+  DEFAULT_FEISHU_TOOL_OUTPUT,
   defineFeishuTool,
   MAX_SEND_TEXT_LENGTH,
   renderToolResult,
   resolveActionIdentity,
   resolveErrorIdentity,
   resolveToolEnv,
+  writeStreamOrDataAtomic,
 } from './contract.js';
 
 export { normalizeMentions, sanitizeCardMarkdown, sniffImageMediaType };
 
 const MAX_IMAGE_BYTES = 10 * 1024 * 1024;
 const MAX_FILE_BYTES = 30 * 1024 * 1024;
+const MAX_P2P_CHAT_CACHE = 200;
+const MAX_MEMBER_SEARCH_PAGES = 5;
+const p2pChatCacheByCore = new WeakMap();
+
+const IM_TOOL_OUTPUT = Object.freeze({
+  schema: DEFAULT_FEISHU_TOOL_OUTPUT.schema,
+  render(args, value) {
+    if (args?.concise === true && value && typeof value === 'object' && Array.isArray(value.items)) {
+      const { summary, items, ...meta } = value;
+      const parts = [];
+      if (typeof summary === 'string' && summary) parts.push(summary);
+      parts.push(JSON.stringify({ ...meta, count: items.length }));
+      return [{ type: 'text', text: parts.join('\n') }];
+    }
+    return DEFAULT_FEISHU_TOOL_OUTPUT.render(args, value);
+  },
+});
 
 const FILE_TYPE_MAP = Object.freeze({
   '.opus': 'opus',
@@ -63,28 +80,23 @@ const FILE_TYPE_MAP = Object.freeze({
 
 const READ_ACTIONS = new Set(['chats', 'members', 'search', 'history', 'get', 'read_image']);
 
-function sanitizeCardTree(node) {
-  if (!node || typeof node !== 'object') return;
-  if (Array.isArray(node)) {
-    for (const item of node) sanitizeCardTree(item);
-    return;
+function buildCardPayload(args) {
+  const text = typeof args.content === 'string' ? args.content : '';
+  if (text.length > MAX_SEND_TEXT_LENGTH) {
+    throw new FeishuError({ type: 'validation', subtype: 'text_too_long', message: `消息超过 ${MAX_SEND_TEXT_LENGTH} 字符上限` });
   }
-  if (node.tag === 'markdown' && typeof node.content === 'string') {
-    node.content = sanitizeCardMarkdown(normalizeMentions(node.content));
-  }
-  if (node.body && typeof node.body === 'object') sanitizeCardTree(node.body);
-  if (Array.isArray(node.elements)) sanitizeCardTree(node.elements);
-  if (Array.isArray(node.columns)) sanitizeCardTree(node.columns);
-}
-
-function buildCardPayload(content, { title = '', color = 'blue' } = {}) {
-  if (content && typeof content === 'object') {
-    const clone = structuredClone(content);
-    sanitizeCardTree(clone);
-    return { cardObj: clone, contentJson: JSON.stringify(clone) };
-  }
-  const cardObj = buildMarkdownCard(String(content ?? ''), { title, color });
-  return { cardObj, contentJson: JSON.stringify(cardObj) };
+  return buildStructuredCard({
+    content: text,
+    title: args.title,
+    subtitle: args.subtitle,
+    tone: args.tone,
+    tags: args.tags,
+    fields: args.fields,
+    table: args.table,
+    details: args.details,
+    footer: args.footer,
+    widthMode: args.widthMode,
+  });
 }
 
 export function isAvatarAutoTurnSession(avatarSendTracker, session) {
@@ -95,17 +107,6 @@ export function isAvatarAutoTurnSession(avatarSendTracker, session) {
   return Boolean(avatarSendTracker.isAvatarSession?.(session.id) && !avatarSendTracker.isManualTurn?.(session));
 }
 
-export function isDefinitePreDeliveryReject(err) {
-  return err instanceof FeishuError
-    && (
-      err.type === 'validation'
-      || err.type === 'auth'
-      || err.type === 'permission'
-      || err.type === 'confirmation'
-      || err.subtype === 'business_error'
-    );
-}
-
 export function renderAvatarBlockedResult(check, extra = {}, verb = '操作') {
   const reason = check?.reason || 'owner_takeover';
   const suspendReason = check?.suspendReason;
@@ -114,8 +115,6 @@ export function renderAvatarBlockedResult(check, extra = {}, verb = '操作') {
     summary = `已中止${verb}：暂时无法核验当前分身会话是否被主人接管（限流或网络异常），为避免撞车已拒绝执行，请结束本轮。`;
   } else if (suspendReason === 'manual') {
     summary = `已中止${verb}：当前分身会话已被手动挂起并停止监听，请直接结束本轮。`;
-  } else if (suspendReason === 'owner_initiated') {
-    summary = `已中止${verb}：该私聊由主人主动发起且当前处于挂起状态，请直接结束本轮。`;
   } else {
     summary = `已中止${verb}：检测到主人已亲自接管，该会话分身已自动挂起停止监听，请直接结束本轮。`;
   }
@@ -151,8 +150,42 @@ export async function executeWithAvatarOutboundGuard(avatarSendTracker, session,
   return outcome;
 }
 
+function getP2pChatCache(core) {
+  if (!core || typeof core !== 'object') return null;
+  let cache = p2pChatCacheByCore.get(core);
+  if (!cache) {
+    cache = new Map();
+    p2pChatCacheByCore.set(core, cache);
+  }
+  return cache;
+}
+
+function readCachedP2pChatId(core, openId) {
+  const cache = getP2pChatCache(core);
+  if (!cache || !openId) return '';
+  const key = `${coreIdentityCacheKey(core)}:${openId}`;
+  const hit = cache.get(key);
+  if (!hit) return '';
+  cache.delete(key);
+  cache.set(key, hit);
+  return hit;
+}
+
+function writeCachedP2pChatId(core, openId, chatId) {
+  const cache = getP2pChatCache(core);
+  if (!cache || !openId || !chatId) return;
+  const key = `${coreIdentityCacheKey(core)}:${openId}`;
+  cache.delete(key);
+  cache.set(key, chatId);
+  if (cache.size > MAX_P2P_CHAT_CACHE) {
+    cache.delete(cache.keys().next().value);
+  }
+}
+
 export async function resolveP2pChatIdByOpenId(core, openId, signal) {
   if (!openId) return '';
+  const cached = readCachedP2pChatId(core, openId);
+  if (cached) return cached;
   try {
     const res = await core.client.request({
       method: 'POST',
@@ -161,7 +194,9 @@ export async function resolveP2pChatIdByOpenId(core, openId, signal) {
       identity: 'user',
       signal,
     });
-    return res?.data?.p2p_chats?.[0]?.chat_id ?? '';
+    const chatId = res?.data?.p2p_chats?.[0]?.chat_id ?? '';
+    writeCachedP2pChatId(core, openId, chatId);
+    return chatId;
   } catch {
     return '';
   }
@@ -249,8 +284,11 @@ function formatConciseMessages(items) {
 async function fetchReactionsBatch(core, messageIds, { identity, signal }) {
   const map = new Map();
   if (!messageIds.length) return map;
+  const slices = [];
   for (let i = 0; i < messageIds.length; i += 20) {
-    const slice = messageIds.slice(i, i + 20);
+    slices.push(messageIds.slice(i, i + 20));
+  }
+  const results = await Promise.all(slices.map(async (slice) => {
     try {
       const res = await core.client.request({
         method: 'POST',
@@ -259,58 +297,50 @@ async function fetchReactionsBatch(core, messageIds, { identity, signal }) {
         identity,
         signal,
       });
-      for (const entry of res?.data?.items ?? []) {
-        const counts = new Map();
-        for (const r of entry.reactions ?? []) {
-          const emoji = r?.reaction_type?.emoji_type;
-          if (emoji) counts.set(emoji, (counts.get(emoji) ?? 0) + 1);
-        }
-        if (counts.size) {
-          map.set(entry.message_id, [...counts.entries()].map(([emoji, count]) => ({ emoji, count })));
-        }
+      return res?.data?.items ?? [];
+    } catch (err) {
+      if (signal?.aborted) throw err;
+      return [];
+    }
+  }));
+  for (const entries of results) {
+    for (const entry of entries) {
+      const counts = new Map();
+      for (const r of entry.reactions ?? []) {
+        const emoji = r?.reaction_type?.emoji_type;
+        if (emoji) counts.set(emoji, (counts.get(emoji) ?? 0) + 1);
       }
-    } catch {}
+      if (counts.size) {
+        map.set(entry.message_id, [...counts.entries()].map(([emoji, count]) => ({ emoji, count })));
+      }
+    }
   }
   return map;
 }
 
-async function consumeStreamToBuffer(stream, maxBytes) {
-  const chunks = [];
-  let total = 0;
-  for await (const chunk of stream) {
-    const buf = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk);
-    total += buf.length;
-    if (maxBytes && total > maxBytes) {
-      throw new FeishuError({
-        type: 'validation',
-        subtype: 'file_too_large',
-        message: `资源大小超过限制 (${maxBytes} 字节)`,
-      });
-    }
-    chunks.push(buf);
-  }
-  return Buffer.concat(chunks);
-}
-
-async function writeStreamAtomic(readable, destPath) {
-  await mkdir(dirname(destPath), { recursive: true });
-  const tmp = `${destPath}.${process.pid}.${randomBytes(4).toString('hex')}.tmp`;
+async function fetchChatNamesMap(core, chatIds, { identity, signal }) {
+  if (!chatIds.length) return new Map();
   try {
-    if (Buffer.isBuffer(readable)) await writeFile(tmp, readable);
-    else await pipeline(readable, createWriteStream(tmp));
-    await rename(tmp, destPath);
-    return (await stat(destPath)).size;
+    const chatRes = await core.client.request({
+      method: 'POST',
+      path: '/open-apis/im/v1/chats/batch_query',
+      data: { chat_ids: chatIds },
+      identity,
+      signal,
+    });
+    return new Map((chatRes?.data?.items ?? []).map((c) => [c.chat_id, c.name ?? '']));
   } catch (err) {
-    await unlink(tmp).catch(() => undefined);
-    throw err;
+    if (signal?.aborted) throw err;
+    return new Map();
   }
 }
 
-export function createImTool({ core, harness = null, avatarSendTracker = null, isControlAgent = null }) {
+export function createImTool({ core, harness = null, avatarSendTracker = null, adminNotifier = null, isControlAgent = null }) {
   return defineFeishuTool({
     name: 'feishu_im',
-    description: '统一飞书消息与群聊工具：支持发消息/回复/撤回/表情（send/recall/react/unreact）、服务端搜消息（search）、拉群/话题/单聊历史（history）、精查单条（get）、搜群与群成员（chats/members）、看消息原图与下载附件（read_image/download_file）。默认以个人用户身份（user）调用；显式传 identity="bot" 且省略目标时，send 自动发往管理员私信。只读会话自动拦截写操作。',
+    description: '统一飞书消息与群聊工具：支持发消息/回复/转交管理员/撤回/表情（send/handover/recall/react/unreact）、服务端搜消息（search）、拉群/话题/单聊历史（history）、精查单条（get）、搜群与群成员（chats/members）、看消息原图与下载附件（read_image/download_file）。默认以个人用户身份（user）调用；显式传 identity="bot" 且省略目标时，send 自动发往管理员私信；handover 通过机器人向管理员私信发送带「按建议回复 / 切入会话 / 挂起接管」按钮的转交卡。只读会话自动拦截写操作。',
     timeoutMs: 60_000,
+    output: IM_TOOL_OUTPUT,
     isConcurrencySafe: (args) => READ_ACTIONS.has(args?.action),
     beforeExecute: (_args, context) => assertNotControlSession(context, {
       isControlAgent,
@@ -328,7 +358,9 @@ export function createImTool({ core, harness = null, avatarSendTracker = null, i
     errorContext: (args) => ({
       brand: core.configStore.app?.brand,
       appId: core.configStore.app?.appId,
-      identity: resolveErrorIdentity(args?.identity, { requireUser: args?.action === 'search' }),
+      identity: args?.action === 'handover'
+        ? 'bot'
+        : resolveErrorIdentity(args?.identity, { requireUser: args?.action === 'search' }),
     }),
     parameters: {
       type: 'object',
@@ -337,7 +369,7 @@ export function createImTool({ core, harness = null, avatarSendTracker = null, i
         identity: { type: 'string', enum: ['auto', 'bot', 'user'], default: 'auto', description: '调用身份：auto（默认 user 个人授权，未授权直接报错不静默降级）/ user / bot（向管理员发机器人通知或读取机器人私信消息资源时显式传入）。' },
         action: {
           type: 'string',
-          enum: ['send', 'recall', 'react', 'unreact', 'search', 'history', 'get', 'chats', 'members', 'read_image', 'download_file'],
+          enum: ['send', 'handover', 'recall', 'react', 'unreact', 'search', 'history', 'get', 'chats', 'members', 'read_image', 'download_file'],
           description: 'IM 操作类型。',
         },
         // Target & message identifiers
@@ -349,12 +381,51 @@ export function createImTool({ core, harness = null, avatarSendTracker = null, i
         messageId: { type: 'string', description: '消息 message_id（get/recall/react/unreact/read_image/download_file 使用）。' },
         replyToMessageId: { type: 'string', description: '回复目标消息 message_id（send 时使用）。' },
         replyInThread: { type: 'boolean', description: 'send 时是否以话题形式回复。' },
-        // Send options
-        format: { type: 'string', enum: ['card', 'text', 'image', 'file'], default: 'card', description: 'send 格式，默认 card。仅传 Markdown content 时，由工具生成 Card 2.0，飞书拒绝后可降级为 post 富文本。传入自定义 card 时，飞书拒绝后直接返回错误。纯文本或附件用 text / image / file。' },
-        content: { type: 'string', description: 'send 消息文本/Markdown 内容（format=card 时自动渲染为卡片 Markdown）。' },
-        title: { type: 'string', description: '可选卡片标题（format=card 时使用）。' },
-        card: { type: 'object', additionalProperties: true, description: '可选完整 Card 2.0 JSON 对象（format=card 时优先使用）。按官方组件定义填写字段。默认用普通宽度，仅当默认宽度会让应保持在一行的内容换行时，才设 config.width_mode="fill"。' },
-        cardColor: { type: 'string', description: '快捷卡片头部配色（blue/green/orange/red/grey）。' },
+        // Send options (all text replies strictly use Card JSON 2.0)
+        format: { type: 'string', enum: ['card', 'image', 'file'], default: 'card', description: 'send 格式，默认 card。所有文字消息一律发送 Card 2.0（不支持纯文本 text，不静默降级 post）。本地图片/文件传 image / file。' },
+        content: { type: 'string', description: '卡片主正文 / 结论 Markdown（简短 1–3 句答复只传此项即可，无需加 title）。' },
+        title: { type: 'string', description: '可选卡片短标题（结论卡、进度同步、对比卡、转交卡使用；简短答复建议留空）。' },
+        subtitle: { type: 'string', description: '可选卡片副标题（简短摘要，需配合 title 使用）。' },
+        tone: { type: 'string', enum: ['neutral', 'info', 'success', 'warning', 'danger'], description: '可选顶栏语义配色（neutral 灰 / info 蓝[默认] / success 绿 / warning 橙 / danger 红，需配合 title）。' },
+        tags: { type: 'array', items: { type: 'string' }, description: '可选顶栏短状态标签（最多 3 个，需配合 title）。' },
+        fields: {
+          type: 'array',
+          items: {
+            type: 'object',
+            additionalProperties: false,
+            properties: { label: { type: 'string' }, value: { type: 'string' } },
+            required: ['label', 'value'],
+          },
+          description: '可选关键信息项（最多 12 项），自动按 2 列等权灰底分栏排版。',
+        },
+        table: {
+          type: 'object',
+          additionalProperties: false,
+          properties: {
+            columns: { type: 'array', items: { type: 'string' }, description: '列名数组（1–6 列，建议 ≤4 列）。' },
+            rows: { type: 'array', items: { type: 'array', items: { type: 'string' } }, description: '二维行数据（1–30 行），按 columns 顺序填写单元格文本/Markdown。' },
+            pageSize: { type: 'integer', description: '单页显示行数（1–20）。' },
+          },
+          required: ['columns', 'rows'],
+          description: '可选结构化表格（置于根层级，≥4 列自动宽屏）。',
+        },
+        details: {
+          type: 'array',
+          items: {
+            type: 'object',
+            additionalProperties: false,
+            properties: {
+              title: { type: 'string' },
+              content: { type: 'string' },
+              expanded: { type: 'boolean', default: false },
+            },
+            required: ['title', 'content'],
+          },
+          description: '可选折叠面板数组（最多 6 个，默认收起），收纳日志、排查过程与核验细节。',
+        },
+        footer: { type: 'string', description: '可选底部灰字备注或链接行（Markdown）。' },
+        suggestedReply: { type: 'string', description: '可选建议回复正文（handover 时使用；管理员可在飞书私信转交卡中一键以你的身份发出）。' },
+        widthMode: { type: 'string', enum: ['default', 'compact', 'fill'], description: '可选卡片宽度（default 最大 600px / compact 紧凑 400px / fill 撑满；不传时 ≥4 列表格自动 fill）。' },
         filePath: { type: 'string', description: '本地图片/文件路径（send 且 format=image/file 时必填）。' },
         fileName: { type: 'string', description: '上传文件展示名称。' },
         idempotencyKey: { type: 'string', description: '可选幂等 uuid（50 字符以内）。' },
@@ -385,12 +456,10 @@ export function createImTool({ core, harness = null, avatarSendTracker = null, i
         assertWriteAllowed(env, 'feishu_im.send');
         const identity = resolveActionIdentity(core, args.identity, { defaultIdentity: 'user' });
         const format = args.format ?? 'card';
-        const text = String(args.content ?? '');
         const target = args.replyToMessageId ? null : resolveReceiveTarget(args, { core, identity });
 
         let msgType;
         let payloadContent;
-        let cardObj = null;
         let uploadedImageKey = '';
         let uploadedFileKey = '';
 
@@ -399,33 +468,22 @@ export function createImTool({ core, harness = null, avatarSendTracker = null, i
           if (!args.filePath) throw new FeishuError({ type: 'validation', subtype: 'missing_param', message: '发送图片必须提供 filePath' });
         } else if (format === 'file') {
           if (!args.filePath) throw new FeishuError({ type: 'validation', subtype: 'missing_param', message: '发送文件必须提供 filePath' });
-        } else if (format === 'text') {
-          if (!text.trim()) throw new FeishuError({ type: 'validation', subtype: 'missing_param', message: '消息内容不能为空' });
-          if (text.length > MAX_SEND_TEXT_LENGTH) {
-            throw new FeishuError({ type: 'validation', subtype: 'text_too_long', message: `文本超过 ${MAX_SEND_TEXT_LENGTH} 字符上限` });
-          }
-          msgType = 'text';
-          payloadContent = JSON.stringify({ text: normalizeMentions(text) });
-        } else {
-          const card = args.card;
-          if (!card && !text.trim()) {
-            throw new FeishuError({ type: 'validation', subtype: 'missing_param', message: '发送消息必须提供 card 或 content' });
-          }
-          if (text.length > MAX_SEND_TEXT_LENGTH) {
-            throw new FeishuError({ type: 'validation', subtype: 'text_too_long', message: `消息超过 ${MAX_SEND_TEXT_LENGTH} 字符上限` });
-          }
+        } else if (format === 'card') {
           msgType = 'interactive';
-          const built = buildCardPayload(card ?? normalizeMentions(text), {
-            title: args.title, color: args.cardColor,
+          payloadContent = buildCardPayload(args).contentJson;
+        } else {
+          throw new FeishuError({
+            type: 'validation',
+            subtype: 'invalid_enum',
+            message: `不支持的发送格式 "${format}"；文字消息请使用默认 Card 2.0（format="card"），媒体请使用 image / file。`,
           });
-          cardObj = built.cardObj;
-          payloadContent = built.contentJson;
         }
 
         const session = context?.agent?.session;
         const isAvatarSession = Boolean(avatarSendTracker?.isAvatarSession?.(session?.id));
         const isAvatarAutoTurn = isAvatarAutoTurnSession(avatarSendTracker, session);
         const sourceChatId = isAvatarSession ? (avatarSendTracker.chatIdForSession?.(session.id) || '') : '';
+        const trackSelfSend = Boolean(avatarSendTracker) && identity === 'user';
 
         // Fast in-memory check before any target lookup or media upload when source chat is already suspended.
         if (isAvatarAutoTurn && typeof avatarSendTracker?.guardAvatarOutbound === 'function') {
@@ -438,17 +496,27 @@ export function createImTool({ core, harness = null, avatarSendTracker = null, i
           }
         }
 
+        // Validate local readable file before target lookup / network preflight to fail fast with zero HTTP calls.
+        let checkedMedia = null;
+        if (format === 'image' || format === 'file') {
+          checkedMedia = await assertReadableFile(args.filePath, {
+            workspaceDir: env.cwd || null,
+            sandboxMode: env.sandboxMode,
+            maxBytes: format === 'image' ? MAX_IMAGE_BYTES : MAX_FILE_BYTES,
+          });
+        }
+
         let targetChatId = '';
         if (args.chatId) {
           targetChatId = args.chatId;
         } else if (args.replyToMessageId) {
           targetChatId = sourceChatId;
-        } else if (isAvatarSession && identity === 'user' && args.openId) {
+        } else if (trackSelfSend && args.openId && (isAvatarSession || avatarSendTracker.isEnabled !== false)) {
           targetChatId = await resolveP2pChatIdByOpenId(core, args.openId, env.signal);
         }
 
         // Guard BEFORE uploading image/file (never waste up to 30MB uploads on a suspended chat).
-        if ((format === 'image' || format === 'file') && isAvatarAutoTurn && typeof avatarSendTracker?.guardAvatarOutbound === 'function') {
+        if (checkedMedia && isAvatarAutoTurn && typeof avatarSendTracker?.guardAvatarOutbound === 'function') {
           const preCheck = await avatarSendTracker.guardAvatarOutbound(session, { targetChatId, preflight: true });
           if (preCheck && preCheck.allowed === false) {
             return renderAvatarBlockedResult(preCheck, { action: 'send' }, '发送');
@@ -457,13 +525,8 @@ export function createImTool({ core, harness = null, avatarSendTracker = null, i
 
         // Upload media outside `beginSelfSend` so poller is not blinded during slow uploads.
         if (format === 'image') {
-          const checked = await assertReadableFile(args.filePath, {
-            workspaceDir: env.cwd || null,
-            sandboxMode: env.sandboxMode,
-            maxBytes: MAX_IMAGE_BYTES,
-          });
           const uploaded = await core.client.call(
-            (sdk, opt) => sdk.im.v1.image.create({ data: { image_type: 'message', image: createReadStream(checked.path) } }, opt),
+            (sdk, opt) => sdk.im.v1.image.create({ data: { image_type: 'message', image: createReadStream(checkedMedia.path) } }, opt),
             { identity, signal: env.signal },
           );
           uploadedImageKey = uploaded?.data?.image_key ?? uploaded?.image_key ?? '';
@@ -471,16 +534,11 @@ export function createImTool({ core, harness = null, avatarSendTracker = null, i
           msgType = 'image';
           payloadContent = JSON.stringify({ image_key: uploadedImageKey });
         } else if (format === 'file') {
-          const checked = await assertReadableFile(args.filePath, {
-            workspaceDir: env.cwd || null,
-            sandboxMode: env.sandboxMode,
-            maxBytes: MAX_FILE_BYTES,
-          });
-          const uploadName = args.fileName || basename(checked.path);
+          const uploadName = args.fileName || basename(checkedMedia.path);
           const fileType = FILE_TYPE_MAP[extname(uploadName).toLowerCase()] ?? 'stream';
           const uploaded = await core.client.call(
             (sdk, opt) => sdk.im.v1.file.create({
-              data: { file_type: fileType, file_name: uploadName, file: createReadStream(checked.path) },
+              data: { file_type: fileType, file_name: uploadName, file: createReadStream(checkedMedia.path) },
             }, opt),
             { identity, signal: env.signal },
           );
@@ -492,54 +550,10 @@ export function createImTool({ core, harness = null, avatarSendTracker = null, i
 
         const explicitKey = typeof args.idempotencyKey === 'string' ? args.idempotencyKey.trim() : '';
         const baseUuid = explicitKey ? explicitKey.slice(0, 50) : randomUUID();
-        const fallbackUuid = explicitKey ? baseUuid : `${baseUuid.slice(0, 45)}-post`;
 
-        const buildAmbiguousPayload = (elapsedMs, activeMsgType) => {
-          if (activeMsgType === 'image') {
-            return { elapsedMs, msgType: 'image', imageKey: uploadedImageKey, text: '' };
-          }
-          if (activeMsgType === 'file') {
-            return { elapsedMs, msgType: 'file', fileKey: uploadedFileKey, text: '' };
-          }
-          if (activeMsgType === 'text') {
-            return { elapsedMs, msgType: 'text', text: normalizeMentions(text).trim() };
-          }
-          if (activeMsgType === 'interactive' && args.card) {
-            const cardImageKeys = [];
-            const rawCardText = extractInteractiveCardText(cardObj, '', 1200, {
-              imageKeys: cardImageKeys,
-              includeKeys: false,
-            });
-            const dedupImageKeys = [...new Set(cardImageKeys)];
-            const cleanText = stripCardImagePlaceholders(rawCardText);
-            return {
-              elapsedMs,
-              msgType: 'interactive',
-              text: cleanText,
-              ...(dedupImageKeys.length ? { imageKey: dedupImageKeys[0], imageKeys: dedupImageKeys } : {}),
-            };
-          }
-          if (activeMsgType === 'post') {
-            const cleanPost = stripCardImagePlaceholders(normalizeMentions(text));
-            return {
-              elapsedMs,
-              msgType: 'post',
-              text: cleanPost || stripCardImagePlaceholders(args.title),
-            };
-          }
-          const cleanGenerated = stripCardImagePlaceholders(sanitizeCardMarkdown(normalizeMentions(text)));
-          return {
-            elapsedMs,
-            msgType: activeMsgType,
-            text: cleanGenerated || String(args.title ?? '').trim(),
-          };
-        };
-
-        const trackSelfSend = isAvatarSession && identity === 'user';
         const selfSendChatId = trackSelfSend ? targetChatId : '';
 
         const performSend = async () => {
-          const sendStartedAt = Date.now();
           const send = (type, content, reqUuid) => core.client.call(
             (sdk, opt) => {
               const message = { msg_type: type, content, uuid: reqUuid };
@@ -556,42 +570,7 @@ export function createImTool({ core, harness = null, avatarSendTracker = null, i
             { identity, signal: env.signal },
           );
 
-          let res;
-          try {
-            res = await send(msgType, payloadContent, baseUuid);
-          } catch (err) {
-            const canFallbackToPost = msgType === 'interactive'
-              && !args.card
-              && Boolean(text.trim())
-              && err instanceof FeishuError
-              && err.type === 'api'
-              && err.subtype === 'business_error'
-              && (err.code > 0 || err.status === 400);
-            if (!canFallbackToPost) {
-              // On ambiguous transport/timeout failures, Feishu may have delivered the message
-              // without returning `message_id`; record a structured fingerprint so poller won't
-              // misclassify it as manual Owner takeover.
-              if (selfSendChatId && !isDefinitePreDeliveryReject(err)) {
-                avatarSendTracker.recordAmbiguousSelfSend?.(
-                  selfSendChatId,
-                  buildAmbiguousPayload(Date.now() - sendStartedAt, msgType),
-                );
-              }
-              throw err;
-            }
-            msgType = 'post';
-            try {
-              res = await send(msgType, buildPostMarkdownContent(text, args.title), fallbackUuid);
-            } catch (postErr) {
-              if (selfSendChatId && !isDefinitePreDeliveryReject(postErr)) {
-                avatarSendTracker.recordAmbiguousSelfSend?.(
-                  selfSendChatId,
-                  buildAmbiguousPayload(Date.now() - sendStartedAt, 'post'),
-                );
-              }
-              throw postErr;
-            }
-          }
+          const res = await send(msgType, payloadContent, baseUuid);
           const data = res?.data ?? {};
           const sentChatId = data.chat_id || (target?.receive_id_type === 'chat_id' ? target.receive_id : selfSendChatId);
           if (trackSelfSend && data.message_id && sentChatId) {
@@ -602,11 +581,11 @@ export function createImTool({ core, harness = null, avatarSendTracker = null, i
             : `已发送 ${msgType} 消息（message_id=${data.message_id ?? 'unknown'}）`;
           return renderToolResult(
             { ok: true, action: 'send', identity, msgType, messageId: data.message_id, chatId: data.chat_id ?? target?.receive_id, threadId: args.replyToMessageId ? data.thread_id : undefined },
-            msgType === 'post' ? `飞书拒绝了卡片，已改用富文本（post）。${summary}` : summary,
+            summary,
           );
         };
 
-        if (!isAvatarSession) return performSend();
+        if (!isAvatarSession && !trackSelfSend) return performSend();
         return executeWithAvatarOutboundGuard(
           avatarSendTracker,
           session,
@@ -614,6 +593,78 @@ export function createImTool({ core, harness = null, avatarSendTracker = null, i
           { action: 'send' },
           '发送',
           performSend,
+        );
+      }
+
+      if (args.action === 'handover') {
+        assertWriteAllowed(env, 'feishu_im.handover');
+        const content = typeof args.content === 'string' ? args.content.trim() : '';
+        if (!content) {
+          throw new FeishuError({
+            type: 'validation',
+            subtype: 'missing_param',
+            message: 'handover 需要提供 content 说明对方诉求与待确认事项',
+          });
+        }
+        const session = context?.agent?.session;
+        const isAvatarSession = Boolean(avatarSendTracker?.isAvatarSession?.(session?.id));
+        const isAvatarAutoTurn = isAvatarAutoTurnSession(avatarSendTracker, session);
+        const sourceChatId = isAvatarSession ? (avatarSendTracker.chatIdForSession?.(session.id) || '') : '';
+        const originChatId = (typeof args.chatId === 'string' ? args.chatId.trim() : '') || sourceChatId;
+        if (!originChatId) {
+          throw new FeishuError({
+            type: 'validation',
+            subtype: 'missing_param',
+            message: 'handover 需要提供 chatId（分身会话内可省略，默认取当前对话）',
+          });
+        }
+        const suggestedReply = typeof args.suggestedReply === 'string' ? args.suggestedReply.trim() : '';
+        const performHandover = async () => {
+          if (typeof adminNotifier?.sendHandoverCard !== 'function') {
+            throw new FeishuError({
+              type: 'runtime',
+              subtype: 'admin_notifier_offline',
+              message: '当前未挂载机器人管理员通知通道，无法发送交互式转交卡片。',
+              retryable: false,
+            });
+          }
+          const sent = await adminNotifier.sendHandoverCard({
+            chatId: originChatId,
+            sessionId: session?.id || '',
+            title: typeof args.title === 'string' ? args.title.trim() : '',
+            content,
+            fields: Array.isArray(args.fields) ? args.fields : [],
+            suggestedReply,
+          });
+          if (!sent) {
+            throw new FeishuError({
+              type: 'runtime',
+              subtype: 'admin_notifier_offline',
+              message: '机器人遥控通道未在线或未配置管理员，无法发送转交卡片。',
+              retryable: true,
+            });
+          }
+          return renderToolResult(
+            {
+              ok: true,
+              action: 'handover',
+              identity: 'bot',
+              chatId: originChatId,
+              messageId: sent.messageId ?? null,
+              handoverId: sent.handoverId ?? null,
+              hasSuggestedReply: Boolean(suggestedReply),
+            },
+            `已向管理员私信发送交互式转交卡片（chatId=${originChatId}，message_id=${sent.messageId ?? 'unknown'}）`,
+          );
+        };
+        if (!isAvatarSession) return performHandover();
+        return executeWithAvatarOutboundGuard(
+          avatarSendTracker,
+          session,
+          { targetChatId: '', trackSelfSend: false, preflight: isAvatarAutoTurn },
+          { action: 'handover' },
+          '转交',
+          performHandover,
         );
       }
 
@@ -719,7 +770,7 @@ export function createImTool({ core, harness = null, avatarSendTracker = null, i
         });
         const ids = searchRes?.data?.items ?? [];
         if (!ids.length) {
-          return renderToolResult({ ok: true, action: 'search', identity, items: [], hasMore: false });
+          return renderToolResult({ ok: true, action: 'search', identity, items: [], hasMore: false }, '命中 0 条消息');
         }
         const mgetRes = await core.client.request({
           method: 'GET',
@@ -733,28 +784,19 @@ export function createImTool({ core, harness = null, avatarSendTracker = null, i
           signal: env.signal,
         });
         const rawItems = mgetRes?.data?.items ?? [];
-        const reactionsMap = args.includeReactions
-          ? await fetchReactionsBatch(core, rawItems.map((m) => m.message_id).filter(Boolean), { identity, signal: env.signal })
-          : null;
-        const items = rawItems.map((m) => projectMessage(m, reactionsMap));
-
-        const chatIds = [...new Set(items.map((m) => m.chatId).filter(Boolean))];
-        if (chatIds.length) {
-          try {
-            const chatRes = await core.client.request({
-              method: 'POST',
-              path: '/open-apis/im/v1/chats/batch_query',
-              data: { chat_ids: chatIds },
-              identity,
-              signal: env.signal,
-            });
-            const nameById = new Map((chatRes?.data?.items ?? []).map((c) => [c.chat_id, c.name ?? '']));
-            for (const item of items) {
-              const name = nameById.get(item.chatId);
-              if (name) item.chatName = name;
-            }
-          } catch {}
-        }
+        const chatIds = [...new Set(rawItems.map((m) => m?.chat_id).filter(Boolean))];
+        const [reactionsMap, nameById] = await Promise.all([
+          args.includeReactions
+            ? fetchReactionsBatch(core, rawItems.map((m) => m.message_id).filter(Boolean), { identity, signal: env.signal })
+            : null,
+          fetchChatNamesMap(core, chatIds, { identity, signal: env.signal }),
+        ]);
+        const items = rawItems.map((m) => {
+          const projected = projectMessage(m, reactionsMap);
+          const name = nameById.get(projected.chatId);
+          if (name) projected.chatName = name;
+          return projected;
+        });
 
         const out = {
           ok: true,
@@ -774,14 +816,18 @@ export function createImTool({ core, harness = null, avatarSendTracker = null, i
 
         if (!containerId && args.userId) {
           const p2pIdentity = resolveActionIdentity(core, args.identity, { requireUser: true });
-          const p2pRes = await core.client.request({
-            method: 'POST',
-            path: '/open-apis/im/v1/chat_p2p/batch_query',
-            data: { chatter_ids: [args.userId] },
-            identity: p2pIdentity,
-            signal: env.signal,
-          });
-          containerId = p2pRes?.data?.p2p_chats?.[0]?.chat_id ?? '';
+          containerId = readCachedP2pChatId(core, args.userId);
+          if (!containerId) {
+            const p2pRes = await core.client.request({
+              method: 'POST',
+              path: '/open-apis/im/v1/chat_p2p/batch_query',
+              data: { chatter_ids: [args.userId] },
+              identity: p2pIdentity,
+              signal: env.signal,
+            });
+            containerId = p2pRes?.data?.p2p_chats?.[0]?.chat_id ?? '';
+            writeCachedP2pChatId(core, args.userId, containerId);
+          }
           if (!containerId) {
             throw new FeishuError({ type: 'api', subtype: 'p2p_not_found', message: `未找到与用户 ${args.userId} 的单聊会话` });
           }
@@ -905,33 +951,51 @@ export function createImTool({ core, harness = null, avatarSendTracker = null, i
       if (args.action === 'members') {
         if (!args.chatId) throw new FeishuError({ type: 'validation', subtype: 'missing_param', message: 'members 需要提供 chatId' });
         const identity = resolveActionIdentity(core, args.identity, { defaultIdentity: 'user' });
-        const res = await core.client.request({
-          method: 'GET',
-          path: `/open-apis/im/v1/chats/${encodeURIComponent(args.chatId)}/members`,
-          params: {
-            member_id_type: 'open_id',
-            page_size: limit,
-            ...(args.pageToken ? { page_token: args.pageToken } : {}),
-          },
-          identity,
-          signal: env.signal,
-        });
-        let items = (res?.data?.items ?? []).map((m) => ({
-          openId: m.member_id,
-          name: m.name ?? '',
-        }));
-        if (args.query?.trim()) {
-          const q = args.query.trim().toLowerCase();
-          items = items.filter((m) => m.name.toLowerCase().includes(q) || m.openId.toLowerCase().includes(q));
+        const query = args.query?.trim().toLowerCase() ?? '';
+        const maxPages = query ? MAX_MEMBER_SEARCH_PAGES : 1;
+        const pageSize = query ? 50 : limit;
+        const matched = [];
+        let cursor = args.pageToken || '';
+        let hasMore = false;
+
+        for (let page = 0; page < maxPages; page += 1) {
+          const res = await core.client.request({
+            method: 'GET',
+            path: `/open-apis/im/v1/chats/${encodeURIComponent(args.chatId)}/members`,
+            params: {
+              member_id_type: 'open_id',
+              page_size: pageSize,
+              ...(cursor ? { page_token: cursor } : {}),
+            },
+            identity,
+            signal: env.signal,
+          });
+          const batch = (res?.data?.items ?? []).map((m) => ({
+            openId: m.member_id,
+            name: m.name ?? '',
+          }));
+          if (query) {
+            for (const m of batch) {
+              if (m.name.toLowerCase().includes(query) || m.openId.toLowerCase().includes(query)) {
+                matched.push(m);
+              }
+            }
+          } else {
+            matched.push(...batch);
+          }
+          hasMore = Boolean(res?.data?.has_more);
+          cursor = res?.data?.page_token ?? '';
+          if (!hasMore || !cursor || matched.length >= limit) break;
         }
+        const overflow = matched.length > limit;
         return renderToolResult({
           ok: true,
           action: 'members',
           identity,
           chatId: args.chatId,
-          items,
-          hasMore: Boolean(res?.data?.has_more),
-          ...(res?.data?.page_token ? { pageToken: res.data.page_token } : {}),
+          items: overflow ? matched.slice(0, limit) : matched,
+          hasMore: overflow || hasMore,
+          ...(cursor ? { pageToken: cursor } : {}),
         });
       }
 
@@ -939,11 +1003,20 @@ export function createImTool({ core, harness = null, avatarSendTracker = null, i
         if (!args.messageId || !args.fileKey) {
           throw new FeishuError({ type: 'validation', subtype: 'missing_param', message: `${args.action} 需要 messageId 与 fileKey` });
         }
-        if (args.action === 'download_file' && env.sandboxMode !== 'read-only') {
+        let checkedDest = null;
+        if (args.action === 'download_file') {
           const dlCheck = await avatarSendTracker?.guardAvatarOutbound?.(context?.agent?.session, { preflight: false });
           if (dlCheck && dlCheck.allowed === false) {
             return renderAvatarBlockedResult(dlCheck, { action: 'download_file' }, '下载');
           }
+          if (!args.savePath) {
+            throw new FeishuError({ type: 'validation', subtype: 'missing_param', message: 'download_file 需要提供 savePath' });
+          }
+          checkedDest = await assertWritableFile(args.savePath, {
+            workspaceDir: env.cwd || null,
+            sandboxMode: env.sandboxMode,
+            noOverwrite: true,
+          });
         }
         const identity = resolveActionIdentity(core, args.identity, { defaultIdentity: 'user' });
         const type = args.action === 'read_image' ? 'image' : 'file';
@@ -962,9 +1035,23 @@ export function createImTool({ core, harness = null, avatarSendTracker = null, i
         }
 
         if (args.action === 'read_image') {
-          const buf = Buffer.isBuffer(streamOrBuf)
-            ? streamOrBuf
-            : await consumeStreamToBuffer(streamOrBuf, MAX_IMAGE_BYTES);
+          let buf;
+          try {
+            buf = await readStreamToBuffer(streamOrBuf, MAX_IMAGE_BYTES);
+          } catch (err) {
+            if (err?.message?.includes('上限')) {
+              throw new FeishuError({
+                type: 'validation',
+                subtype: 'file_too_large',
+                message: `资源大小超过限制 (${MAX_IMAGE_BYTES} 字节)`,
+                cause: err,
+              });
+            }
+            throw err;
+          }
+          if (!buf) {
+            throw new FeishuError({ type: 'api', subtype: 'empty_resource', message: '飞书未返回有效的媒体流' });
+          }
           const mediaType = sniffImageMediaType(buf);
           if (!mediaType) {
             throw new FeishuError({ type: 'validation', subtype: 'unsupported_image', message: '不支持的图片二进制格式' });
@@ -999,18 +1086,10 @@ export function createImTool({ core, harness = null, avatarSendTracker = null, i
           });
         }
 
-        if (!args.savePath) {
-          throw new FeishuError({ type: 'validation', subtype: 'missing_param', message: 'download_file 需要提供 savePath' });
-        }
-        const checked = await assertWritableFile(args.savePath, {
-          workspaceDir: env.cwd || null,
-          sandboxMode: env.sandboxMode,
-          noOverwrite: true,
-        });
-        const bytes = await writeStreamAtomic(streamOrBuf, checked.path);
+        const bytes = await writeStreamOrDataAtomic(streamOrBuf, checkedDest.path);
         return renderToolResult(
-          { ok: true, action: 'download_file', identity, messageId: args.messageId, fileKey: args.fileKey, path: checked.path, bytes },
-          `已下载附件到 ${checked.path}（${bytes} 字节）`,
+          { ok: true, action: 'download_file', identity, messageId: args.messageId, fileKey: args.fileKey, path: checkedDest.path, bytes },
+          `已下载附件到 ${checkedDest.path}（${bytes} 字节）`,
         );
       }
     },

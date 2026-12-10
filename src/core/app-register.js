@@ -16,6 +16,8 @@ export class AppRegistrationService {
   #onRegistered;
   #logger;
   #current = null;
+  #seq = 0;
+  #disposed = false;
 
   constructor({
     configStore,
@@ -59,6 +61,7 @@ export class AppRegistrationService {
   }
 
   cancel() {
+    this.#seq += 1;
     if (!this.#current) return { state: 'idle' };
     this.#current.controller.abort();
     if (this.#current.state === 'pending') {
@@ -80,8 +83,13 @@ export class AppRegistrationService {
     createOnly = false,
     appPreset = null,
   } = {}) {
+    if (this.#disposed) {
+      throw Object.assign(new Error('App registration service has been disposed'), { name: 'AbortError' });
+    }
+    const seq = ++this.#seq;
     if (this.#current?.state === 'pending') {
       this.#current.controller.abort();
+      this.#current.state = 'cancelled';
     }
 
     const usePlatformDefault = preset === SCOPE_PRESETS.QUICK && !(Array.isArray(domains) && domains.length > 0);
@@ -91,6 +99,9 @@ export class AppRegistrationService {
         brand,
         fetchImpl: this.#fetchImpl,
       });
+    if (this.#disposed || this.#seq !== seq) {
+      throw Object.assign(new Error('App registration request cancelled or superseded'), { name: 'AbortError' });
+    }
     const addons = usePlatformDefault
       ? null
       : buildRegisterAddons({ preset, domains, includeSendAsUser, catalog });
@@ -138,6 +149,25 @@ export class AppRegistrationService {
       rejectQr = rej;
     });
     let qrSettled = false;
+    const onAbortBeforeQr = () => {
+      if (!qrSettled) {
+        qrSettled = true;
+        rejectQr(Object.assign(new Error('App registration cancelled'), { name: 'AbortError' }));
+      }
+    };
+    controller.signal.addEventListener('abort', onAbortBeforeQr, { once: true });
+    const settleQrResolve = () => {
+      if (qrSettled) return;
+      qrSettled = true;
+      controller.signal.removeEventListener('abort', onAbortBeforeQr);
+      resolveQr();
+    };
+    const settleQrReject = (err) => {
+      if (qrSettled) return;
+      qrSettled = true;
+      controller.signal.removeEventListener('abort', onAbortBeforeQr);
+      rejectQr(err);
+    };
 
     const runPromise = Promise.resolve().then(() => this.#registerAppImpl({
       domain: ep.accountsDomain,
@@ -148,22 +178,27 @@ export class AppRegistrationService {
       ...(appId ? { appId } : {}),
       ...(createOnly ? { createOnly: true } : {}),
       onQRCodeReady: (info) => {
+        if (session.controller.signal.aborted || this.#disposed || this.#current !== session) return;
         session.qrUrl = info.url;
         session.expireAt = Date.now() + ((info.expireIn ?? 600) * 1000);
         session.statusHint = 'waiting_scan';
         Promise.resolve(this.#qrCodeImpl(info.url))
           .then((dataUrl) => {
-            session.qrDataUrl = dataUrl;
-            if (!qrSettled) {
-              qrSettled = true;
-              resolveQr();
+            if (session.controller.signal.aborted || this.#disposed || this.#current !== session) {
+              settleQrReject(Object.assign(new Error('App registration cancelled'), { name: 'AbortError' }));
+              return;
             }
+            session.qrDataUrl = dataUrl;
+            settleQrResolve();
           })
           .catch((err) => {
-            if (!qrSettled) {
-              qrSettled = true;
-              rejectQr(err);
+            if (!session.controller.signal.aborted) {
+              session.state = 'failed';
+              session.error = err?.message || String(err);
             }
+            controller.signal.removeEventListener('abort', onAbortBeforeQr);
+            session.controller.abort();
+            settleQrReject(err);
           });
       },
       onStatusChange: (info) => {
@@ -173,7 +208,7 @@ export class AppRegistrationService {
 
     runPromise
       .then(async (result) => {
-        if (session.controller.signal.aborted) return;
+        if (session.controller.signal.aborted || this.#disposed || this.#current !== session) return;
         const resolvedBrand = normalizeBrand(result?.user_info?.tenant_brand ?? brand);
         const existing = this.#configStore.app;
         const rawAdmin = result?.user_info?.open_id ?? result?.user_info?.openId ?? '';
@@ -191,6 +226,7 @@ export class AppRegistrationService {
           },
           { appSecret: result.client_secret },
         );
+        if (session.controller.signal.aborted || this.#disposed || this.#current !== session) return;
         session.resultAppId = saved.appId;
         session.brand = saved.brand;
         session.state = 'succeeded';
@@ -201,17 +237,14 @@ export class AppRegistrationService {
       })
       .catch((err) => {
         if (session.controller.signal.aborted) {
-          session.state = 'cancelled';
+          if (session.state !== 'failed') session.state = 'cancelled';
         } else {
           session.state = 'failed';
           session.error = err?.message
             || (err?.description ? `${err.code ? `[${err.code}] ` : ''}${err.description}` : String(err));
           this.#logger.warn?.('[feishu-im] app registration failed:', session.error);
         }
-        if (!qrSettled) {
-          qrSettled = true;
-          rejectQr(err);
-        }
+        settleQrReject(err);
       });
 
     await qrReady;
@@ -219,6 +252,7 @@ export class AppRegistrationService {
   }
 
   dispose() {
+    this.#disposed = true;
     this.cancel();
   }
 }

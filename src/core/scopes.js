@@ -19,18 +19,7 @@ const REMOTE_CACHE_TTL_MS = 60 * 60 * 1_000;
 export const SCOPE_PRESETS = Object.freeze({
   QUICK: 'quick',
   ALL: 'all',
-  CORE: 'core',
-  MIN: 'min',
 });
-
-export const CORE_DOMAINS = Object.freeze([
-  'im', 'docs', 'drive', 'wiki', 'markdown', 'contact',
-  'application', 'base', 'sheets', 'calendar', 'task',
-]);
-
-export const MIN_DOMAINS = Object.freeze([
-  'im', 'docs', 'drive', 'wiki', 'markdown', 'contact',
-]);
 
 /** Minimal 9 tenant scopes required for the single-admin P2P Bot remote bridge. */
 export const BOT_MINIMAL_TENANT_SCOPES = Object.freeze([
@@ -170,11 +159,8 @@ export function resolveDomainsForPreset({ preset = SCOPE_PRESETS.ALL, domains = 
   if (Array.isArray(domains) && domains.length > 0) {
     return [...new Set(domains.filter((d) => Object.hasOwn(catalog.domains, d)))].sort();
   }
-  if (preset === SCOPE_PRESETS.CORE) {
-    return CORE_DOMAINS.filter((d) => Object.hasOwn(catalog.domains, d));
-  }
-  if (preset === SCOPE_PRESETS.MIN) {
-    return MIN_DOMAINS.filter((d) => Object.hasOwn(catalog.domains, d));
+  if (preset === SCOPE_PRESETS.QUICK) {
+    return [];
   }
   return available.sort();
 }
@@ -185,12 +171,16 @@ export function resolveDomainsForPreset({ preset = SCOPE_PRESETS.ALL, domains = 
 export function buildRegisterAddons({
   preset = SCOPE_PRESETS.ALL,
   domains = null,
-  includeSendAsUser = true,
+  includeSendAsUser = undefined,
   extraTenantScopes = [],
   extraUserScopes = [],
   catalog = loadOfflineScopesSnapshot(),
 } = {}) {
-  const pickedDomains = resolveDomainsForPreset({ preset, domains, catalog });
+  const hasDomains = Array.isArray(domains) && domains.length > 0;
+  const isPureIncremental = preset == null && !hasDomains;
+  const effectiveIncludeSendAsUser = includeSendAsUser === undefined ? !isPureIncremental : Boolean(includeSendAsUser);
+  const explicitExtraSendAsUser = extraUserScopes.includes(SENSITIVE_USER_SCOPE);
+  const pickedDomains = isPureIncremental ? [] : resolveDomainsForPreset({ preset, domains, catalog });
   // Bot (Tenant) manifest stays strictly minimal (9 core P2P bridge scopes); all 21-domain
   // business capabilities execute under User (UAT) identity.
   const tenantSet = new Set([...BOT_MINIMAL_TENANT_SCOPES, ...extraTenantScopes]);
@@ -202,7 +192,7 @@ export function buildRegisterAddons({
     for (const s of info.u) userSet.add(s);
   }
 
-  if (includeSendAsUser) {
+  if (effectiveIncludeSendAsUser || explicitExtraSendAsUser) {
     userSet.add(SENSITIVE_USER_SCOPE);
   } else {
     userSet.delete(SENSITIVE_USER_SCOPE);
@@ -231,12 +221,16 @@ export function buildRegisterAddons({
 export function buildUserScopeString({
   preset = SCOPE_PRESETS.ALL,
   domains = null,
-  includeSendAsUser = true,
+  includeSendAsUser = undefined,
   extraScopes = [],
   catalog = loadOfflineScopesSnapshot(),
 } = {}) {
+  const hasDomains = Array.isArray(domains) && domains.length > 0;
+  const isPureIncremental = preset == null && !hasDomains;
+  const effectiveIncludeSendAsUser = includeSendAsUser === undefined ? !isPureIncremental : Boolean(includeSendAsUser);
+  const explicitExtraSendAsUser = extraScopes.includes(SENSITIVE_USER_SCOPE);
   const set = new Set([...PLUGIN_EXTRA_USER_SCOPES, ...extraScopes]);
-  if (domains !== null || preset !== null) {
+  if (!isPureIncremental) {
     const picked = resolveDomainsForPreset({ preset: preset ?? SCOPE_PRESETS.ALL, domains, catalog });
     for (const dom of picked) {
       const info = catalog.domains[dom];
@@ -244,7 +238,7 @@ export function buildUserScopeString({
       for (const s of info.u) set.add(s);
     }
   }
-  if (includeSendAsUser) set.add(SENSITIVE_USER_SCOPE);
+  if (effectiveIncludeSendAsUser || explicitExtraSendAsUser) set.add(SENSITIVE_USER_SCOPE);
   else set.delete(SENSITIVE_USER_SCOPE);
   return [...set].sort().join(' ');
 }
@@ -292,7 +286,7 @@ export function buildScopeApplyUrl({ brand = 'feishu', appId, scopes = [] }) {
 /**
  * Build incremental missing-scope addons routed to tenant or user side.
  */
-export function buildMissingScopeAddons({ identity = 'bot', missingScopes = [] }) {
+export function buildMissingScopeAddons({ identity = 'user', missingScopes = [] }) {
   const clean = [...new Set(missingScopes.filter((s) => typeof s === 'string' && s.trim()))].sort();
   return {
     scopes: {

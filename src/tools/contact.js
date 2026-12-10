@@ -1,12 +1,12 @@
 /**
  * Layer 2 · `feishu_contact` — Contact & directory lookup tool.
  *
- * Actions (all read-only):
- * - `search`:      POST /open-apis/contact/v3/users/search (user-only, unpacks meta_data/display_info)
- * - `lookup`:      POST /open-apis/contact/v3/users/batch_get_id (email/mobile -> open_id, bot or user)
- * - `get`:         GET  /open-apis/contact/v3/users/:userId (bot or user)
- * - `me`:          GET  /open-apis/authen/v1/user_info (user-only)
- * - `departments`: POST /open-apis/contact/v3/departments/search (user-only)
+ * Actions (all read-only, user-only):
+ * - `search`:      POST /open-apis/contact/v3/users/search (unpacks meta_data/display_info)
+ * - `lookup`:      POST /open-apis/contact/v3/users/batch_get_id (email/mobile -> open_id)
+ * - `get`:         GET  /open-apis/contact/v3/users/:userId
+ * - `me`:          GET  /open-apis/authen/v1/user_info
+ * - `departments`: POST /open-apis/contact/v3/departments/search
  */
 import { FeishuError } from '../core/errors.js';
 import {
@@ -48,14 +48,19 @@ export function normalizeSearchUserItem(item) {
 export function createContactTool({ core, harness = null, avatarSendTracker = null, isControlAgent = null }) {
   return defineFeishuTool({
     name: 'feishu_contact',
-    description: '查询飞书通讯录：按姓名/拼音/邮箱模糊搜人（search，仅 user）、按邮箱/手机号精确反查 open_id（lookup，默认 user，支持显式 bot）、查用户详情（get）、查当前授权用户（me）、搜部门（departments）。默认以个人用户身份（user）调用。',
+    description: '查询飞书通讯录：按姓名/拼音/邮箱模糊搜人（search）、按邮箱/手机号精确反查 open_id（lookup）、查用户详情（get）、查当前授权用户（me）、搜部门（departments）。仅支持个人用户身份（user）调用。',
     timeoutMs: 30_000,
     isConcurrencySafe: () => true,
-    beforeExecute: (_args, context) => assertNotControlSession(context, {
-      isControlAgent,
-      avatarSendTracker,
-      toolName: 'feishu_contact',
-    }),
+    beforeExecute: (args, context) => {
+      assertNotControlSession(context, {
+        isControlAgent,
+        avatarSendTracker,
+        toolName: 'feishu_contact',
+      });
+      if (args?.identity === 'bot') {
+        resolveActionIdentity(core, args.identity, { requireUser: true });
+      }
+    },
     presentCall: (args) => {
       const action = args?.action ?? '';
       const detail = args?.query || args?.userId || args?.emails?.[0] || args?.mobiles?.[0] || '';
@@ -65,15 +70,13 @@ export function createContactTool({ core, harness = null, avatarSendTracker = nu
     errorContext: (args) => ({
       brand: core.configStore.app?.brand,
       appId: core.configStore.app?.appId,
-      identity: resolveErrorIdentity(args?.identity, {
-        requireUser: ['search', 'me', 'departments'].includes(args?.action),
-      }),
+      identity: resolveErrorIdentity(args?.identity, { requireUser: true }),
     }),
     parameters: {
       type: 'object',
       additionalProperties: false,
       properties: {
-        identity: { type: 'string', enum: ['auto', 'bot', 'user'], default: 'auto', description: '调用身份：auto（默认 user，未授权直接报错不静默降级）/ user / bot（仅 lookup/get 支持显式 bot）。' },
+        identity: { type: 'string', enum: ['auto', 'user'], default: 'auto', description: '调用身份：仅支持个人用户身份（auto 默认走 user，未授权直接报错不静默降级）。' },
         action: {
           type: 'string',
           enum: ['search', 'lookup', 'get', 'me', 'departments'],
@@ -138,14 +141,14 @@ export function createContactTool({ core, harness = null, avatarSendTracker = nu
         );
       }
 
-      // 2. Exact batch lookup by emails/mobiles (bot or user)
+      // 2. Exact batch lookup by emails/mobiles (user-only)
       if (args.action === 'lookup') {
         const emails = Array.isArray(args.emails) ? args.emails.filter(Boolean) : [];
         const mobiles = Array.isArray(args.mobiles) ? args.mobiles.filter(Boolean) : [];
         if (!emails.length && !mobiles.length) {
           throw new FeishuError({ type: 'validation', subtype: 'missing_param', message: 'lookup 至少需要提供 emails 或 mobiles' });
         }
-        const identity = resolveActionIdentity(core, args.identity, { defaultIdentity: 'user' });
+        const identity = resolveActionIdentity(core, args.identity, { requireUser: true });
         const res = await core.client.request({
           method: 'POST',
           path: '/open-apis/contact/v3/users/batch_get_id',
@@ -165,12 +168,12 @@ export function createContactTool({ core, harness = null, avatarSendTracker = nu
         return renderToolResult({ ok: true, action: 'lookup', identity, items });
       }
 
-      // 3. Get single user profile by open_id (bot or user)
+      // 3. Get single user profile by open_id (user-only)
       if (args.action === 'get') {
         if (!args.userId?.trim()) {
           throw new FeishuError({ type: 'validation', subtype: 'missing_param', message: 'get 需要提供 userId（open_id）' });
         }
-        const identity = resolveActionIdentity(core, args.identity, { defaultIdentity: 'user' });
+        const identity = resolveActionIdentity(core, args.identity, { requireUser: true });
         const res = await core.client.request({
           method: 'GET',
           path: `/open-apis/contact/v3/users/${encodeURIComponent(args.userId.trim())}`,

@@ -1,5 +1,5 @@
 /**
- * Phase 1 Core Runtime barrel & factory.
+ * Layer 3A Core Runtime barrel & factory.
  *
  * Wires the single-app configuration, user OAuth v3 store/service, SDK app
  * registration, and unified dual-identity OpenAPI client.

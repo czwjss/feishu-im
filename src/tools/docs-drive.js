@@ -6,10 +6,9 @@ import { basename } from 'node:path';
 import { assertReadableFile, assertWritableFile } from '../core/sandbox.js';
 import { FeishuError } from '../core/errors.js';
 import {
-  assertWriteAllowed,
   parseFeishuResourceRef,
   renderToolResult,
-  resolveActionIdentity,
+  writeStreamOrDataAtomic,
 } from './contract.js';
 import {
   MAX_UPLOAD_MULTIPART_BYTES,
@@ -19,13 +18,11 @@ import {
   resolveSpaceId,
   resolveWikiNode,
   uploadFileBytes,
-  writeAtomic,
 } from './docs-shared.js';
 
 export async function executeDriveWikiAction({ core, args, env, identity, limit, docRefInput }) {
   if (args.action === 'search') {
     if (!args.query?.trim()) throw new FeishuError({ type: 'validation', subtype: 'missing_param', message: 'search 需要提供 query' });
-    const searchIdentity = resolveActionIdentity(core, args.identity, { requireUser: true });
     const res = await core.client.request({
       method: 'POST',
       path: '/open-apis/search/v2/doc_wiki/search',
@@ -35,10 +32,10 @@ export async function executeDriveWikiAction({ core, args, env, identity, limit,
         ...(args.pageToken ? { page_token: args.pageToken } : {}),
         ...(Array.isArray(args.docTypes) && args.docTypes.length ? { doc_filter: { doc_types: args.docTypes } } : {}),
       },
-      identity: searchIdentity,
+      identity,
       signal: env.signal,
     });
-    return renderToolResult({ ok: true, action: 'search', identity: searchIdentity, ...(res?.data ?? {}) });
+    return renderToolResult({ ok: true, action: 'search', identity, ...(res?.data ?? {}) });
   }
 
   if (args.action === 'list') {
@@ -55,7 +52,7 @@ export async function executeDriveWikiAction({ core, args, env, identity, limit,
         return renderToolResult({ ok: true, action: 'list', scope: 'wiki_spaces', identity, ...(res?.data ?? {}) });
       }
       if (spaceId === 'my_library') {
-        spaceId = await resolveSpaceId(core, 'my_library', { identity: args.identity, signal: env.signal });
+        spaceId = await resolveSpaceId(core, 'my_library', { identity, signal: env.signal });
       }
       const parentNodeToken = args.target && args.target !== spaceId && args.target !== 'my_library'
         ? parseFeishuResourceRef(args.target).token
@@ -135,7 +132,6 @@ export async function executeDriveWikiAction({ core, args, env, identity, limit,
   }
 
   if (args.action === 'mkdir') {
-    assertWriteAllowed(env, 'feishu_docs.mkdir');
     if (!args.name) throw new FeishuError({ type: 'validation', subtype: 'missing_param', message: 'mkdir 需要提供 name' });
     const folderToken = args.destination ? parseFeishuResourceRef(args.destination).token : '';
     const res = await core.client.request({
@@ -149,7 +145,6 @@ export async function executeDriveWikiAction({ core, args, env, identity, limit,
   }
 
   if (args.action === 'move') {
-    assertWriteAllowed(env, 'feishu_docs.move');
     if (!docRefInput || (!args.destination && !args.spaceId)) {
       throw new FeishuError({ type: 'validation', subtype: 'missing_param', message: 'move 需要 target，以及 destination 或 spaceId' });
     }
@@ -180,18 +175,26 @@ export async function executeDriveWikiAction({ core, args, env, identity, limit,
 
     // 2. Wiki node -> Wiki node / cross-space (`nodes/:node_token/move`)
     if (sourceIsWiki) {
-      const { node: srcNode } = await resolveWikiNode(core, docRefInput, { identity, signal: env.signal });
+      const [{ node: srcNode }, explicitSpaceId, destResolved] = await Promise.all([
+        resolveWikiNode(core, docRefInput, { identity, signal: env.signal }),
+        args.spaceId ? resolveSpaceId(core, args.spaceId, { identity, signal: env.signal }) : '',
+        dest
+          ? (dest.kind === 'wiki_space'
+            ? (args.spaceId ? '' : resolveSpaceId(core, dest.token, { identity, signal: env.signal }))
+            : resolveWikiNode(core, args.destination, { identity, signal: env.signal }))
+          : null,
+      ]);
       const sourceSpaceId = srcNode?.space_id;
       const sourceNodeToken = srcNode?.node_token || ref.token;
       if (!sourceSpaceId) {
         throw new FeishuError({ type: 'api', subtype: 'wiki_space_not_found', message: `无法解析源节点所属知识空间: ${ref.token}` });
       }
-      let targetSpaceId = args.spaceId ? await resolveSpaceId(core, args.spaceId, { identity, signal: env.signal }) : '';
+      let targetSpaceId = explicitSpaceId || '';
       let targetParentToken = '';
       if (dest?.kind === 'wiki_space') {
-        if (!targetSpaceId) targetSpaceId = await resolveSpaceId(core, dest.token, { identity, signal: env.signal });
+        if (!targetSpaceId) targetSpaceId = destResolved || '';
       } else if (dest) {
-        const { node: parentNode } = await resolveWikiNode(core, args.destination, { identity, signal: env.signal });
+        const parentNode = destResolved?.node;
         targetParentToken = parentNode?.node_token || dest.token;
         if (!targetSpaceId && parentNode?.space_id) targetSpaceId = parentNode.space_id;
       }
@@ -260,7 +263,6 @@ export async function executeDriveWikiAction({ core, args, env, identity, limit,
   }
 
   if (args.action === 'rename') {
-    assertWriteAllowed(env, 'feishu_docs.rename');
     if (!docRefInput || !args.name) {
       throw new FeishuError({ type: 'validation', subtype: 'missing_param', message: 'rename 需要 target 与 name' });
     }
@@ -297,7 +299,6 @@ export async function executeDriveWikiAction({ core, args, env, identity, limit,
   }
 
   if (args.action === 'delete') {
-    assertWriteAllowed(env, 'feishu_docs.delete');
     if (!docRefInput) throw new FeishuError({ type: 'validation', subtype: 'missing_param', message: 'delete 需要 target' });
     if (args.confirm !== true) {
       throw new FeishuError({
@@ -344,12 +345,14 @@ export async function executeDriveWikiAction({ core, args, env, identity, limit,
     const streamOrData = typeof resp?.getReadableStream === 'function'
       ? resp.getReadableStream()
       : (Buffer.isBuffer(resp) || typeof resp === 'string' ? resp : resp?.data);
-    const bytes = await writeAtomic(streamOrData, checked.path);
+    if (streamOrData == null) {
+      throw new FeishuError({ type: 'api', subtype: 'empty_resource', message: '飞书未返回有效的下载流' });
+    }
+    const bytes = await writeStreamOrDataAtomic(streamOrData, checked.path);
     return renderToolResult({ ok: true, action: 'download', identity, token: ref.token, path: checked.path, bytes });
   }
 
   if (args.action === 'upload' || args.action === 'replace') {
-    assertWriteAllowed(env, `feishu_docs.${args.action}`);
     if (!args.localPath) throw new FeishuError({ type: 'validation', subtype: 'missing_param', message: `${args.action} 需要 localPath` });
     const checked = await assertReadableFile(args.localPath, {
       workspaceDir: env.cwd || null,
@@ -372,7 +375,7 @@ export async function executeDriveWikiAction({ core, args, env, identity, limit,
       ? (destRef?.kind === 'wiki_space' ? destRef.token : (args.spaceId || ''))
       : '';
     const resolvedWikiRootSpaceId = wikiRootSpaceId
-      ? await resolveSpaceId(core, wikiRootSpaceId, { identity: args.identity, signal: env.signal })
+      ? await resolveSpaceId(core, wikiRootSpaceId, { identity, signal: env.signal })
       : '';
 
     const parentType = isWikiNodeDest ? 'wiki' : 'explorer';
@@ -391,19 +394,19 @@ export async function executeDriveWikiAction({ core, args, env, identity, limit,
       signal: env.signal,
     });
 
-    const url = uploaded.url || await fetchDriveMetaUrl(core, uploaded.fileToken, 'file', { identity, signal: env.signal });
-
-    let wikiMove = null;
-    if (resolvedWikiRootSpaceId && uploaded.fileToken) {
-      wikiMove = await moveDocsToWiki(core, {
-        spaceId: resolvedWikiRootSpaceId,
-        objType: 'file',
-        objToken: uploaded.fileToken,
-        apply: args.apply === true,
-        identity,
-        signal: env.signal,
-      });
-    }
+    const [url, wikiMove] = await Promise.all([
+      uploaded.url || fetchDriveMetaUrl(core, uploaded.fileToken, 'file', { identity, signal: env.signal }),
+      resolvedWikiRootSpaceId && uploaded.fileToken
+        ? moveDocsToWiki(core, {
+          spaceId: resolvedWikiRootSpaceId,
+          objType: 'file',
+          objToken: uploaded.fileToken,
+          apply: args.apply === true,
+          identity,
+          signal: env.signal,
+        })
+        : null,
+    ]);
 
     return renderToolResult(
       {
@@ -430,7 +433,6 @@ export async function executeDriveWikiAction({ core, args, env, identity, limit,
   }
 
   if (args.action === 'import') {
-    assertWriteAllowed(env, 'feishu_docs.import');
     if (!docRefInput || !args.fileExtension) {
       throw new FeishuError({ type: 'validation', subtype: 'missing_param', message: 'import 需要已上传文件 token (target) 与 fileExtension' });
     }
@@ -452,7 +454,6 @@ export async function executeDriveWikiAction({ core, args, env, identity, limit,
   }
 
   if (args.action === 'export') {
-    assertWriteAllowed(env, 'feishu_docs.export');
     if (!docRefInput || !args.fileExtension) {
       throw new FeishuError({ type: 'validation', subtype: 'missing_param', message: 'export 需要 target 与 fileExtension' });
     }

@@ -138,9 +138,6 @@ test('BridgeRouter & control-preset: singleton control session, customization pr
     permissionPreset: 'workspace-write',
     agentPreset: 'standard',
   });
-  await configStore.updateBoundSkills(() => ({
-    avatarDefault: ['avatar-only'],
-  }));
 
   let createdIdx = 0;
   const createdReqs = [];
@@ -301,7 +298,7 @@ test('BridgeRouter & control-preset: singleton control session, customization pr
     assert.equal(calls.find((c) => c.id === s1 && c.kind === 'model'), undefined, 'control session must not inherit bridge.model / bridge.reasoningEffort');
     assert.equal(calls.some((c) => c.kind === 'perm'), false, 'permissionPreset remains null for control session');
 
-    // 2. `bridge.control*` overrides DSH defaults (independent of `bridge.*`)
+    // 2. `bridge.controlWorkspace` / `bridge.controlTitle` override DSH defaults; legacy `controlModel` / `controlReasoningEffort` are ignored
     await configStore.saveBridge({
       controlWorkspace: '/ctrl/ws',
       controlTitle: '我的总控台',
@@ -312,11 +309,7 @@ test('BridgeRouter & control-preset: singleton control session, customization pr
     assert.equal(calls.find((c) => c.id === s2 && c.kind === 'create').req.workspaceId, 'ws:/ctrl/ws');
     assert.equal(calls.find((c) => c.id === s2 && c.kind === 'rename').title, '我的总控台');
     assert.equal(router.activeSessionTitle, '我的总控台');
-    assert.deepEqual(calls.find((c) => c.id === s2 && c.kind === 'model').sel, {
-      provider: 'p_ctrl',
-      model: 'm_ctrl',
-      reasoningEffort: 'high',
-    });
+    assert.equal(calls.find((c) => c.id === s2 && c.kind === 'model'), undefined, 'control session must follow DSH default model and ignore legacy bridge.controlModel');
 
     // 3. Explicit args override `bridge.control*` and fall back to `cwd` when `ensureWorkspace` returns null
     const s3 = await router.ensureControlSession({
@@ -488,7 +481,7 @@ test('BotConnector: single-admin fail-closed gate, CardKit stream, fallback text
   const avatarLog = [];
   const fakeAvatar = {
     status: () => ({
-      enabled: true, directEnabled: false, authorized: true, suspendedCount: 1, ownerInitiatedCount: 0,
+      enabled: true, directEnabled: false, authorized: true, suspendedCount: 1,
       chats: [{ chatId: 'oc_peer_1', title: '张三', suspended: true, suspendReason: 'owner_takeover', configured: true, pendingCount: 0 }],
     }),
     updateConfig: async (patch) => { avatarLog.push(['config', patch]); },
@@ -765,7 +758,7 @@ test('BotConnector: single-admin fail-closed gate, CardKit stream, fallback text
       ['poll', { forceAll: true }],
       ['suspend', 'oc_peer_1'],
       ['resume', 'oc_peer_1'],
-      ['resume_all', { includeOwnerInitiated: false }],
+      ['resume_all', undefined],
     ]);
 
     // 8. Deleted business session notifies admin with `/新建` hint & falls back to control
@@ -1281,16 +1274,22 @@ test('InteractionController & AdminNotifier: Card 2.0 approval/questions, offlin
     assert.equal(await notifier.handleApproval({ agent: { session: { id: 'sess_unrelated' } }, toolName: 'shell' }, nextSpy), 'allowed-once');
     assert.equal(nextCalls, 2);
 
-    // Manual turn inside suspended avatar session IS allowed & routes to admin openId (backfilling adminChatId)
+    // Manual Web turn inside suspended avatar session (no Feishu bridge turn) stays on Web without pushing a card
     manualSessions.add('sess_av_susp');
-    const manualPromise = notifier.handleApproval(
+    const manualWebPromise = notifier.handleApproval(
       { agent: { session: { id: 'sess_av_susp' } }, toolName: 'shell' },
-      async () => 'allowed-once',
+      nextSpy,
     );
-    assert.equal(await manualPromise, 'allowed-once');
+    assert.equal(await manualWebPromise, 'allowed-once');
+    assert.equal(nextCalls, 3);
+    await new Promise((r) => setTimeout(r, 15));
+    assert.equal(router.adminChatId, null);
+    manualSessions.clear();
+
+    // Online sendCard with openId backfills adminChatId
+    assert.ok(await notifier.sendCard({ schema: '2.0' }));
     await new Promise((r) => setTimeout(r, 15));
     assert.equal(router.adminChatId, 'oc_backfilled_dm');
-    manualSessions.clear();
 
     // 3. In-flight approval & question get dismissed w/ grey `提问 · 已取消` header
     const liveApproval = notifier.handleApproval(
@@ -1319,6 +1318,7 @@ test('InteractionController & AdminNotifier: Card 2.0 approval/questions, offlin
     await bot.dispose();
     interactions.dispose();
     router.dispose();
+    await avatarStore.flush();
     await rm(dir, { recursive: true, force: true });
   }
   }
@@ -1487,11 +1487,11 @@ test('Interactive cards: Card 2.0 schema constraints, nonce/sort/filter/paginati
     { chatId: 'oc_p_2', title: '私聊B', chatType: 'p2p', suspended: false, configured: true, lastMessageAt: prevDayMs + 120_000 },
     { chatId: 'oc_p_3', title: '私聊C', chatType: 'p2p', suspended: false, configured: true, updatedAt: prevDayMs },
     { chatId: 'oc_p_4', title: '私聊D', chatType: 'p2p', suspended: false, configured: true, lastDispatchedAt: prevDayMs - 60_000 },
-    { chatId: 'oc_init_1', title: '主动1', chatType: 'p2p', suspended: true, suspendReason: 'owner_initiated', configured: true, lastActivityAt: sameDayMs },
-    { chatId: 'oc_init_2', title: '主动2', chatType: 'p2p', suspended: true, suspendReason: 'owner_initiated', configured: true, lastActivityAt: prevDayMs },
+    { chatId: 'oc_p_5', title: '私聊E', chatType: 'p2p', suspended: false, configured: true, lastActivityAt: prevDayMs - 120_000 },
+    { chatId: 'oc_p_6', title: '私聊F', chatType: 'p2p', suspended: false, configured: true, lastActivityAt: prevDayMs - 180_000 },
     { chatId: 'oc_unconf', title: '未受管', chatType: 'p2p', suspended: false, configured: false, lastActivityAt: fixedNow },
   ];
-  const avStatusFixture = { enabled: false, directEnabled: true, authorized: false, ownerInitiatedCount: 2, chats: mixedChats };
+  const avStatusFixture = { enabled: false, directEnabled: true, authorized: false, chats: mixedChats };
 
   const avP0 = buildAvatarStatusCard({ botName: '小金刚', avatarStatus: avStatusFixture, filter: 'all', page: 0 });
   assertValidCard2(avP0, 'avP0');
@@ -1519,22 +1519,23 @@ test('Interactive cards: Card 2.0 schema constraints, nonce/sort/filter/paginati
   const avP1Btns = collectButtons(buildAvatarStatusCard({ botName: '小金刚', avatarStatus: avStatusFixture, filter: 'all', page: 99 }));
   assert.deepEqual(
     avP1Btns.filter((b) => b.value?.op === 'avatar_resume' || b.value?.op === 'avatar_pause').map((b) => b.value.chatId),
-    ['oc_p_3', 'oc_p_4', 'oc_init_1', 'oc_init_2'],
+    ['oc_p_3', 'oc_p_4', 'oc_p_5', 'oc_p_6'],
   );
   assert.equal(avP1Btns.find((b) => b.value?.op === 'avatar_poll').value.page, 1);
   assert.equal(avP1Btns.find((b) => b.value?.op === 'avatar_resume_all').value.page, 1);
 
-  // Filter tabs + invalid/empty initiated clamp to `all`
+  // Filter tabs + legacy `initiated` filter clamps back to `all`
   assert.deepEqual(
     collectButtons(buildAvatarStatusCard({ avatarStatus: avStatusFixture, filter: 'group' })).filter((b) => b.value?.chatId).map((b) => b.value.chatId),
     ['oc_s_new', 'oc_g_at', 'oc_g_all', 'oc_g_zero'],
   );
   assert.equal(collectButtons(buildAvatarStatusCard({ avatarStatus: avStatusFixture, filter: 'p2p' })).filter((b) => b.value?.chatId).length, 8);
   assert.equal(collectButtons(buildAvatarStatusCard({ avatarStatus: avStatusFixture, filter: 'suspended' })).filter((b) => b.value?.op === 'avatar_resume').length, 3);
-  assert.deepEqual(
-    collectButtons(buildAvatarStatusCard({ avatarStatus: avStatusFixture, filter: 'initiated' })).filter((b) => b.value?.chatId).map((b) => b.value.chatId),
-    ['oc_init_1', 'oc_init_2'],
+  assert.equal(
+    collectButtons(buildAvatarStatusCard({ avatarStatus: avStatusFixture, filter: 'initiated' })).filter((b) => b.value?.chatId).length,
+    8,
   );
+  assert.equal(avP0Btns.some((b) => b.value?.filter === 'initiated'), false);
   const avEmptyOnBtns = collectButtons(buildAvatarStatusCard({
     avatarStatus: { enabled: true, directEnabled: false, authorized: true, chats: [] },
     filter: 'initiated',
@@ -1603,7 +1604,6 @@ test('Interactive cards: Card 2.0 schema constraints, nonce/sort/filter/paginati
       enabled: true,
       directEnabled: true,
       authorized: true,
-      ownerInitiatedCount: 2,
       chats: [
         ...mixedChats,
         ...addedGroups.map((g) => ({ chatId: g.chatId, title: g.title, chatType: 'group', mode: g.mode, configured: true })),
@@ -1916,6 +1916,531 @@ test('Interactive cards: Card 2.0 schema constraints, nonce/sort/filter/paginati
     await dm('m_av4', '/分身');
     await new Promise((r) => setTimeout(r, 10));
     assert.deepEqual(deletedMessages, []);
+  } finally {
+    await bot.dispose();
+    interactions.dispose();
+    router.dispose();
+    await rm(dir, { recursive: true, force: true });
+  }
+});
+
+test('BotConnector: avatar approval & handover cards wire focus, suggested reply (self-send tracked), and suspend', async () => {
+  const dir = await mkdtemp(join(tmpdir(), 'feishu-im-ho-'));
+  const creds = createMemoryCredentials();
+  const configStore = await new AppConfigStore({ path: join(dir, 'config.json'), credentials: creds }).load();
+  await configStore.saveApp({ appId: 'cli_ho', botName: '小金刚', adminOpenId: 'ou_admin' }, { appSecret: 'sec_ho' });
+
+  const fakeChannel = makeFakeChannel();
+  const createdMsgs = [];
+  const recordedSelf = [];
+  const guardCalls = [];
+  const suspendedChats = [];
+  const harness = {
+    isSessionArchived: () => false,
+    createSession: async () => 'sess_ctrl',
+    renameSession: async () => null,
+    selectModel: async () => null,
+    setPermission: async () => null,
+    getSessionState: async () => ({ running: false }),
+  };
+  const router = await new BridgeRouter({ path: join(dir, 'bridge-state.json'), configStore, harness }).load();
+  await router.setAdminChatId('oc_admin_dm');
+
+  const core = {
+    configStore,
+    userAuth: { status: () => ({ authorized: true, user: { openId: 'ou_admin', name: '管理员' } }) },
+    resolveAdmin: () => configStore.resolveAdmin(core.userAuth),
+    resolveAdminOpenId: () => configStore.resolveAdminOpenId(core.userAuth),
+    paths: { inboxDir: join(dir, 'inbox') },
+    client: {
+      request: async () => ({ data: {} }),
+      call: async (op, opts) => op({
+        im: {
+          v1: {
+            message: {
+              create: async (p) => {
+                createdMsgs.push({ p, opts });
+                return { code: 0, data: { message_id: `om_ho_reply_${createdMsgs.length}` } };
+              },
+            },
+          },
+        },
+      }, opts),
+    },
+  };
+  const avatarEntry = { chatId: 'oc_peer', sessionId: 'sess_av_1', title: '王五', suspendedAt: null };
+  const avatarStore = {
+    state: { chats: { oc_peer: avatarEntry } },
+    findChatBySession: (sid) => (sid === 'sess_av_1' ? avatarEntry : null),
+  };
+  const avatarDispatcher = {
+    isManualTurn: () => false,
+    runWithAvatarOutboundGuard: async (session, opts, fn) => {
+      guardCalls.push({ session, opts });
+      return { blocked: false, result: await fn() };
+    },
+    recordSelfMessage: async (cid, mid) => { recordedSelf.push({ cid, mid }); },
+  };
+  let interactions;
+  const avatar = {
+    suspendChat: async (cid) => {
+      suspendedChats.push(cid);
+      avatarEntry.suspendedAt = Date.now();
+      interactions.dismissSession('sess_av_1', { reason: 'suspended' });
+    },
+  };
+  interactions = new InteractionController({
+    sendCard: (target, card) => bot.sendCard(target, card),
+    updateCard: (mid, card) => fakeChannel.updateCard(mid, card),
+    canApprove: (info) => bot.canManage(info),
+    getBotName: () => '小金刚',
+  });
+  const bot = new BotConnector({
+    core, harness, router, interactions, avatar, avatarStore, avatarDispatcher,
+    cardPatchDelayMs: 0,
+    channelFactory: () => fakeChannel,
+  });
+  const fireCard = async (evt) => {
+    fakeChannel.handlers.cardAction(evt);
+    await new Promise((r) => setTimeout(r, 20));
+  };
+
+  try {
+    await bot.start();
+    const notifier = bot.asAdminNotifier();
+
+    // 1. Background Avatar approval includes `av_card_focus` & `av_card_suspend`; suspend button rejects approval cleanly
+    const approvalPromise = bot.handleApproval(
+      { agent: { session: { id: 'sess_av_1' } }, toolName: 'feishu_docs', reason: '更新文档' },
+      () => new Promise(() => {}),
+    );
+    await new Promise((r) => setTimeout(r, 15));
+    const appCardJson = JSON.stringify(fakeChannel.sent.at(-1).input.card);
+    assert.ok(appCardJson.includes('"op":"av_card_focus"'));
+    assert.ok(appCardJson.includes('"op":"av_card_suspend"'));
+
+    await fireCard({
+      messageId: 'om_app_1', chatId: 'oc_admin_dm', operator: { openId: 'ou_admin' },
+      action: { value: { kind: 'bridge_action', op: 'av_card_focus', sessionId: 'sess_av_1', chatId: 'oc_peer' } },
+    });
+    assert.equal(router.activeSessionId, 'sess_av_1');
+
+    await fireCard({
+      messageId: 'om_app_1', chatId: 'oc_admin_dm', operator: { openId: 'ou_admin' },
+      action: { value: { kind: 'bridge_action', op: 'av_card_suspend', chatId: 'oc_peer', sessionId: 'sess_av_1' } },
+    });
+    assert.equal(await approvalPromise, 'rejected');
+    assert.deepEqual(suspendedChats, ['oc_peer']);
+
+    // 2. Handover card with suggestedReply sends Card 2.0 as identity="user", tracks self-send, updates card to green, handles expiry
+    const ho1 = await notifier.sendHandoverCard({
+      chatId: 'oc_peer',
+      sessionId: 'sess_av_1',
+      title: '报价确认',
+      content: '对方申请九折',
+      suggestedReply: '这个折扣我确认后答复你。',
+    });
+    assert.ok(ho1?.handoverId);
+    const hoCard = fakeChannel.sent.at(-1).input.card;
+    assert.equal(hoCard.header.title.content, 'DSH助手 · 分身转交');
+    assert.ok(JSON.stringify(hoCard).includes('"op":"av_handover_reply"'));
+
+    await fireCard({
+      messageId: 'om_ho_msg_1', chatId: 'oc_admin_dm', operator: { openId: 'ou_admin' },
+      action: { value: { kind: 'bridge_action', op: 'av_handover_reply', handoverId: ho1.handoverId, chatId: 'oc_peer', sessionId: 'sess_av_1' } },
+    });
+    assert.equal(createdMsgs.length, 1);
+    assert.equal(createdMsgs[0].opts.identity, 'user');
+    assert.equal(createdMsgs[0].p.data.receive_id, 'oc_peer');
+    assert.equal(createdMsgs[0].p.data.msg_type, 'interactive');
+    assert.equal(guardCalls[0].opts.trackSelfSend, true);
+    assert.deepEqual(recordedSelf[0], { cid: 'oc_peer', mid: 'om_ho_reply_1' });
+    assert.equal(fakeChannel.updated.at(-1).card.header.template, 'green');
+
+    // Second click after draft consumed reports expiry without resending
+    await fireCard({
+      messageId: 'om_ho_msg_1', chatId: 'oc_admin_dm', operator: { openId: 'ou_admin' },
+      action: { value: { kind: 'bridge_action', op: 'av_handover_reply', handoverId: ho1.handoverId, chatId: 'oc_peer' } },
+    });
+    assert.equal(createdMsgs.length, 1);
+    assert.ok(fakeChannel.sent.at(-1).input.text.includes('已过期'));
+
+    // 3. Handover card suspend updates card in place to grey
+    const ho2 = await notifier.sendHandoverCard({ chatId: 'oc_peer', sessionId: 'sess_av_1', content: '需亲自沟通' });
+    await fireCard({
+      messageId: 'om_ho_msg_2', chatId: 'oc_admin_dm', operator: { openId: 'ou_admin' },
+      action: { value: { kind: 'bridge_action', op: 'av_card_suspend', chatId: 'oc_peer', sessionId: 'sess_av_1', handoverId: ho2.handoverId } },
+    });
+    assert.equal(fakeChannel.updated.at(-1).card.header.template, 'grey');
+  } finally {
+    await bot.dispose();
+    interactions.dispose();
+    router.dispose();
+    await rm(dir, { recursive: true, force: true });
+  }
+});
+
+test('BotConnector: /会话 deduplicates workspaceBaseline and reuses short cache during paging clicks', async () => {
+  const dir = await mkdtemp(join(tmpdir(), 'feishu-im-pgcache-'));
+  const creds = createMemoryCredentials();
+  const configStore = await new AppConfigStore({ path: join(dir, 'config.json'), credentials: creds }).load();
+  await configStore.saveApp({ appId: 'cli_pg', botName: '小金刚', adminOpenId: 'ou_admin' }, { appSecret: 'sec_pg' });
+  const fakeChannel = makeFakeChannel();
+  const counts = { list: 0, ws: 0, models: 0 };
+  const sessions = Array.from({ length: 12 }, (_, i) => ({
+    sessionId: `sess_${i + 1}`,
+    title: `会话 ${i + 1}`,
+    updatedAt: 1_700_000_000_000 + i * 1000,
+  }));
+  const harness = {
+    isSessionArchived: () => false,
+    listSessions: async () => { counts.list += 1; return sessions; },
+    workspaceBaseline: async () => { counts.ws += 1; return { archivedSessionIds: [], items: [] }; },
+    getModelCatalog: async () => { counts.models += 1; return { providers: [{ id: 'p', models: [{ id: 'm' }] }] }; },
+    permissionCatalog: async () => ({ options: [] }),
+    getSessionProjections: async () => ({}),
+    getSessionState: async () => ({ running: false }),
+  };
+  const router = await new BridgeRouter({ path: join(dir, 'bridge-state.json'), configStore, harness }).load();
+  await router.focusSession('sess_1', { title: '会话 1' });
+  const core = {
+    configStore,
+    userAuth: { status: () => ({ authorized: false }) },
+    resolveAdmin: () => configStore.resolveAdmin(core.userAuth),
+    resolveAdminOpenId: () => configStore.resolveAdminOpenId(core.userAuth),
+    paths: { inboxDir: join(dir, 'inbox') },
+    client: { request: async () => ({ data: {} }) },
+  };
+  const interactions = new InteractionController({ sendCard: async () => 'om_c', updateCard: async () => {} });
+  const bot = new BotConnector({ core, harness, router, interactions, cardPatchDelayMs: 0, channelFactory: () => fakeChannel });
+  const fireCard = async (evt) => {
+    fakeChannel.handlers.cardAction(evt);
+    await new Promise((r) => setTimeout(r, 20));
+  };
+  try {
+    await bot.start();
+    await fakeChannel.handlers.message({
+      messageId: 'om_open', chatId: 'oc_dm', chatType: 'p2p', senderId: 'ou_admin', content: '/会话', resources: [],
+    });
+    assert.deepEqual(counts, { list: 1, ws: 1, models: 1 }, 'opening /会话 must call workspaceBaseline once');
+
+    // Paging reuses cached session list, workspace baseline, and catalogs
+    await fireCard({
+      messageId: 'om_menu', chatId: 'oc_dm', operator: { openId: 'ou_admin' },
+      action: { value: { kind: 'bridge_action', op: 'list_sessions', page: 1, paging: true } },
+    });
+    assert.deepEqual(counts, { list: 1, ws: 1, models: 1 });
+
+    // Explicit refresh (no paging flag) bypasses cache
+    await fireCard({
+      messageId: 'om_menu', chatId: 'oc_dm', operator: { openId: 'ou_admin' },
+      action: { value: { kind: 'bridge_action', op: 'list_sessions' } },
+    });
+    assert.deepEqual(counts, { list: 2, ws: 2, models: 2 });
+  } finally {
+    await bot.dispose();
+    interactions.dispose();
+    router.dispose();
+    await rm(dir, { recursive: true, force: true });
+  }
+});
+
+test('BotConnector & interactions Batch 1/2 regressions', async () => {
+  const dir = await mkdtemp(join(tmpdir(), 'feishu-im-b12-'));
+  const creds = createMemoryCredentials();
+  const configStore = await new AppConfigStore({ path: join(dir, 'config.json'), credentials: creds }).load();
+  await configStore.saveApp({ appId: 'cli_b12', botName: '小助手', adminOpenId: 'ou_admin' }, { appSecret: 'sec_b12' });
+  await configStore.saveBridge({ controlTitle: '专属总控' });
+
+  let failConnect = true;
+  let nextSendMessageId = 'om_ho_1';
+  let nextOpenIdMessageId = '';
+  let userAuthorized = false;
+  let contactGetCalls = 0;
+  let modelCatalogCalls = 0;
+  let permCatalogCalls = 0;
+  const promptCalls = [];
+  const promptListeners = new Set();
+  const archived = new Set();
+  const suspendedChats = [];
+  const avatarEntry = { chatId: 'oc_peer', sessionId: 'sess_av', title: '李四', suspendedAt: null };
+  let avatarManual = false;
+  const fakeChannel = makeFakeChannel({
+    async connect() {
+      if (failConnect) {
+        failConnect = false;
+        throw new Error('ws boom');
+      }
+    },
+    async send(to, input, opts) {
+      fakeChannel.sent.push({ to, input, opts });
+      return { messageId: nextSendMessageId };
+    },
+    async downloadResource(_key, type) {
+      if (type === 'file') return Buffer.alloc(30 * 1024 * 1024 + 1);
+      return Buffer.alloc(0);
+    },
+  });
+  const harness = {
+    isSessionArchived: (sid) => archived.has(sid),
+    ensureWorkspace: async () => null,
+    createSession: async () => `sess_created_${promptCalls.length + 1}`,
+    renameSession: async () => null,
+    selectModel: async () => null,
+    setPermission: async () => null,
+    listSessions: async () => [
+      { sessionId: 'sess_other', title: '其他会话', updatedAt: 1_700_000_000_000 },
+    ],
+    workspaceBaseline: async () => ({ archivedSessionIds: [...archived], items: [] }),
+    getModelCatalog: async () => {
+      modelCatalogCalls += 1;
+      return {
+        default: { provider: 'p1', model: 'm1', reasoningEffort: 'medium' },
+        providers: [
+          { id: 'p1', models: [{ id: 'm1', reasoningEfforts: ['low', 'medium', 'high'] }] },
+          { id: 'p2', models: [{ id: 'm2', reasoningEfforts: ['low', 'high'] }] },
+        ],
+      };
+    },
+    permissionCatalog: async () => {
+      permCatalogCalls += 1;
+      return { options: [{ value: 'workspace-write', label: '工作区写入' }] };
+    },
+    getSessionProjections: async () => ({ selectedModel: { provider: 'p1', model: 'm1', reasoningEffort: 'medium' } }),
+    getSessionState: async () => ({ running: false }),
+    onPrompt: (fn) => { promptListeners.add(fn); return () => promptListeners.delete(fn); },
+    prompt: async (sid, parts, opts) => {
+      for (const fn of promptListeners) fn({ sessionId: sid, requestId: opts?.requestId, mode: opts?.mode ?? 'queue' });
+      promptCalls.push({ sid, parts, opts });
+    },
+  };
+  const core = {
+    configStore,
+    userAuth: { status: () => (userAuthorized ? { authorized: true, user: { openId: 'ou_admin' } } : { authorized: false }) },
+    resolveAdmin: () => configStore.resolveAdmin(core.userAuth),
+    resolveAdminOpenId: () => configStore.resolveAdminOpenId(core.userAuth),
+    paths: { inboxDir: join(dir, 'inbox') },
+    client: {
+      request: async (req) => {
+        if (req.path === '/open-apis/im/v1/messages' && req.params?.receive_id_type === 'open_id') {
+          return { data: { message_id: nextOpenIdMessageId, chat_id: 'oc_admin_dm' } };
+        }
+        return { data: {} };
+      },
+      call: async (op, opts) => op({
+        contact: {
+          v3: {
+            user: {
+              get: async () => {
+                contactGetCalls += 1;
+                throw new Error('no contact');
+              },
+            },
+          },
+        },
+        im: { v1: { message: { delete: async () => ({ code: 0 }) } } },
+      }, opts),
+    },
+  };
+  const router = await new BridgeRouter({ path: join(dir, 'bridge-state.json'), configStore, harness }).load();
+  const interactions = new InteractionController({
+    sendCard: (target, card) => bot.sendCard(target, card),
+    updateCard: (mid, card) => fakeChannel.updateCard(mid, card),
+    getBotName: () => '小助手',
+  });
+  const avatarStore = {
+    state: { chats: { oc_peer: avatarEntry } },
+    findChatBySession: (sid) => (sid === 'sess_av' ? avatarEntry : null),
+  };
+  const avatar = {
+    suspendChat: async (cid) => { suspendedChats.push(cid); },
+    status: () => ({ enabled: false, directEnabled: false, authorized: true, chats: [{ chatId: 'oc_peer', chatType: 'p2p', title: '李四', suspended: false }] }),
+  };
+  const avatarDispatcher = { isManualTurn: () => avatarManual };
+  const bot = new BotConnector({
+    core, harness, router, interactions, avatar, avatarStore, avatarDispatcher,
+    cardPatchDelayMs: 0,
+    channelFactory: () => fakeChannel,
+    logger: { warn: () => {} },
+  });
+  const states = [];
+  bot.onStateChange((e) => { if (e.type === 'status_changed') states.push(e.state); });
+  const fireCard = async (evt) => {
+    fakeChannel.handlers.cardAction(evt);
+    await new Promise((r) => setTimeout(r, 20));
+  };
+
+  try {
+    // 1. start() catch transitions out of connecting to error, saves lastError, emits status_changed, rethrows
+    await assert.rejects(() => bot.start(), /ws boom/);
+    assert.equal(bot.getStatus().state, 'error');
+    assert.equal(bot.getStatus().lastError, 'ws boom');
+    assert.deepEqual(states.slice(-2), ['connecting', 'error']);
+
+    // Succeed on retry
+    await bot.start();
+    assert.equal(bot.getStatus().state, 'connected');
+
+    // 2. sendHandoverCard cleans up draft and returns null when openId/chatId send returns empty messageId
+    nextOpenIdMessageId = '';
+    const emptyOpenHo = await bot.sendHandoverCard({ chatId: 'oc_peer', content: 'x', suggestedReply: 'hi' });
+    assert.equal(emptyOpenHo, null);
+    await router.setAdminChatId('oc_admin_dm');
+    nextSendMessageId = '';
+    const emptyChatHo = await bot.sendHandoverCard({ chatId: 'oc_peer', content: 'x', suggestedReply: 'hi' });
+    assert.equal(emptyChatHo, null);
+    nextSendMessageId = 'om_ho_1';
+
+    // 3. `/切换 home` routes uncreated control session to focusControl() with custom controlTitle
+    await fakeChannel.handlers.message({
+      messageId: 'om_sw_home', chatId: 'oc_admin_dm', chatType: 'p2p', senderId: 'ou_admin', content: '/切换 home', resources: [],
+    });
+    assert.ok(router.controlSessionId);
+    assert.ok(fakeChannel.sent.at(-1).input.text.includes('专属总控'));
+
+    // 4. Streaming CardKit sanitizes external image markdown split across deltas while preserving img_* keys
+    const msg4P = fakeChannel.handlers.message({
+      messageId: 'om_stream_in', chatId: 'oc_admin_dm', chatType: 'p2p', senderId: 'ou_admin', content: '发图', resources: [],
+    });
+    await new Promise((r) => setTimeout(r, 15));
+    const reqId = promptCalls.at(-1).opts.requestId;
+    const ctrlSid = router.controlSessionId;
+    bot.dispatchSessionEvent({ id: ctrlSid }, { type: 'user/message', surfaceOp: 'append', data: { source: { kind: 'user', rpcId: reqId } } });
+    for (const delta of ['前文 !', '[外链图', '](https://evil.example/a', '.png) 与 ![内图](img_v2_ok) 结束']) {
+      bot.dispatchAssistantStream({ session: { id: ctrlSid } }, { type: 'text-delta', text: delta });
+    }
+    bot.dispatchSessionEvent({ id: ctrlSid }, { type: 'turn/end' });
+    await msg4P;
+    assert.equal(fakeChannel.streamed.at(-1).text, '前文 [图片: 外链图] 与 ![内图](img_v2_ok) 结束');
+
+    // 5. Inbound file > 30MB is skipped rather than written to inboxDir
+    const msg5P = fakeChannel.handlers.message({
+      messageId: 'om_big_file', chatId: 'oc_admin_dm', chatType: 'p2p', senderId: 'ou_admin',
+      content: '', resources: [{ type: 'file', fileKey: 'fk_big', fileName: 'huge.bin' }],
+    });
+    await new Promise((r) => setTimeout(r, 20));
+    assert.ok(promptCalls.at(-1).parts[0].text.includes('[文件过大已跳过: huge.bin]'));
+    bot.dispatchSessionEvent({ id: ctrlSid }, { type: 'user/message', surfaceOp: 'append', data: { source: { kind: 'user', rpcId: promptCalls.at(-1).opts.requestId } } });
+    bot.dispatchSessionEvent({ id: ctrlSid }, { type: 'turn/end' });
+    await msg5P;
+
+    // 6. Archived focused session fallback uses custom controlTitle
+    await router.focusSession('sess_other', { title: '其他会话' });
+    archived.add('sess_other');
+    const msg6P = fakeChannel.handlers.message({
+      messageId: 'om_arch', chatId: 'oc_admin_dm', chatType: 'p2p', senderId: 'ou_admin', content: '继续', resources: [],
+    });
+    await new Promise((r) => setTimeout(r, 15));
+    assert.ok(fakeChannel.sent.some((s) => s.input?.text?.includes('专属总控') && s.input?.text?.includes('已归档')));
+    bot.dispatchSessionEvent({ id: ctrlSid }, { type: 'user/message', surfaceOp: 'append', data: { source: { kind: 'user', rpcId: promptCalls.at(-1).opts.requestId } } });
+    bot.dispatchSessionEvent({ id: ctrlSid }, { type: 'turn/end' });
+    await msg6P;
+
+    // 7. Perf #3: #resolveAdminName skips unauthorized bot contact call & negative-caches failed authorized lookup;
+    //    `/新建`, `session_set_model`, and `session_set_effort` reuse warm catalog cache
+    modelCatalogCalls = 0;
+    permCatalogCalls = 0;
+    contactGetCalls = 0;
+    await fakeChannel.handlers.message({
+      messageId: 'om_sess', chatId: 'oc_admin_dm', chatType: 'p2p', senderId: 'ou_admin', content: '/会话', resources: [],
+    });
+    assert.equal(contactGetCalls, 0, 'must not query contact API with bot identity when userAuth is unauthorized');
+    assert.equal(modelCatalogCalls, 1);
+    assert.equal(permCatalogCalls, 1);
+
+    await fakeChannel.handlers.message({
+      messageId: 'om_new', chatId: 'oc_admin_dm', chatType: 'p2p', senderId: 'ou_admin', content: '/新建', resources: [],
+    });
+    assert.equal(modelCatalogCalls, 1, '/新建 must reuse warm catalog cache');
+    assert.equal(permCatalogCalls, 1);
+
+    await fireCard({
+      messageId: 'om_menu_1', chatId: 'oc_admin_dm', operator: { openId: 'ou_admin' },
+      action: { value: { kind: 'bridge_action', op: 'session_set_model', sessionId: ctrlSid, modelKey: 'p2::m2' } },
+    });
+    await fireCard({
+      messageId: 'om_menu_1', chatId: 'oc_admin_dm', operator: { openId: 'ou_admin' },
+      action: { value: { kind: 'bridge_action', op: 'session_set_effort', sessionId: ctrlSid, effort: 'high' } },
+    });
+    assert.equal(modelCatalogCalls, 1, 'session_set_model / session_set_effort must not flush and refetch catalog cache');
+
+    userAuthorized = true;
+    await fakeChannel.handlers.message({
+      messageId: 'om_sess_u1', chatId: 'oc_admin_dm', chatType: 'p2p', senderId: 'ou_admin', content: '/会话', resources: [],
+    });
+    await fakeChannel.handlers.message({
+      messageId: 'om_sess_u2', chatId: 'oc_admin_dm', chatType: 'p2p', senderId: 'ou_admin', content: '/会话', resources: [],
+    });
+    assert.equal(contactGetCalls, 1, 'failed authorized admin name lookup must be negative-cached');
+
+    // 8. Expired approval `av_card_suspend` (no handoverId, 0 pending dismissed) notifies instead of remaining silent
+    const sentBeforeSusp = fakeChannel.sent.length;
+    await fireCard({
+      messageId: 'om_stale_app', chatId: 'oc_admin_dm', operator: { openId: 'ou_admin' },
+      action: { value: { kind: 'bridge_action', op: 'av_card_suspend', chatId: 'oc_peer', sessionId: 'sess_av' } },
+    });
+    assert.deepEqual(suspendedChats, ['oc_peer']);
+    assert.ok(fakeChannel.sent.slice(sentBeforeSusp).some((s) => s.input?.text?.includes('已挂起分身会话')));
+
+    // 9. Snapshot feishu-bridge-ctrl-* Web origin via harness.onPrompt + filter Avatar approvals when !hasFeishuTurn
+    await router.focusSession('sess_av', { title: '李四' });
+    bot.dispatchSessionEvent({ id: ctrlSid }, { type: 'user/message', surfaceOp: 'append', data: { source: { kind: 'user', rpcId: 'web-ctrl-1' } } });
+    await harness.prompt('sess_av', [{ type: 'text', text: 'delegated from web' }], { mode: 'queue', requestId: 'feishu-bridge-ctrl-snap1' });
+    // Even if a Feishu control turn starts before dequeue, snapshotted Web origin suppresses mirroring & approval push
+    bot.dispatchSessionEvent({ id: ctrlSid }, { type: 'user/message', surfaceOp: 'append', data: { source: { kind: 'user', rpcId: 'feishu-bridge-later' } } });
+    const streamCountBefore = fakeChannel.streamed.length;
+    bot.dispatchSessionEvent({ id: 'sess_av' }, { type: 'user/message', surfaceOp: 'append', data: { source: { kind: 'user', rpcId: 'feishu-bridge-ctrl-snap1' } } });
+    assert.equal(fakeChannel.streamed.length, streamCountBefore);
+    let fellThrough = 0;
+    await bot.handleApproval({ agent: { session: { id: 'sess_av' } }, toolName: 'bash' }, async () => { fellThrough += 1; return 'web'; });
+    assert.equal(fellThrough, 1);
+
+    // Post-restart manual turn detected via avatarDispatcher.isManualTurn(session) also stays on Web
+    avatarManual = true;
+    await bot.handleApproval({ agent: { session: { id: 'sess_av' } }, toolName: 'bash' }, async () => { fellThrough += 1; return 'web'; });
+    assert.equal(fellThrough, 2);
+
+    // 10. interactions.js copy & UI regressions
+    avatarManual = false;
+    bot.dispatchSessionEvent({ id: 'sess_av' }, { type: 'user/message', surfaceOp: 'append', data: { source: { kind: 'user', rpcId: 'feishu-avatar-1' } } });
+    const appP = bot.handleApproval({ agent: { session: { id: 'sess_av' } }, toolName: 'bash' }, () => new Promise(() => {}));
+    await new Promise((r) => setTimeout(r, 15));
+    interactions.dismissSession('sess_av', { reason: 'suspended' });
+    assert.equal(await appP, 'rejected');
+    await new Promise((r) => setTimeout(r, 15));
+    assert.ok(JSON.stringify(fakeChannel.updated.at(-1).card).includes('🔴 已自动拒绝（分身已挂起）'));
+
+    const staleCloseApp = interactions.handleCardTrigger({ action: { value: { kind: 'approval', id: 'missing', decision: 'close' } } });
+    assert.equal(staleCloseApp.closeLabel, '小助手 · 工具审批');
+    const staleCloseQ = interactions.handleCardTrigger({ action: { value: { kind: 'question_close', id: 'missing' } } });
+    assert.equal(staleCloseQ.closeLabel, '小助手 · 需要确认');
+
+    const newCardJson = JSON.stringify(buildNewSessionCard({
+      botName: '小助手',
+      draftId: 'd1',
+      draft: { model: { provider: 'p2', model: 'm2' }, reasoningEffort: '' },
+      bridgeDefaults: { model: { provider: 'p1', model: 'm1' }, reasoningEffort: 'high' },
+      models: [
+        { provider: 'p1', model: 'm1', reasoningEfforts: ['low', 'high'] },
+        { provider: 'p2', model: 'm2', reasoningEfforts: ['low', 'high'] },
+      ],
+    }));
+    assert.equal(newCardJson.includes('默认 · 高'), false, 'differing model must show plain 默认 without bridge reasoningEffort');
+
+    const pausedAvatarJson = JSON.stringify(buildAvatarStatusCard({
+      botName: '小助手',
+      avatarStatus: avatar.status(),
+    }));
+    assert.ok(pausedAvatarJson.includes('已暂停'));
+    assert.equal(pausedAvatarJson.includes('监听中'), false);
+
+    const switcherJson = JSON.stringify(buildSessionSwitcherCard({
+      botName: '小助手',
+      activeSessionId: 'sess_not_in_filtered_list',
+      controlSessionId: ctrlSid,
+      sessions: [],
+    }));
+    assert.ok(switcherJson.includes('回总控'), '回总控 must appear whenever focusedSid && !focusedIsControl');
   } finally {
     await bot.dispose();
     interactions.dispose();

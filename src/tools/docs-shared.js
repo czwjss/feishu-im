@@ -1,33 +1,45 @@
 /**
  * Shared Drive/Wiki/Docs helpers for `feishu_docs`.
  */
-import { createReadStream, createWriteStream } from 'node:fs';
-import { mkdir, rename, stat, unlink, writeFile } from 'node:fs/promises';
-import { dirname } from 'node:path';
-import { pipeline } from 'node:stream/promises';
-import { randomBytes } from 'node:crypto';
+import { createReadStream } from 'node:fs';
 import { FeishuError } from '../core/errors.js';
-import { parseFeishuResourceRef, resolveActionIdentity } from './contract.js';
+import { coreIdentityCacheKey, parseFeishuResourceRef, sleepWithSignal } from './contract.js';
 
 export const MAX_UPLOAD_ALL_BYTES = 20 * 1024 * 1024;
 export const MAX_UPLOAD_MULTIPART_BYTES = 500 * 1024 * 1024;
+export const UPLOAD_PART_CONCURRENCY = 4;
 export const WIKI_MOVE_OBJ_TYPES = new Set(['doc', 'docx', 'sheet', 'bitable', 'mindnote', 'file', 'slides']);
+
+const MAX_MY_LIBRARY_CACHE = 16;
+const myLibraryCacheByCore = new WeakMap();
 
 export async function resolveSpaceId(core, rawSpaceId, { identity, signal }) {
   const token = parseFeishuResourceRef(rawSpaceId).token;
   if (token === 'my_library') {
-    const myLibIdentity = resolveActionIdentity(core, identity, { requireUser: true });
+    const cacheKey = coreIdentityCacheKey(core);
+    let cache = core && typeof core === 'object' ? myLibraryCacheByCore.get(core) : null;
+    const cached = cache?.get(cacheKey);
+    if (cached) return cached;
     const myLib = await core.client.request({
       method: 'GET',
       path: '/open-apis/wiki/v2/spaces/my_library',
-      identity: myLibIdentity,
+      identity,
       signal,
     });
     const resolved = myLib?.data?.space?.space_id ?? myLib?.data?.space_id;
     if (!resolved) {
       throw new FeishuError({ type: 'api', subtype: 'wiki_space_not_found', message: '无法解析个人知识库（my_library）的 space_id' });
     }
-    return String(resolved);
+    const spaceId = String(resolved);
+    if (core && typeof core === 'object') {
+      if (!cache) {
+        cache = new Map();
+        myLibraryCacheByCore.set(core, cache);
+      }
+      cache.set(cacheKey, spaceId);
+      if (cache.size > MAX_MY_LIBRARY_CACHE) cache.delete(cache.keys().next().value);
+    }
+    return spaceId;
   }
   return token;
 }
@@ -93,7 +105,7 @@ export async function pollWikiTask(core, taskId, { taskType = 'move', identity, 
   let lastTask = null;
   for (let i = 0; i < maxPolls; i++) {
     signal?.throwIfAborted?.();
-    if (i > 0) await new Promise((r) => setTimeout(r, intervalMs));
+    if (i > 0) await sleepWithSignal(intervalMs, signal);
     const res = await core.client.request({
       method: 'GET',
       path: `/open-apis/wiki/v2/tasks/${encodeURIComponent(taskId)}`,
@@ -276,23 +288,41 @@ export async function uploadFileBytes(core, {
     });
   }
 
-  for (let seq = 0; seq < blockNum; seq++) {
-    signal?.throwIfAborted?.();
-    const start = seq * blockSize;
-    const partSize = Math.min(blockSize, fileSize - start);
-    const end = start + partSize - 1;
-    await core.client.call(
-      (sdk, opt) => sdk.drive.v1.file.uploadPart({
-        data: {
-          upload_id: uploadId,
-          seq,
-          size: partSize,
-          file: createReadStream(filePath, { start, end }),
-        },
-      }, opt),
-      { identity, signal },
-    );
-  }
+  let nextSeq = 0;
+  let firstError = null;
+  const workerCount = Math.min(UPLOAD_PART_CONCURRENCY, blockNum);
+  const runWorker = async () => {
+    while (!firstError) {
+      if (signal?.aborted) {
+        firstError = signal.reason ?? Object.assign(new Error('Aborted'), { name: 'AbortError' });
+        return;
+      }
+      const seq = nextSeq;
+      if (seq >= blockNum) return;
+      nextSeq += 1;
+      const start = seq * blockSize;
+      const partSize = Math.min(blockSize, fileSize - start);
+      const end = start + partSize - 1;
+      try {
+        await core.client.call(
+          (sdk, opt) => sdk.drive.v1.file.uploadPart({
+            data: {
+              upload_id: uploadId,
+              seq,
+              size: partSize,
+              file: createReadStream(filePath, { start, end }),
+            },
+          }, opt),
+          { identity, signal },
+        );
+      } catch (err) {
+        if (!firstError) firstError = err;
+        return;
+      }
+    }
+  };
+  await Promise.all(Array.from({ length: workerCount }, () => runWorker()));
+  if (firstError) throw firstError;
 
   const finishRes = await core.client.call(
     (sdk, opt) => sdk.drive.v1.file.uploadFinish({
@@ -309,19 +339,4 @@ export async function uploadFileBytes(core, {
     blockNum,
     raw: finish,
   };
-}
-
-export async function writeAtomic(readable, destPath) {
-  await mkdir(dirname(destPath), { recursive: true });
-  const tmp = `${destPath}.${process.pid}.${randomBytes(4).toString('hex')}.tmp`;
-  try {
-    if (Buffer.isBuffer(readable)) await writeFile(tmp, readable);
-    else if (typeof readable === 'string') await writeFile(tmp, readable, 'utf8');
-    else await pipeline(readable, createWriteStream(tmp));
-    await rename(tmp, destPath);
-    return (await stat(destPath)).size;
-  } catch (err) {
-    await unlink(tmp).catch(() => undefined);
-    throw err;
-  }
 }

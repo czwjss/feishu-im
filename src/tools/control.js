@@ -29,7 +29,6 @@ const READ_ACTIONS = new Set([
   'app_health',
   'avatar_status',
   'avatar_discover_groups',
-  'skill_list',
 ]);
 
 const ALL_ACTIONS = [
@@ -63,9 +62,6 @@ const ALL_ACTIONS = [
   'avatar_update_group',
   'avatar_remove_group',
   'avatar_chat_worker',
-  // Skills binding
-  'skill_list',
-  'skill_bind',
 ];
 
 function cleanStr(value) {
@@ -78,6 +74,17 @@ function assertNotReservedPreset(preset) {
       type: 'validation',
       subtype: 'reserved_preset',
       message: `agentPreset="${CONTROL_PRESET_ID}" 为飞书总控专用预设，不能用于业务会话或分身配置。`,
+      retryable: false,
+    });
+  }
+}
+
+function assertValidPermissionPreset(preset) {
+  if (typeof preset === 'string' && preset.trim() === 'custom') {
+    throw new FeishuError({
+      type: 'validation',
+      subtype: 'bad_request',
+      message: 'permissionPreset 不能为只读派生状态 "custom"。',
       retryable: false,
     });
   }
@@ -202,7 +209,7 @@ export function createControlTool({
 } = {}) {
   return defineFeishuTool({
     name: 'feishu_control',
-    description: '飞书总控专用工具（仅 feishu-control 预设会话可见）：管理 DSH 会话（列举/状态与当前配置/创建/切换焦点/重命名/归档/取消/派发/配置模型·推理强度·权限·计划模式/目录；已有会话不支持改 workspace 或 agentPreset）、系统诊断与遥控通道（system_status/app_health/app_reconnect/bridge_config 含业务默认模板与总控自定义）、个人分身值守（启停/默认 Worker/轮询/派发/私聊与群聊挂起恢复/监听群/单会话 Worker 覆盖）及个人分身默认技能绑定（avatarDefault）。不包含应用注册、appSecret、清空应用或撤销用户授权等高危操作。',
+    description: '飞书总控专用工具（仅 feishu-control 预设会话可见）：管理 DSH 会话（列举/状态与当前配置/创建/切换焦点/重命名/归档/取消/派发/配置模型·思考强度·权限·计划模式/目录；已有会话不支持改 workspace 或 agentPreset）、系统诊断与遥控通道（system_status/app_health/app_reconnect/bridge_config 含业务默认模板与总控自定义）及个人分身值守（启停/默认 Worker/轮询/派发/私聊与群聊挂起恢复/监听群/单会话 Worker 覆盖）。不包含应用注册、appSecret、清空应用或撤销用户授权等高危操作。',
     timeoutMs: 60_000,
     isConcurrencySafe: (args) => READ_ACTIONS.has(args?.action),
     beforeExecute: (_args, context) => {
@@ -217,7 +224,7 @@ export function createControlTool({
     },
     presentCall: (args) => {
       const action = args?.action ?? '';
-      const kind = action === 'session_list' || action === 'avatar_discover_groups' || action === 'catalogs' || action === 'skill_list'
+      const kind = action === 'session_list' || action === 'avatar_discover_groups' || action === 'catalogs'
         ? 'search'
         : (READ_ACTIONS.has(action) ? 'read' : 'other');
       const detail = args?.title || args?.sessionId || args?.chatId || args?.query || '';
@@ -245,13 +252,13 @@ export function createControlTool({
         stopActivity: { type: 'boolean', description: 'session_archive 设为 true 时，若目标会话正在运行则先停止再归档（默认 false）。' },
         prompt: { type: 'string', description: '要派发给目标会话的消息内容（session_focus / session_prompt；禁止指向总控自身）。' },
         initialPrompt: { type: 'string', description: 'session_create 后自动派发的首条消息。' },
-        promptMode: { type: 'string', enum: ['queue', 'steer'], description: '派发模式：queue（排队）或 steer（插话）（session_create / session_focus / session_prompt）。' },
+        promptMode: { type: 'string', enum: ['queue', 'steer'], description: '派发模式：queue（排队）或 steer（引导）（session_create / session_focus / session_prompt）。' },
         // Worker & model knobs
         workspace: { type: 'string', description: '工作目录路径（仅用于 session_create / bridge_config / avatar_config；不支持修改已有会话目录；bridge_config / avatar_config 传 "" 清空默认）。' },
         workspaceId: { type: 'string', description: '已有 DSH workspaceId（仅 session_create）。' },
         model: { type: 'object', additionalProperties: true, description: '模型对象 { provider, model, reasoningEffort? }（用于 session_create / session_config / bridge_config / avatar_config）。' },
         clearModel: { type: 'boolean', description: '设为 true 以清空默认模型配置（仅 bridge_config / avatar_config）。' },
-        reasoningEffort: { type: 'string', description: '推理强度档位（用于 session_create / session_config / bridge_config / avatar_config；session_config 单独修改时自动沿用会话当前模型；bridge_config / avatar_config 传 "" 清空）。' },
+        reasoningEffort: { type: 'string', description: '思考强度档位（用于 session_create / session_config / bridge_config / avatar_config；session_config 单独修改时自动沿用会话当前模型；bridge_config / avatar_config 传 "" 清空）。' },
         agentPreset: { type: 'string', description: 'Agent 预设 ID，禁止传入 feishu-control（仅用于 session_create / bridge_config / avatar_config；不支持修改已有会话预设）。' },
         permissionPreset: { type: 'string', description: '权限预设 ID，不能为只读派生值 custom（用于 session_create / session_config / bridge_config / avatar_config；bridge_config / avatar_config 传 "" 清空）。' },
         planMode: { type: 'boolean', description: 'session_config 设为 true/false 以开启或关闭非总控会话的计划模式。' },
@@ -267,24 +274,18 @@ export function createControlTool({
         clearControlWorkspace: { type: 'boolean', description: 'bridge_config 设为 true 以清空总控会话自定义工作目录。' },
         controlTitle: { type: 'string', description: 'bridge_config 总控会话自定义标题（最多 120 字；传 "" 或 clearControlTitle: true 恢复默认）。' },
         clearControlTitle: { type: 'boolean', description: 'bridge_config 设为 true 以清空总控会话自定义标题。' },
-        controlModel: { type: 'object', additionalProperties: true, description: 'bridge_config 总控会话自定义模型对象 { provider, model, reasoningEffort? }。' },
-        clearControlModel: { type: 'boolean', description: 'bridge_config 设为 true 以清空总控会话自定义模型。' },
-        controlReasoningEffort: { type: 'string', description: 'bridge_config 总控会话自定义推理强度（传 "" 或 clearControlReasoningEffort: true 清空）。' },
-        clearControlReasoningEffort: { type: 'boolean', description: 'bridge_config 设为 true 以清空总控会话自定义推理强度。' },
         rebuildControl: { type: 'boolean', description: 'bridge_config 设为 true 以在保存配置后立即重建单例总控会话。' },
         includeSendAsUser: { type: 'boolean', description: 'app_health 生成权限深链时是否包含 send_as_user 权限（默认 true）。' },
         // Avatar knobs
         directEnabled: { type: 'boolean', description: 'avatar_config 是否开启活跃私聊监听。' },
         excludeMuted: { type: 'boolean', description: 'avatar_config 是否跳过免打扰会话。' },
-        pollIntervalMs: { type: 'integer', description: 'avatar_config 轮询间隔（毫秒，有效范围 5000–120000）。' },
+        pollIntervalMs: { type: 'integer', description: 'avatar_config 静默轮询上限（毫秒，有效范围 5000–120000，默认 15000；60s 内有活动自动按 5000、1–3 分钟按 10000 轮询）。' },
         debounceMs: { type: 'integer', description: 'avatar_config 防抖等待时间（毫秒，有效范围 0–60000）。' },
         maxWaitMs: { type: 'integer', description: 'avatar_config 最大攒批等待时间（毫秒，有效范围 10000–300000）。' },
+        autoResumeAfterMs: { type: 'integer', description: 'avatar_config 挂起会话静默自动恢复时间（毫秒；0 表示关闭，有效范围 60000–86400000，默认 600000 即 10 分钟）。' },
         replyToBots: { type: 'boolean', description: '群聊是否响应机器人/应用消息（仅 avatar_add_group / avatar_update_group）。' },
         groupMode: { type: 'string', enum: ['mention', 'keyword', 'all'], description: '群聊触发模式（avatar_add_group / avatar_update_group）。' },
         keywords: { type: 'array', items: { type: 'string' }, description: '群聊关键词列表（groupMode="keyword" 时建议提供非空数组，最多 30 项）。' },
-        includeOwnerInitiated: { type: 'boolean', description: 'avatar_resume_all 是否同时恢复本人主动发起的私聊（默认 false，仅恢复 owner_takeover / manual）。' },
-        // Skill bindings (personal Avatar only; remote bridge uses native session context)
-        avatarDefault: { type: 'array', items: { type: 'string' }, description: 'skill_bind 个人分身默认优先技能列表（技能正文读写/编辑仅在桌面端中控台完成）。' },
       },
       required: ['action'],
     },
@@ -338,6 +339,7 @@ export function createControlTool({
 
         if (action === 'session_create') {
           assertNotReservedPreset(args.agentPreset);
+          assertValidPermissionPreset(args.permissionPreset);
           if (args.model !== undefined) assertValidModelObject(args.model, 'model');
           const fn = requireServiceMethod(svc, 'createBusinessSession', action);
           const initialPrompt = cleanStr(args.initialPrompt);
@@ -468,7 +470,7 @@ export function createControlTool({
               throw new FeishuError({
                 type: 'validation',
                 subtype: 'bad_request',
-                message: 'session_config 的 reasoningEffort 不能为空字符串；如需切换模型并重置推理强度，请传入不带 reasoningEffort 的 model 对象。',
+                message: 'session_config 的 reasoningEffort 不能为空字符串；如需切换模型并重置思考强度，请传入不带 reasoningEffort 的 model 对象。',
                 retryable: false,
               });
             }
@@ -527,16 +529,14 @@ export function createControlTool({
 
         if (action === 'bridge_config') {
           assertNotReservedPreset(args.agentPreset);
+          assertValidPermissionPreset(args.permissionPreset);
           if (args.model !== undefined) assertValidModelObject(args.model, 'model');
-          if (args.controlModel !== undefined) assertValidModelObject(args.controlModel, 'controlModel');
           const patch = pickDefined(args, [
             'enabled', 'busyMode', 'reactionEnabled', 'reactionEmoji',
             'workspace', 'model', 'clearModel', 'reasoningEffort',
             'agentPreset', 'permissionPreset', 'adminOpenId',
             'controlWorkspace', 'clearControlWorkspace',
             'controlTitle', 'clearControlTitle',
-            'controlModel', 'clearControlModel',
-            'controlReasoningEffort', 'clearControlReasoningEffort',
             'rebuildControl',
           ]);
           if (Object.keys(patch).length === 0) {
@@ -561,10 +561,11 @@ export function createControlTool({
 
         if (action === 'avatar_config') {
           assertNotReservedPreset(args.agentPreset);
+          assertValidPermissionPreset(args.permissionPreset);
           if (args.model !== undefined) assertValidModelObject(args.model, 'model');
           const patch = pickDefined(args, [
             'enabled', 'directEnabled', 'excludeMuted',
-            'pollIntervalMs', 'debounceMs', 'maxWaitMs',
+            'pollIntervalMs', 'debounceMs', 'maxWaitMs', 'autoResumeAfterMs',
             'workspace', 'model', 'clearModel', 'reasoningEffort',
             'agentPreset', 'permissionPreset',
           ]);
@@ -593,38 +594,19 @@ export function createControlTool({
           return renderToolResult({ ok: true, action, ...(res && typeof res === 'object' ? res : { result: res }) });
         }
 
-        if (action === 'avatar_suspend') {
+        if (action === 'avatar_suspend' || action === 'avatar_resume') {
           const chatId = cleanStr(args.chatId);
           const sessionId = cleanStr(args.sessionId);
           if (!chatId && !sessionId) {
             throw new FeishuError({
               type: 'validation',
               subtype: 'missing_param',
-              message: 'avatar_suspend 需要提供 chatId 或 sessionId',
+              message: `${action} 需要提供 chatId 或 sessionId`,
               retryable: false,
             });
           }
-          const fn = requireServiceMethod(svc, 'avatarSuspend', action);
-          const res = await fn({ ...(chatId ? { chatId } : {}), ...(sessionId ? { sessionId } : {}) });
-          return renderToolResult({
-            ok: true,
-            action,
-            ...(res && typeof res === 'object' && 'avatar' in res ? res : { avatar: res }),
-          });
-        }
-
-        if (action === 'avatar_resume') {
-          const chatId = cleanStr(args.chatId);
-          const sessionId = cleanStr(args.sessionId);
-          if (!chatId && !sessionId) {
-            throw new FeishuError({
-              type: 'validation',
-              subtype: 'missing_param',
-              message: 'avatar_resume 需要提供 chatId 或 sessionId',
-              retryable: false,
-            });
-          }
-          const fn = requireServiceMethod(svc, 'avatarResume', action);
+          const method = action === 'avatar_suspend' ? 'avatarSuspend' : 'avatarResume';
+          const fn = requireServiceMethod(svc, method, action);
           const res = await fn({ ...(chatId ? { chatId } : {}), ...(sessionId ? { sessionId } : {}) });
           return renderToolResult({
             ok: true,
@@ -635,7 +617,7 @@ export function createControlTool({
 
         if (action === 'avatar_resume_all') {
           const fn = requireServiceMethod(svc, 'avatarResumeAll', action);
-          const res = await fn({ includeOwnerInitiated: args.includeOwnerInitiated === true });
+          const res = await fn();
           return renderToolResult({ ok: true, action, ...(res && typeof res === 'object' ? res : { result: res }) });
         }
 
@@ -704,6 +686,7 @@ export function createControlTool({
             });
           }
           assertNotReservedPreset(args.worker.agentPreset);
+          assertValidPermissionPreset(args.worker.permissionPreset);
           if (args.worker.model !== undefined && args.worker.model !== null) {
             assertValidModelObject(args.worker.model, 'worker.model');
           }
@@ -724,28 +707,6 @@ export function createControlTool({
           }
           const avatar = await fn(chatId, args.worker);
           return renderToolResult({ ok: true, action, chatId, avatar });
-        }
-
-        // ==================== SKILLS ====================
-        if (action === 'skill_list') {
-          const fn = requireServiceMethod(svc, 'listSkills', action);
-          const res = await fn();
-          return renderToolResult({ ok: true, action, ...(res && typeof res === 'object' ? res : { skills: res }) });
-        }
-
-        if (action === 'skill_bind') {
-          if (!Array.isArray(args.avatarDefault)) {
-            throw new FeishuError({
-              type: 'validation',
-              subtype: 'missing_param',
-              message: 'skill_bind 需要提供 avatarDefault 数组',
-              retryable: false,
-            });
-          }
-          const fn = requireServiceMethod(svc, 'bindSkills', action);
-          const res = await fn({ avatarDefault: args.avatarDefault });
-          const boundSkills = res && typeof res === 'object' && 'boundSkills' in res ? res.boundSkills : res;
-          return renderToolResult({ ok: true, action, boundSkills });
         }
 
         throw new FeishuError({

@@ -6,13 +6,13 @@
 {"action":"import","target":"file:<文件 token>","fileExtension":"html","targetType":"docx"}
 ```
 
-指定云盘位置时，`destination` 传文件夹链接或 `folder:<token>`（省略则导入到云盘根目录）。拿到 `ticket` 后沿用同一调用身份查询。
+指定云盘位置时，`destination` 传文件夹链接或 `folder:<token>`（省略则导入到云盘根目录）。拿到 `ticket` 后以 `identity="user"` 查询。
 
 ```json
 {"action":"task","taskKind":"import","taskId":"<ticket>","identity":"user"}
 ```
 
-查询示例中的 `user` 换成导入返回的 `identity`。状态看 `result.job_status`。
+状态看 `result.job_status`。
 
 - `0` 表示已完成。返回 `result.url`，同时说明 `result.extra` 中的截断提示（如有）。需要继续操作正文时，保留 `result.token`。
 - `1` 或 `2` 表示处理中，保留 `ticket` 并查询同一任务。

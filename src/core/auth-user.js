@@ -20,6 +20,10 @@ const USER_TOKEN_VERSION = 1;
 /** Refresh proactively 5 minutes before access_token expiry. */
 export const REFRESH_MARGIN_MS = 5 * 60 * 1_000;
 const REFRESH_HTTP_TIMEOUT_MS = 60_000;
+const DEVICE_AUTH_TIMEOUT_MS = 30_000;
+const DEVICE_POLL_HTTP_TIMEOUT_MS = 30_000;
+const USER_INFO_TIMEOUT_MS = 10_000;
+const MAX_CONSECUTIVE_POLL_ERRORS = 15;
 const KEEPALIVE_INTERVAL_MS = 15 * 60 * 1_000;
 const REFRESH_TOKEN_PROACTIVE_WINDOW_MS = 2 * 24 * 60 * 60 * 1_000;
 
@@ -66,6 +70,8 @@ export class UserTokenStore {
   #credentials;
   #secretRef;
   #secrets = null;
+  #epoch = 0;
+  #queue = Promise.resolve();
 
   constructor({ path, credentials = null, secretRef = USER_TOKEN_SECRET_REF }) {
     this.#store = new JsonStore(path, normalizeTokenMeta);
@@ -76,6 +82,13 @@ export class UserTokenStore {
   }
 
   get meta() { return this.#store.value; }
+  get epoch() { return this.#epoch; }
+
+  #enqueue(fn) {
+    const run = this.#queue.then(fn, fn);
+    this.#queue = run.catch(() => undefined);
+    return run;
+  }
 
   get document() {
     const meta = this.#store.value;
@@ -88,52 +101,67 @@ export class UserTokenStore {
   }
 
   async load() {
-    await this.#store.load();
-    if (!this.#store.value) {
-      this.#secrets = null;
-      return this;
-    }
-    if (this.#credentials) {
-      try {
-        const res = await this.#credentials.resolve(this.#secretRef);
-        if (typeof res?.value === 'string' && res.value) {
-          const parsed = JSON.parse(res.value);
-          this.#secrets = {
-            accessToken: cleanStr(parsed?.accessToken),
-            refreshToken: cleanStr(parsed?.refreshToken),
-          };
-        }
-      } catch {
+    return this.#enqueue(async () => {
+      await this.#store.load();
+      this.#epoch += 1;
+      if (!this.#store.value) {
         this.#secrets = null;
+        return this;
       }
-    }
-    return this;
+      if (this.#credentials) {
+        try {
+          const res = await this.#credentials.resolve(this.#secretRef);
+          if (typeof res?.value === 'string' && res.value) {
+            const parsed = JSON.parse(res.value);
+            this.#secrets = {
+              accessToken: cleanStr(parsed?.accessToken),
+              refreshToken: cleanStr(parsed?.refreshToken),
+            };
+          } else {
+            this.#secrets = null;
+          }
+        } catch {
+          this.#secrets = null;
+        }
+      }
+      return this;
+    });
   }
 
-  async save(patch = {}) {
-    const fields = definedFields(patch);
-    const current = this.document ?? {};
-    const accessToken = Object.hasOwn(fields, 'accessToken') ? cleanStr(fields.accessToken) : cleanStr(current.accessToken);
-    const refreshToken = Object.hasOwn(fields, 'refreshToken') ? cleanStr(fields.refreshToken) : cleanStr(current.refreshToken);
+  async save(patch = {}, { guard } = {}) {
+    return this.#enqueue(async () => {
+      if (typeof guard === 'function' && !guard()) return null;
+      const fields = definedFields(patch);
+      const current = this.document ?? {};
+      const accessToken = Object.hasOwn(fields, 'accessToken') ? cleanStr(fields.accessToken) : cleanStr(current.accessToken);
+      const refreshToken = Object.hasOwn(fields, 'refreshToken') ? cleanStr(fields.refreshToken) : cleanStr(current.refreshToken);
+      const nextSecrets = { accessToken, refreshToken };
 
-    if (this.#credentials) {
-      await this.#credentials.set(this.#secretRef, JSON.stringify({ accessToken, refreshToken }));
-    }
-    this.#secrets = { accessToken, refreshToken };
+      if (this.#credentials) {
+        await this.#credentials.set(this.#secretRef, JSON.stringify(nextSecrets));
+      }
 
-    const metaPatch = { ...fields };
-    delete metaPatch.accessToken;
-    delete metaPatch.refreshToken;
-    await this.#store.update((prev) => ({ ...(prev ?? {}), ...metaPatch }));
-    return this.document;
+      const metaPatch = { ...fields };
+      delete metaPatch.accessToken;
+      delete metaPatch.refreshToken;
+      await this.#store.update((prev) => ({ ...(prev ?? {}), ...metaPatch }));
+      this.#secrets = nextSecrets;
+      this.#epoch += 1;
+      return this.document;
+    });
   }
 
-  async clear() {
-    this.#secrets = null;
-    if (this.#credentials) {
-      await this.#credentials.unset?.(this.#secretRef).catch(() => undefined);
-    }
-    await this.#store.clear();
+  async clear({ guard } = {}) {
+    return this.#enqueue(async () => {
+      if (typeof guard === 'function' && !guard()) return false;
+      if (this.#credentials) {
+        await this.#credentials.unset?.(this.#secretRef).catch(() => undefined);
+      }
+      await this.#store.clear();
+      this.#secrets = null;
+      this.#epoch += 1;
+      return true;
+    });
   }
 
   grantedScopes() {
@@ -173,6 +201,33 @@ function sleep(ms, signal) {
   });
 }
 
+function createLinkedAbortController(parentSignal, timeoutMs) {
+  const controller = new AbortController();
+  const onParentAbort = () => {
+    controller.abort(parentSignal.reason ?? Object.assign(new Error('Aborted'), { name: 'AbortError' }));
+  };
+  if (parentSignal) {
+    if (parentSignal.aborted) {
+      onParentAbort();
+      return { signal: controller.signal, cleanup() {} };
+    }
+    parentSignal.addEventListener('abort', onParentAbort, { once: true });
+  }
+  const timer = timeoutMs > 0
+    ? setTimeout(() => {
+      controller.abort(Object.assign(new Error(`Request timed out after ${timeoutMs}ms`), { name: 'TimeoutError' }));
+    }, timeoutMs)
+    : null;
+  timer?.unref?.();
+  return {
+    signal: controller.signal,
+    cleanup() {
+      if (timer) clearTimeout(timer);
+      parentSignal?.removeEventListener('abort', onParentAbort);
+    },
+  };
+}
+
 async function postForm(fetchImpl, url, form, { headers = {}, signal } = {}) {
   const res = await fetchImpl(url, {
     method: 'POST',
@@ -185,7 +240,10 @@ async function postForm(fetchImpl, url, form, { headers = {}, signal } = {}) {
   try {
     data = text ? JSON.parse(text) : {};
   } catch {
-    throw new Error(`OAuth endpoint returned non-JSON (HTTP ${res.status})`);
+    throw Object.assign(new Error(`OAuth endpoint returned non-JSON (HTTP ${res.status})`), {
+      status: res.status,
+      nonJson: true,
+    });
   }
   return { status: res.status, ok: res.ok, data };
 }
@@ -199,6 +257,10 @@ export class UserAuthService {
   #logger;
   #refreshInflight = null;
   #loginSession = null;
+  #loginSeq = 0;
+  #loginSetupController = null;
+  #authEpoch = 0;
+  #disposed = false;
   #keepaliveTimer = null;
 
   constructor({
@@ -319,6 +381,8 @@ export class UserAuthService {
     const app = this.#configStore.app;
     const appSecret = await this.#configStore.resolveSecret();
     const doc = this.#tokenStore.document;
+    const authEpoch = this.#authEpoch;
+    const storeEpoch = this.#tokenStore.epoch;
     if (!app || !appSecret || !doc || doc.appId !== app.appId || !this.#tokenStore.isRefreshUsable(now)) {
       throw new FeishuError({
         type: 'auth',
@@ -327,6 +391,20 @@ export class UserAuthService {
         retryable: false,
       });
     }
+    const snapshotAppId = app.appId;
+    const snapshotRefreshToken = doc.refreshToken;
+    const isSameSnapshot = () => {
+      if (this.#authEpoch !== authEpoch || this.#tokenStore.epoch !== storeEpoch) return false;
+      const curApp = this.#configStore.app;
+      const curDoc = this.#tokenStore.document;
+      return Boolean(
+        curApp
+        && curApp.appId === snapshotAppId
+        && curDoc
+        && curDoc.appId === snapshotAppId
+        && curDoc.refreshToken === snapshotRefreshToken,
+      );
+    };
 
     const ep = brandEndpoints(app.brand);
     // Detach completely from caller AbortSignal: use an independent 60s timeout
@@ -348,8 +426,8 @@ export class UserAuthService {
 
       if (!ok || data.error || !data.access_token) {
         const desc = data.error_description || data.error || `HTTP ${status}`;
-        if (data.error === 'invalid_grant' || data.error === 'expired_token') {
-          await this.#tokenStore.clear();
+        if ((data.error === 'invalid_grant' || data.error === 'expired_token') && isSameSnapshot()) {
+          await this.#tokenStore.clear({ guard: isSameSnapshot });
         }
         throw new FeishuError({
           type: 'auth',
@@ -361,18 +439,41 @@ export class UserAuthService {
         });
       }
 
+      const handleSuperseded = () => {
+        const curApp = this.#configStore.app;
+        if (curApp?.appId === snapshotAppId && this.#tokenStore.isAccessUsable(this.#now())) {
+          return this.#tokenStore.document.accessToken;
+        }
+        throw new FeishuError({
+          type: 'auth',
+          subtype: 'refresh_token_unavailable',
+          message: '用户登录状态已变更，本次凭证刷新已放弃。',
+          retryable: false,
+        });
+      };
+
+      if (!isSameSnapshot()) {
+        return handleSuperseded();
+      }
+
       const issuedAt = this.#now();
       const accessExpiresIn = Number(data.expires_in) || 7200;
       const refreshExpiresIn = Number(data.refresh_token_expires_in ?? data.refresh_expires_in) || 0;
-      const saved = await this.#tokenStore.save({
-        appId: app.appId,
-        accessToken: data.access_token,
-        refreshToken: data.refresh_token || doc.refreshToken,
-        accessTokenExpiresAt: issuedAt + accessExpiresIn * 1000,
-        refreshTokenExpiresAt: refreshExpiresIn > 0 ? issuedAt + refreshExpiresIn * 1000 : doc.refreshTokenExpiresAt,
-        refreshTokenIssued: Boolean(data.refresh_token || doc.refreshToken),
-        scope: cleanStr(data.scope) || doc.scope,
-      });
+      const saved = await this.#tokenStore.save(
+        {
+          appId: app.appId,
+          accessToken: data.access_token,
+          refreshToken: data.refresh_token || doc.refreshToken,
+          accessTokenExpiresAt: issuedAt + accessExpiresIn * 1000,
+          refreshTokenExpiresAt: refreshExpiresIn > 0 ? issuedAt + refreshExpiresIn * 1000 : doc.refreshTokenExpiresAt,
+          refreshTokenIssued: Boolean(data.refresh_token || doc.refreshToken),
+          scope: cleanStr(data.scope) || doc.scope,
+        },
+        { guard: isSameSnapshot },
+      );
+      if (!saved) {
+        return handleSuperseded();
+      }
       return saved.accessToken;
     } finally {
       clearTimeout(timer);
@@ -386,11 +487,18 @@ export class UserAuthService {
     preset = SCOPE_PRESETS.ALL,
     domains = null,
     extraScopes = [],
-    includeSendAsUser = true,
+    includeSendAsUser = undefined,
   } = {}) {
+    if (this.#disposed) {
+      throw new FeishuError({
+        type: 'cancelled',
+        subtype: 'aborted',
+        message: '用户授权服务已释放',
+        retryable: false,
+      });
+    }
     const app = this.#configStore.app;
-    const appSecret = await this.#configStore.resolveSecret();
-    if (!app || !appSecret) {
+    if (!app) {
       throw new FeishuError({
         type: 'auth',
         subtype: 'app_not_configured',
@@ -400,113 +508,202 @@ export class UserAuthService {
     }
 
     this.cancelLogin();
-
-    const { catalog } = await syncRemoteScopes({ brand: app.brand, fetchImpl: this.#fetchImpl });
-    const scopeStr = buildUserScopeString({ preset, domains, extraScopes, includeSendAsUser, catalog });
-    const ep = brandEndpoints(app.brand);
-    const basic = Buffer.from(`${app.appId}:${appSecret}`).toString('base64');
-
-    const { ok, status, data } = await postForm(
-      this.#fetchImpl,
-      `${ep.accounts}/oauth/v1/device_authorization`,
-      { client_id: app.appId, scope: scopeStr },
-      { headers: { Authorization: `Basic ${basic}` } },
-    );
-
-    if (!ok || data.error || !data.device_code) {
-      throw new FeishuError({
-        type: 'auth',
-        subtype: 'device_auth_failed',
-        status,
-        message: `发起用户扫码授权失败: ${data.error_description || data.error || `HTTP ${status}`}`,
-        retryable: false,
-      });
-    }
-
-    const verificationUrl = cleanStr(data.verification_uri);
-    const completeUrl = cleanStr(data.verification_uri_complete);
-    const userCode = cleanStr(data.user_code);
-    const qrUrl = completeUrl || verificationUrl;
-    const qrNeedsUserCode = Boolean(verificationUrl && userCode && (!completeUrl || completeUrl.length > 600));
-    const scanUrl = qrNeedsUserCode ? verificationUrl : qrUrl;
-    let qrDataUrl = null;
-    if (scanUrl && scanUrl.length <= 600) {
-      try {
-        qrDataUrl = await this.#qrCodeImpl(scanUrl);
-      } catch {
-        // Keep the browser verification link available if QR generation fails.
+    const seq = ++this.#loginSeq;
+    const setupController = new AbortController();
+    this.#loginSetupController = setupController;
+    const isStale = () => this.#disposed || this.#loginSeq !== seq || setupController.signal.aborted;
+    const throwIfStale = () => {
+      if (isStale()) {
+        throw new FeishuError({
+          type: 'cancelled',
+          subtype: 'aborted',
+          message: '用户扫码授权请求已取消或被新请求替换',
+          retryable: false,
+        });
       }
-    }
-    const expiresIn = Number(data.expires_in) || 240;
-    const intervalSec = Math.max(2, Number(data.interval) || 5);
-    const controller = new AbortController();
-
-    const session = {
-      sessionId: randomUUID(),
-      state: 'pending',
-      controller,
-      qrUrl,
-      qrDataUrl,
-      qrNeedsUserCode,
-      userCode,
-      expireAt: this.#now() + expiresIn * 1000,
-      error: null,
     };
-    this.#loginSession = session;
 
-    // Background poll loop
-    this.#pollDeviceToken({
-      session,
-      app,
-      appSecret,
-      deviceCode: data.device_code,
-      intervalMs: intervalSec * 1000,
-      requestedScope: scopeStr,
-    }).catch((err) => {
-      if (!session.controller.signal.aborted) {
-        session.state = 'failed';
-        session.error = err?.message || String(err);
-        this.#logger.warn?.('[feishu-im] user login failed:', session.error);
+    try {
+      const appSecret = await this.#configStore.resolveSecret();
+      throwIfStale();
+      if (!appSecret) {
+        throw new FeishuError({
+          type: 'auth',
+          subtype: 'app_not_configured',
+          message: '请先完成飞书应用接入，再授权个人用户身份。',
+          retryable: false,
+        });
       }
-    });
 
-    return this.status();
+      const { catalog } = await syncRemoteScopes({ brand: app.brand, fetchImpl: this.#fetchImpl });
+      throwIfStale();
+      const scopeStr = buildUserScopeString({ preset, domains, extraScopes, includeSendAsUser, catalog });
+      const ep = brandEndpoints(app.brand);
+      const basic = Buffer.from(`${app.appId}:${appSecret}`).toString('base64');
+
+      const linked = createLinkedAbortController(setupController.signal, DEVICE_AUTH_TIMEOUT_MS);
+      let resp;
+      try {
+        resp = await postForm(
+          this.#fetchImpl,
+          `${ep.accounts}/oauth/v1/device_authorization`,
+          { client_id: app.appId, scope: scopeStr },
+          { headers: { Authorization: `Basic ${basic}` }, signal: linked.signal },
+        );
+      } catch (err) {
+        throwIfStale();
+        throw err;
+      } finally {
+        linked.cleanup();
+      }
+      throwIfStale();
+      const { ok, status, data } = resp;
+
+      if (!ok || data.error || !data.device_code) {
+        throw new FeishuError({
+          type: 'auth',
+          subtype: 'device_auth_failed',
+          status,
+          message: `发起用户扫码授权失败: ${data.error_description || data.error || `HTTP ${status}`}`,
+          retryable: false,
+        });
+      }
+
+      const verificationUrl = cleanStr(data.verification_uri);
+      const completeUrl = cleanStr(data.verification_uri_complete);
+      const userCode = cleanStr(data.user_code);
+      const qrUrl = completeUrl || verificationUrl;
+      const qrNeedsUserCode = Boolean(verificationUrl && userCode && (!completeUrl || completeUrl.length > 600));
+      const scanUrl = qrNeedsUserCode ? verificationUrl : qrUrl;
+      let qrDataUrl = null;
+      if (scanUrl && scanUrl.length <= 600) {
+        try {
+          qrDataUrl = await this.#qrCodeImpl(scanUrl);
+        } catch {
+          // Keep the browser verification link available if QR generation fails.
+        }
+        throwIfStale();
+      }
+      const expiresIn = Number(data.expires_in) || 240;
+      const intervalSec = Math.max(2, Number(data.interval) || 5);
+      const controller = new AbortController();
+
+      const session = {
+        sessionId: randomUUID(),
+        state: 'pending',
+        controller,
+        qrUrl,
+        qrDataUrl,
+        qrNeedsUserCode,
+        userCode,
+        expireAt: this.#now() + expiresIn * 1000,
+        error: null,
+      };
+      this.#loginSession = session;
+
+      // Background poll loop
+      this.#pollDeviceToken({
+        session,
+        app,
+        appSecret,
+        deviceCode: data.device_code,
+        intervalMs: intervalSec * 1000,
+        requestedScope: scopeStr,
+      }).catch((err) => {
+        if (!session.controller.signal.aborted && !this.#disposed && this.#loginSession === session) {
+          session.state = 'failed';
+          session.error = err?.message || String(err);
+          this.#logger.warn?.('[feishu-im] user login failed:', session.error);
+        }
+      });
+
+      return this.status();
+    } finally {
+      if (this.#loginSetupController === setupController) {
+        this.#loginSetupController = null;
+      }
+    }
   }
 
   async #pollDeviceToken({ session, app, appSecret, deviceCode, intervalMs, requestedScope }) {
     const ep = brandEndpoints(app.brand);
     let delayMs = intervalMs;
+    let consecutiveErrors = 0;
+    const isSessionActive = () => (
+      !session.controller.signal.aborted && !this.#disposed && this.#loginSession === session
+    );
 
-    while (!session.controller.signal.aborted && this.#now() < session.expireAt) {
+    while (isSessionActive() && this.#now() < session.expireAt) {
       await sleep(delayMs, session.controller.signal);
-      const { data } = await postForm(
-        this.#fetchImpl,
-        `${ep.accounts}/oauth/v3/token`,
-        {
-          grant_type: 'urn:ietf:params:oauth:grant-type:device_code',
-          device_code: deviceCode,
-          client_id: app.appId,
-          client_secret: appSecret,
-        },
-        { signal: session.controller.signal },
-      );
+      if (!isSessionActive()) return;
+
+      const linked = createLinkedAbortController(session.controller.signal, DEVICE_POLL_HTTP_TIMEOUT_MS);
+      let status;
+      let data;
+      try {
+        ({ status, data } = await postForm(
+          this.#fetchImpl,
+          `${ep.accounts}/oauth/v3/token`,
+          {
+            grant_type: 'urn:ietf:params:oauth:grant-type:device_code',
+            device_code: deviceCode,
+            client_id: app.appId,
+            client_secret: appSecret,
+          },
+          { signal: linked.signal },
+        ));
+      } catch (err) {
+        if (!isSessionActive()) return;
+        const isTransient = err?.nonJson
+          ? (err.status >= 500 || err.status === 429)
+          : (err?.status == null || err.status >= 500 || err.status === 429);
+        if (isTransient && consecutiveErrors < MAX_CONSECUTIVE_POLL_ERRORS) {
+          consecutiveErrors += 1;
+          this.#logger.warn?.('[feishu-im] transient user login poll error, retrying:', err?.message || String(err));
+          continue;
+        }
+        throw err;
+      } finally {
+        linked.cleanup();
+      }
+      if (!isSessionActive()) return;
+
+      if (!data.access_token && !data.error && (status >= 500 || status === 429)) {
+        if (consecutiveErrors < MAX_CONSECUTIVE_POLL_ERRORS) {
+          consecutiveErrors += 1;
+          continue;
+        }
+        session.state = 'failed';
+        session.error = `HTTP ${status}`;
+        return;
+      }
+      consecutiveErrors = 0;
 
       if (data.access_token) {
         const issuedAt = this.#now();
-        const user = await this.#fetchUserInfo(ep.open, data.access_token);
+        const user = await this.#fetchUserInfo(ep.open, data.access_token, {
+          signal: session.controller.signal,
+        });
+        if (!isSessionActive()) return;
         const expiresIn = Number(data.expires_in) || 7200;
         const refreshExpiresIn = Number(data.refresh_token_expires_in ?? data.refresh_expires_in) || 0;
-        await this.#tokenStore.save({
-          appId: app.appId,
-          accessToken: data.access_token,
-          refreshToken: cleanStr(data.refresh_token),
-          accessTokenExpiresAt: issuedAt + expiresIn * 1000,
-          refreshTokenExpiresAt: refreshExpiresIn > 0 ? issuedAt + refreshExpiresIn * 1000 : null,
-          refreshTokenIssued: Boolean(cleanStr(data.refresh_token)),
-          scope: cleanStr(data.scope) || requestedScope,
-          user,
-          authorizedAt: new Date(issuedAt).toISOString(),
-        });
+        this.#authEpoch += 1;
+        this.#refreshInflight = null;
+        const saved = await this.#tokenStore.save(
+          {
+            appId: app.appId,
+            accessToken: data.access_token,
+            refreshToken: cleanStr(data.refresh_token),
+            accessTokenExpiresAt: issuedAt + expiresIn * 1000,
+            refreshTokenExpiresAt: refreshExpiresIn > 0 ? issuedAt + refreshExpiresIn * 1000 : null,
+            refreshTokenIssued: Boolean(cleanStr(data.refresh_token)),
+            scope: cleanStr(data.scope) || requestedScope,
+            user,
+            authorizedAt: new Date(issuedAt).toISOString(),
+          },
+          { guard: isSessionActive },
+        );
+        if (!saved || !isSessionActive()) return;
         session.state = 'succeeded';
         return;
       }
@@ -531,17 +728,19 @@ export class UserAuthService {
       return;
     }
 
-    if (!session.controller.signal.aborted && session.state === 'pending') {
+    if (isSessionActive() && session.state === 'pending') {
       session.state = 'expired';
       session.error = '授权二维码已过期';
     }
   }
 
-  async #fetchUserInfo(openBase, accessToken) {
+  async #fetchUserInfo(openBase, accessToken, { signal, timeoutMs = USER_INFO_TIMEOUT_MS } = {}) {
+    const linked = createLinkedAbortController(signal, timeoutMs);
     try {
       const res = await this.#fetchImpl(`${openBase}/open-apis/authen/v1/user_info`, {
         method: 'GET',
         headers: { Authorization: `Bearer ${accessToken}` },
+        signal: linked.signal,
       });
       if (!res.ok) return {};
       const json = await res.json();
@@ -557,10 +756,17 @@ export class UserAuthService {
       };
     } catch {
       return {};
+    } finally {
+      linked.cleanup();
     }
   }
 
   cancelLogin() {
+    this.#loginSeq += 1;
+    if (this.#loginSetupController) {
+      this.#loginSetupController.abort();
+      this.#loginSetupController = null;
+    }
     if (!this.#loginSession) return;
     this.#loginSession.controller.abort();
     if (this.#loginSession.state === 'pending') {
@@ -569,6 +775,8 @@ export class UserAuthService {
   }
 
   async revoke() {
+    this.#authEpoch += 1;
+    this.#refreshInflight = null;
     this.cancelLogin();
     await this.#tokenStore.clear();
     return this.status();
@@ -577,9 +785,10 @@ export class UserAuthService {
   startKeepalive() {
     if (this.#keepaliveTimer) return;
     this.#keepaliveTimer = setInterval(() => {
+      const app = this.#configStore.app;
       const doc = this.#tokenStore.document;
-      if (!doc || !this.#tokenStore.isRefreshUsable(this.#now())) return;
       const now = this.#now();
+      if (!app || !doc || doc.appId !== app.appId || !this.#tokenStore.isRefreshUsable(now)) return;
       const accessExpiring = !this.#tokenStore.isAccessUsable(now);
       const refreshExpiring = doc.refreshTokenExpiresAt && (doc.refreshTokenExpiresAt - now <= REFRESH_TOKEN_PROACTIVE_WINDOW_MS);
       if (accessExpiring || refreshExpiring) {
@@ -592,6 +801,7 @@ export class UserAuthService {
   }
 
   dispose() {
+    this.#disposed = true;
     if (this.#keepaliveTimer) {
       clearInterval(this.#keepaliveTimer);
       this.#keepaliveTimer = null;

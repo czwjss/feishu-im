@@ -4,8 +4,8 @@
  * Aligns with lark-cli/internal/errclass:
  * - 99991672 (app_scope_not_applied) -> app admin owns it -> return launcher consoleUrl
  * - 99991679 (user_scope_missing)    -> end user owns it  -> NEVER expose admin consoleUrl; guide incremental OAuth
- * - 99991663 / 99991668 / 99991677   -> token expired     -> retryable by core runtime after single force-refresh
- * - HTTP 429 / 99991400              -> rate limited      -> parse x-ogw-ratelimit-reset / Retry-After
+ * - 99991663 / 99991664 / 99991668 / 99991677 -> token expired     -> retryable by core runtime after single force-refresh
+ * - HTTP 429 / 99991400 / 99991401            -> rate limited      -> parse x-ogw-ratelimit-reset / Retry-After
  */
 import { buildLauncherUrl, buildMissingScopeAddons } from './scopes.js';
 
@@ -63,17 +63,19 @@ export class FeishuError extends Error {
 }
 
 function getHeader(headers, name) {
-  if (!headers) return null;
+  if (!headers) return undefined;
   if (typeof headers.get === 'function') {
-    return headers.get(name) ?? headers.get(name.toLowerCase()) ?? null;
+    const val = headers.get(name) ?? headers.get(name.toLowerCase());
+    return val == null ? undefined : val;
   }
   const target = name.toLowerCase();
   for (const [k, v] of Object.entries(headers)) {
     if (k.toLowerCase() === target) {
-      return Array.isArray(v) ? String(v[0]) : String(v);
+      const raw = Array.isArray(v) ? v[0] : v;
+      return raw == null ? undefined : String(raw);
     }
   }
-  return null;
+  return undefined;
 }
 
 /**
@@ -113,10 +115,12 @@ export function extractMissingScopes(payload) {
   }
   // Fallback: extract scope-like tokens from Feishu error messages such as "[im:message, docx:document:readonly]".
   const msg = typeof payload?.msg === 'string' ? payload.msg : (typeof payload?.message === 'string' ? payload.message : '');
-  const bracketMatches = msg.matchAll(/\[([a-z0-9_.:,\s-]+)\]/gi);
+  const scopeTokenRe = /^[a-z][a-z0-9_.-]*(?::[a-z0-9_.*-]+)+$/i;
+  const bracketMatches = msg.matchAll(/\[([a-z0-9_.*:,\s-]+)\]/gi);
   for (const m of bracketMatches) {
-    for (const token of m[1].split(/[,\s]+/)) {
-      if (token.includes(':')) scopes.add(token.trim());
+    for (const rawToken of m[1].split(/[,\s]+/)) {
+      const token = rawToken.trim();
+      if (scopeTokenRe.test(token)) scopes.add(token);
     }
   }
   return [...scopes].sort();
@@ -141,7 +145,7 @@ function unwrapAxiosOrSdkError(raw) {
 /**
  * Classify any Feishu SDK/HTTP/business error into a structured FeishuError.
  */
-export function classifyFeishuError(raw, { brand = 'feishu', appId = null, identity = 'bot' } = {}) {
+export function classifyFeishuError(raw, { brand = 'feishu', appId = null, identity = 'user' } = {}) {
   const unwrapped = unwrapAxiosOrSdkError(raw);
   if (unwrapped.already) return unwrapped.already;
 

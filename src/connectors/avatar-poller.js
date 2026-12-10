@@ -1,103 +1,86 @@
 /**
  * User Message Poller for Feishu Avatar Auto-Reply.
  *
- * Architecture highlights:
- * - Zero-write-storm persistence: `lastPollAt`, `lastSuccessPollAt`, `lastError`, and mute cache
- *   stay in memory; `avatar-state.json` is written ONLY when durable state (`cursorMs`, `cursorIds`,
- *   `pending`, `recentIds`, `pendingContextSync`, `sessionId`, `title`, `suspendedAt`,
- *   `suspendReason`, `ownerSpokeAt`, or newly discovered `botP2pIds`) actually changes.
- * - Per-chat serialization (`store.withChatLock`) + Delta atomic state merge across `#pollChat`,
- *   `preflightChat`, `suspendChat`, `resumeChat`, `resumeAllSuspended`, and `removeGroup`.
- * - 3-way bounded concurrent polling with immediate 429 AbortController circuit-breaker,
- *   Rank-Diff + Top-3 hot P2P polling, in-batch parent sender map before API lookup, and
- *   persisted app/bot P2P filtering (`botP2pIds`, cap 200).
- * - Explicit Owner takeover suspend (distinguishing `owner_initiated` P2P starts from
- *   `owner_takeover` and `manual`): once a manual Owner message is detected, that chat is
- *   immediately suspended (`suspendedAt` persisted, `pending` cleared, timers cancelled, queued
- *   auto prompts evicted via `dispatcher.onChatSuspended`) and completely excluded from polling
- *   until explicitly resumed in the Console or DSH session window (in-flight turns are NOT cancelled).
- * - Server-anchored resume: `resumeChat` fetches the latest Feishu message (`ByCreateTimeDesc`,
- *   `page_size=1`) to anchor `cursorMs` / `resumedAt` / `cursorIds` / `recentIds` immune to local
- *   clock skew, and records `pendingContextSync` so the next dispatch injects recent conversation context.
+ * Keeps polling mechanics focused and readable:
+ * - Zero-write-storm persistence: telemetry and mute cache stay in memory; `avatar-state.json`
+ *   is updated only when durable chat state or `botP2pIds` changes.
+ * - Exact monotonic ordered-prefix polling (`K=2` confirmation, 5-minute full reconciliation sweep)
+ *   with adaptive polling cadence (5s active / 10s warm / `pollIntervalMs` ceiling) and AIMD bounded
+ *   concurrency (2–8, base 4) across active non-muted human P2P chats (Top-20) and configured
+ *   monitored groups (up to 20), with immediate HTTP 429 AbortController circuit-breaker.
+ * - Per-chat `store.withChatLock` serialization + Delta atomic merge across `#pollChat`,
+ *   `preflightChat` (single-page freshness poll / HEAD probe), and management ops in `avatar-service.js`.
+ * - Deterministic self-send tracking via `message_id` (`isSelfMessage`) + in-flight send flag
+ *   (`isSendingTo`); any other Owner message immediately suspends the chat (`owner_takeover`)
+ *   until explicitly resumed or auto-resumed after the configured quiet window.
  */
-import {
-  extractInteractiveCardText,
-  extractMessageContent,
-  stripCardImagePlaceholders,
-} from '../core/message-codec.js';
-import { assertNonControlPreset } from '../core/store.js';
+import { extractMessageContent } from '../core/message-codec.js';
+import { createAvatarService } from './avatar-service.js';
 import {
   AVATAR_MAX_BOT_P2P_IDS,
   AVATAR_MAX_CURSOR_IDS,
-  AVATAR_MAX_GROUPS,
   AVATAR_MAX_PENDING_PER_CHAT,
   AVATAR_MAX_RECENT_IDS,
   AVATAR_SUSPEND_REASONS,
 } from './avatar-store.js';
 
-const ACTIVE_P2P_PAGE_SIZE = 30;
+const ACTIVE_P2P_LIMIT = 20;
+const ACTIVE_P2P_FETCH_PAGE_SIZE = 50;
+const ACTIVE_P2P_MAX_DISCOVER_PAGES = 5;
+const GROUP_ORDER_FETCH_PAGE_SIZE = 100;
+const GROUP_ORDER_MAX_PAGES = 5;
+const EARLY_STOP_CONFIRM_COUNT = 2;
+const FULL_SWEEP_INTERVAL_MS = 5 * 60_000;
+const ADAPTIVE_ACTIVE_POLL_MS = 5_000;
+const ADAPTIVE_WARM_POLL_MS = 10_000;
+const ADAPTIVE_ACTIVE_WINDOW_MS = 60_000;
+const ADAPTIVE_WARM_WINDOW_MS = 180_000;
 const MAX_POLL_PAGES = 3;
-const POLL_CONCURRENCY = 3;
+const POLL_CONCURRENCY_MIN = 2;
+const POLL_CONCURRENCY_BASE = 4;
+const POLL_CONCURRENCY_MAX = 8;
 const MUTE_BATCH_SIZE = 100;
 const MUTE_CACHE_TTL_MS = 3 * 60_000;
-const HOT_CHAT_WINDOW_MS = 10 * 60_000;
-const TOP_HOT_P2P_COUNT = 3;
-const COLD_P2P_STRIDE = 6;
-const WARM_GROUP_STRIDE = 1;
 const MAX_PARENT_CACHE = 200;
 const P2P_STATE_RETENTION_MS = 7 * 24 * 60 * 60 * 1000;
-const OWNER_INITIATED_RETENTION_MS = 14 * 24 * 60 * 60 * 1000;
 const MAX_P2P_STATE_ENTRIES = 100;
 const DEFAULT_RECENT_LIMIT = 20;
 
-const VALID_SUSPEND_REASONS = new Set(Object.values(AVATAR_SUSPEND_REASONS));
-const MEDIA_ONLY_MSG_TYPES = new Set(['image', 'file', 'audio', 'media']);
-
-function notConfiguredError(message) {
-  return Object.assign(new Error(message), { code: 'not_configured' });
-}
-
 function isAbortError(err) {
-  return Boolean(err && (err.name === 'AbortError' || err.code === 'ABORT_ERR'));
+  return Boolean(
+    err && (
+      err.name === 'AbortError'
+      || err.code === 'ABORT_ERR'
+      || err.code === 'ERR_CANCELED'
+      || err.type === 'cancelled'
+      || err.subtype === 'aborted'
+    ),
+  );
 }
 
-function parseRawContentJson(msg) {
-  const raw = msg?.body?.content;
-  if (!raw || typeof raw !== 'string') return null;
-  try { return JSON.parse(raw); } catch { return null; }
-}
-
-function extractOwnerFingerprintPayload(msg, createTimeMs) {
-  const msgType = String(msg?.msg_type ?? '').trim().toLowerCase();
-  const extracted = extractMessageContent(msg);
-  const imageKeys = Array.isArray(extracted.imageKeys) ? extracted.imageKeys : [];
-  const fileKey = typeof extracted.fileKey === 'string' ? extracted.fileKey : '';
-  let imageKey = msgType === 'image' ? (imageKeys[0] ?? '') : '';
-
-  let text = '';
-  if (!MEDIA_ONLY_MSG_TYPES.has(msgType)) {
-    if (msgType === 'interactive') {
-      const parsed = parseRawContentJson(msg);
-      text = parsed
-        ? stripCardImagePlaceholders(extractInteractiveCardText(parsed, '', 1200))
-        : '';
-      if (!text && imageKeys.length > 0) imageKey = imageKeys[0];
-    } else if (msgType === 'post') {
-      text = stripCardImagePlaceholders(extracted.text);
-      if (!text && imageKeys.length > 0) imageKey = imageKeys[0];
+/**
+ * Identify IDs in a descending `ByActiveTimeDesc` slice that are newly seen or moved ahead of
+ * an item previously ranked above them (right-to-left suffix-minimum check).
+ */
+function findShiftedOrderIds(prevOrder, currentIds) {
+  const shifted = new Set();
+  if (!Array.isArray(prevOrder) || prevOrder.length === 0) {
+    for (const id of currentIds) shifted.add(id);
+    return shifted;
+  }
+  const prevIdx = new Map();
+  prevOrder.forEach((id, idx) => prevIdx.set(id, idx));
+  let suffixMin = Infinity;
+  for (let i = currentIds.length - 1; i >= 0; i -= 1) {
+    const id = currentIds[i];
+    const oldIdx = prevIdx.get(id);
+    if (oldIdx === undefined || oldIdx > suffixMin) {
+      shifted.add(id);
     } else {
-      text = extracted.text;
+      suffixMin = oldIdx;
     }
   }
-
-  return {
-    createTimeMs,
-    msgType,
-    text,
-    imageKey,
-    imageKeys: imageKey && !imageKeys.includes(imageKey) ? [imageKey, ...imageKeys] : imageKeys,
-    fileKey,
-  };
+  return shifted;
 }
 
 function mergeCursorBoundary(curMs, curIds, nextMs, nextIds) {
@@ -122,7 +105,7 @@ function mergeCursorBoundary(curMs, curIds, nextMs, nextIds) {
 }
 
 function isProtectedSuspend(st) {
-  return Boolean(st?.suspendedAt && st.suspendReason !== AVATAR_SUSPEND_REASONS.OWNER_INITIATED);
+  return Boolean(st?.suspendedAt);
 }
 
 function p2pLastTouchMs(st) {
@@ -197,18 +180,24 @@ export class UserAvatarPoller {
   #clearTimeout;
   #timer = null;
   #polling = false;
-  #cycleSeq = 0;
   #backoffUntil = 0;
   #lastCycleAt = null;
   #lastCycleError = null;
   #telemetry = new Map();         // chatId -> { lastPollAt, lastSuccessPollAt, lastError, lastActivityAt }
-  #prevP2pRanks = new Map();      // chatId -> previous ByActiveTimeDesc index
   #botP2pCache = new Set();       // non-peer P2P chatIds (app/bot & owner self-chat), persisted in state.botP2pIds
   #botP2pDirty = false;
   #selfCheckedP2p = new Set();    // chatIds matching ownerName already verified NOT to be self-P2P
   #muteCache = { muted: new Set(), checkedIds: new Set(), expiresAt: 0, warning: null };
   #parentSenderCache = new Map(); // messageId -> senderOpenId
+  #prevOrder = new Map();         // 'p2p' | 'group' -> chatId[] from last clean cycle
+  #headSigs = new Map();          // chatId -> { ms, idsKey } from latest successful poll
+  #lastFullSweepAt = 0;
+  #lastActivitySignalAt = 0;
+  #pollConcurrency = POLL_CONCURRENCY_BASE;
+  #cleanHeavyCycles = 0;
+  #preflightInflight = new Map(); // key -> Promise<PreflightResult>
   #stateListeners = new Set();    // (event) => void
+  #service;
   #disposed = false;
 
   constructor({
@@ -229,16 +218,63 @@ export class UserAvatarPoller {
     this.#clearTimeout = clearTimeoutImpl;
 
     this.#hydrateBotP2pCache();
+    this.#service = createAvatarService({
+      core,
+      store,
+      dispatcher,
+      telemetry: this.#telemetry,
+      botP2pCache: this.#botP2pCache,
+      muteCache: this.#muteCache,
+      now: this.#now,
+      getPollConcurrency: () => this.#pollConcurrency,
+      parseCreateTimeMs,
+      isRateLimitError,
+      runWithConcurrency,
+      getCycleMeta: () => ({
+        lastCycleAt: this.#lastCycleAt,
+        lastCycleError: this.#lastCycleError,
+        backoffUntil: this.#backoffUntil,
+      }),
+      recordRateLimit: (err) => this.#recordRateLimit(err),
+      setTelemetry: (chatId, patch) => this.#setTelemetry(chatId, patch),
+      resolveChatId: (target) => this.#resolveChatId(target),
+      notifyDispatcherSuspended: (chatId) => this.#notifyDispatcherSuspended(chatId),
+      emitStateChange: (event) => this.#emitStateChange(event),
+      rescheduleAdaptive: ({ immediate = false } = {}) => {
+        const now = this.#now();
+        const delay = immediate
+          ? Math.max(0, this.#backoffUntil - now)
+          : this.computeNextPollDelay(now);
+        this.#scheduleNext(delay);
+      },
+      stop: () => this.stop(),
+    });
 
     // Automatically wire poller hooks into the dispatcher so preflight, forced-flush resume,
     // and recent-context history fetches work out of the box (including direct unit tests).
-    this.#dispatcher?.setPreflightHook?.((chatId) => this.preflightChat(chatId));
+    this.#dispatcher?.setPreflightHook?.((chatId, opts) => this.preflightChat(chatId, opts));
     this.#dispatcher?.setResumeHook?.((chatId, opts) => this.resumeChat(chatId, opts));
     this.#dispatcher?.setRecentMessagesHook?.((chatId, opts) => this.fetchRecentMessages(chatId, opts));
   }
 
   get store() { return this.#store; }
   get dispatcher() { return this.#dispatcher; }
+  get pollConcurrency() { return this.#pollConcurrency; }
+
+  /** Compute next adaptive poll interval: 5s while active (<60s), 10s warm (60–180s), ceiling (default 15s) idle. */
+  computeNextPollDelay(now = this.#now()) {
+    const ceiling = this.#store.config.pollIntervalMs;
+    let base = ceiling;
+    if (this.#lastActivitySignalAt > 0) {
+      const idleMs = Math.max(0, now - this.#lastActivitySignalAt);
+      if (idleMs < ADAPTIVE_ACTIVE_WINDOW_MS) {
+        base = Math.min(ceiling, ADAPTIVE_ACTIVE_POLL_MS);
+      } else if (idleMs < ADAPTIVE_WARM_WINDOW_MS) {
+        base = Math.min(ceiling, ADAPTIVE_WARM_POLL_MS);
+      }
+    }
+    return this.#backoffUntil > now ? Math.max(base, this.#backoffUntil - now) : base;
+  }
 
   /** Subscribe to durable avatar state/config transitions for live UI sync. */
   onStateChange(listener) {
@@ -287,16 +323,12 @@ export class UserAvatarPoller {
   #scheduleNext(delayMs = null) {
     this.#clearTimer();
     if (this.#disposed || !this.#store.config.enabled) return;
-    const wait = delayMs !== null ? Math.max(0, delayMs) : this.#store.config.pollIntervalMs;
+    const wait = delayMs !== null ? Math.max(0, delayMs) : this.computeNextPollDelay();
     this.#timer = this.#setTimeout(async () => {
       this.#timer = null;
       await this.pollOnce().catch(() => undefined);
       if (!this.#disposed && this.#store.config.enabled) {
-        const now = this.#now();
-        const nextDelay = this.#backoffUntil > now
-          ? Math.max(this.#store.config.pollIntervalMs, this.#backoffUntil - now)
-          : this.#store.config.pollIntervalMs;
-        this.#scheduleNext(nextDelay);
+        this.#scheduleNext(this.computeNextPollDelay());
       }
     }, wait);
     this.#timer?.unref?.();
@@ -318,6 +350,8 @@ export class UserAvatarPoller {
     const retryMs = Number.isFinite(retrySec) && retrySec > 0 ? retrySec * 1000 : 30_000;
     const until = now + retryMs;
     if (until > this.#backoffUntil) this.#backoffUntil = until;
+    this.#pollConcurrency = Math.max(POLL_CONCURRENCY_MIN, Math.floor(this.#pollConcurrency / 2));
+    this.#cleanHeavyCycles = 0;
     this.#lastCycleError = err?.message || 'rate limited';
     return {
       backoffUntil: this.#backoffUntil,
@@ -357,7 +391,7 @@ export class UserAvatarPoller {
       await this.#store.updateState((prev) => ({
         ...prev,
         botP2pIds: [...new Set([...(prev.botP2pIds ?? []), ...snapshot])].slice(-AVATAR_MAX_BOT_P2P_IDS),
-      }));
+      }), { immediate: true });
     } catch {
       this.#botP2pDirty = true;
     }
@@ -390,11 +424,19 @@ export class UserAvatarPoller {
     if (storedOwner && storedOwner !== ownerOpenId) {
       this.#dispatcher.pause();
       this.#telemetry.clear();
-      this.#prevP2pRanks.clear();
       this.#botP2pCache.clear();
       this.#botP2pDirty = false;
       this.#selfCheckedP2p.clear();
-      this.#muteCache = { muted: new Set(), checkedIds: new Set(), expiresAt: 0, warning: null };
+      this.#muteCache.muted.clear();
+      this.#muteCache.checkedIds.clear();
+      this.#muteCache.expiresAt = 0;
+      this.#muteCache.warning = null;
+      this.#prevOrder.clear();
+      this.#headSigs.clear();
+      this.#lastFullSweepAt = 0;
+      this.#lastActivitySignalAt = 0;
+      this.#pollConcurrency = POLL_CONCURRENCY_BASE;
+      this.#cleanHeavyCycles = 0;
       await this.#store.resetForOwner(ownerOpenId);
       if (this.#store.config.enabled) this.#dispatcher.resume();
       this.#emitStateChange({ type: 'owner_reset', chatId: null, sessionId: null });
@@ -435,6 +477,7 @@ export class UserAvatarPoller {
     const muted = cacheValid ? new Set(this.#muteCache.muted) : new Set();
     const checkedIds = cacheValid ? new Set(this.#muteCache.checkedIds) : new Set();
     let warning = cacheValid ? this.#muteCache.warning : null;
+    let failed = false;
 
     for (let i = 0; i < toFetch.length; i += MUTE_BATCH_SIZE) {
       const slice = toFetch.slice(i, i + MUTE_BATCH_SIZE);
@@ -454,17 +497,22 @@ export class UserAvatarPoller {
         }
         warning = null;
       } catch (err) {
+        failed = true;
+        if (isRateLimitError(err)) {
+          this.#recordRateLimit(err);
+        }
         warning = `免打扰查询不可用（${err?.message || '可能缺少 im:chat.user_setting:read'}）`;
         break;
       }
     }
 
-    this.#muteCache = {
-      muted,
-      checkedIds,
-      expiresAt: cacheValid ? this.#muteCache.expiresAt : now + MUTE_CACHE_TTL_MS,
-      warning,
-    };
+    // Mutate fields in place so `avatar-service.js` never holds a detached `muteCache` reference.
+    this.#muteCache.muted = muted;
+    this.#muteCache.checkedIds = checkedIds;
+    if (!cacheValid) {
+      this.#muteCache.expiresAt = failed ? 0 : now + MUTE_CACHE_TTL_MS;
+    }
+    this.#muteCache.warning = warning;
     return muted;
   }
 
@@ -543,43 +591,191 @@ export class UserAvatarPoller {
   async #discoverActiveP2P(ownerOpenId = '') {
     const botOpenId = this.#core.configStore.app?.botOpenId ?? '';
     const ownerName = (this.#core.userAuth.status()?.user?.name ?? '').trim();
-    const res = await this.#core.client.request({
-      method: 'GET',
-      path: '/open-apis/im/v1/chats',
-      params: {
-        types: 'p2p',
-        sort_type: 'ByActiveTimeDesc',
-        page_size: ACTIVE_P2P_PAGE_SIZE,
-      },
-      identity: 'user',
-    });
     const list = [];
-    for (const c of (res?.data?.items ?? [])) {
-      if (!c?.chat_id) continue;
-      if (c.chat_status && c.chat_status !== 'normal') continue;
-      if (c.p2p_target_type && c.p2p_target_type !== 'user') {
-        this.#markBotP2p(c.chat_id);
-        continue;
-      }
-      if ((botOpenId && c.p2p_target_id === botOpenId) || (ownerOpenId && c.p2p_target_id === ownerOpenId)) {
-        this.#markBotP2p(c.chat_id);
-        continue;
-      }
-      if (this.#botP2pCache.has(c.chat_id)) continue;
-      const title = c.name ?? '';
-      if (ownerOpenId && !c.p2p_target_id && ownerName && title.trim() === ownerName && !this.#selfCheckedP2p.has(c.chat_id)) {
-        if (await this.#probeNonPeerP2p(c.chat_id, ownerOpenId, botOpenId)) {
+    const seen = new Set();
+    let pageToken = '';
+
+    for (let page = 0; page < ACTIVE_P2P_MAX_DISCOVER_PAGES && list.length < ACTIVE_P2P_LIMIT; page += 1) {
+      const res = await this.#core.client.request({
+        method: 'GET',
+        path: '/open-apis/im/v1/chats',
+        params: {
+          types: 'p2p',
+          sort_type: 'ByActiveTimeDesc',
+          page_size: ACTIVE_P2P_FETCH_PAGE_SIZE,
+          ...(pageToken ? { page_token: pageToken } : {}),
+        },
+        identity: 'user',
+      });
+      for (const c of (res?.data?.items ?? [])) {
+        if (!c?.chat_id || seen.has(c.chat_id)) continue;
+        seen.add(c.chat_id);
+        if (c.chat_status && c.chat_status !== 'normal') continue;
+        if (c.p2p_target_type && c.p2p_target_type !== 'user') {
           this.#markBotP2p(c.chat_id);
           continue;
         }
+        if ((botOpenId && c.p2p_target_id === botOpenId) || (ownerOpenId && c.p2p_target_id === ownerOpenId)) {
+          this.#markBotP2p(c.chat_id);
+          continue;
+        }
+        if (this.#botP2pCache.has(c.chat_id)) continue;
+        const title = c.name ?? '';
+        if (ownerOpenId && !c.p2p_target_id && ownerName && title.trim() === ownerName && !this.#selfCheckedP2p.has(c.chat_id)) {
+          if (await this.#probeNonPeerP2p(c.chat_id, ownerOpenId, botOpenId)) {
+            this.#markBotP2p(c.chat_id);
+            continue;
+          }
+        }
+        list.push({
+          chatId: c.chat_id,
+          chatType: 'p2p',
+          title,
+        });
+        if (list.length >= ACTIVE_P2P_LIMIT) break;
       }
-      list.push({
-        chatId: c.chat_id,
-        chatType: 'p2p',
-        title,
-      });
+      if (list.length >= ACTIVE_P2P_LIMIT || !res?.data?.has_more || !res?.data?.page_token) break;
+      pageToken = res.data.page_token;
     }
     return list;
+  }
+
+  /** Fetch configured monitored group IDs in Feishu's `ByActiveTimeDesc` order (missing IDs fall back to full poll). */
+  async #discoverActiveGroupOrder(configuredIds) {
+    if (!configuredIds.size) return [];
+    const ordered = [];
+    const seen = new Set();
+    let pageToken = '';
+    for (let page = 0; page < GROUP_ORDER_MAX_PAGES && ordered.length < configuredIds.size; page += 1) {
+      const res = await this.#core.client.request({
+        method: 'GET',
+        path: '/open-apis/im/v1/chats',
+        params: {
+          types: 'group',
+          sort_type: 'ByActiveTimeDesc',
+          page_size: GROUP_ORDER_FETCH_PAGE_SIZE,
+          ...(pageToken ? { page_token: pageToken } : {}),
+        },
+        identity: 'user',
+      });
+      for (const c of (res?.data?.items ?? [])) {
+        const id = c?.chat_id;
+        if (!id || seen.has(id) || !configuredIds.has(id)) continue;
+        seen.add(id);
+        ordered.push(id);
+        if (ordered.length >= configuredIds.size) break;
+      }
+      if (ordered.length >= configuredIds.size || !res?.data?.has_more || !res?.data?.page_token) break;
+      pageToken = res.data.page_token;
+    }
+    return ordered;
+  }
+
+  /** Lightweight 1-message HEAD probe; reports exact cursor match along with `items[0]` when changed. */
+  async #probeHeadFast(chatId, existing) {
+    if (!existing || !(existing.cursorMs > 0) || !(existing.cursorIds?.length > 0)) {
+      return { unchanged: false, latest: null };
+    }
+    const res = await this.#core.client.request({
+      method: 'GET',
+      path: '/open-apis/im/v1/messages',
+      params: {
+        container_id_type: 'chat',
+        container_id: chatId,
+        sort_type: 'ByCreateTimeDesc',
+        page_size: 1,
+      },
+      identity: 'user',
+    });
+    const items = Array.isArray(res?.data?.items) ? res.data.items : [];
+    if (items.length === 0) return { unchanged: true, latest: null };
+    const latest = items[0];
+    const latestId = typeof latest?.message_id === 'string' ? latest.message_id.trim() : '';
+    const latestMs = parseCreateTimeMs(latest?.create_time);
+    if (!latestId || !(latestMs > 0)) return { unchanged: false, latest };
+    if (latestMs < existing.cursorMs) return { unchanged: true, latest };
+    const unchanged = latestMs === existing.cursorMs
+      && (existing.cursorIds.includes(latestId) || existing.recentIds.includes(latestId));
+    return { unchanged, latest };
+  }
+
+  /** Immediately suspend a chat under its per-chat lock if a changed HEAD message is a real Owner message. */
+  async #suspendIfHeadOwnerTakeover(target, ownerOpenId, latest) {
+    const latestId = typeof latest?.message_id === 'string' ? latest.message_id.trim() : '';
+    const senderId = latest?.sender?.id ?? '';
+    if (!latestId || latest?.deleted || latest?.msg_type === 'system' || !senderId || senderId !== ownerOpenId) {
+      return { suspended: false };
+    }
+    const latestMs = parseCreateTimeMs(latest?.create_time);
+    const locked = await this.#store.withChatLock(target.chatId, async () => {
+      const live = this.#store.state.chats[target.chatId];
+      if (live?.suspendedAt) {
+        return { suspended: true, alreadySuspended: true };
+      }
+      const configured = target.chatType === 'group'
+        ? Boolean(this.#store.config.groups[target.chatId])
+        : this.#store.config.directEnabled;
+      if (!configured) {
+        return { suspended: false, skipped: true, reason: 'not_monitored' };
+      }
+      const effectiveFloor = Math.max(target.floorMs ?? 0, live?.resumedAt ?? 0);
+      if (latestMs && latestMs < effectiveFloor) {
+        return { suspended: false };
+      }
+      const seenSet = new Set([...(live?.recentIds ?? []), ...(live?.cursorIds ?? [])]);
+      if (seenSet.has(latestId) || this.#dispatcher.isSelfMessage?.(target.chatId, latestId)) {
+        return { suspended: false };
+      }
+      if (this.#dispatcher.isSendingTo?.(target.chatId)) {
+        return { suspended: false };
+      }
+      const doneAt = this.#now();
+      const msgAt = latestMs || doneAt;
+      await this.#store.updateChatState(target.chatId, (cur) => {
+        const mergedRecent = [...new Set([...cur.recentIds, latestId])].slice(-AVATAR_MAX_RECENT_IDS);
+        const mergedCursor = mergeCursorBoundary(cur.cursorMs, cur.cursorIds, latestMs, [latestId]);
+        const effectiveReason = cur.suspendReason ?? AVATAR_SUSPEND_REASONS.OWNER_TAKEOVER;
+        return {
+          chatType: target.chatType,
+          title: target.title || cur.title || '',
+          cursorMs: mergedCursor.cursorMs,
+          cursorIds: mergedCursor.cursorIds,
+          recentIds: mergedRecent,
+          pending: [],
+          firstPendingAt: null,
+          pendingContextSync: null,
+          ownerSpokeAt: Math.max(cur.ownerSpokeAt || 0, msgAt),
+          suspendedAt: cur.suspendedAt ?? msgAt,
+          suspendReason: effectiveReason,
+        };
+      });
+      this.#dispatcher.cancel(target.chatId);
+      const afterState = this.#store.state.chats[target.chatId];
+      this.#setTelemetry(target.chatId, {
+        lastPollAt: doneAt,
+        lastSuccessPollAt: doneAt,
+        lastError: null,
+        lastActivityAt: Math.max(afterState?.cursorMs || 0, doneAt),
+      });
+      this.#lastActivitySignalAt = Math.max(this.#lastActivitySignalAt, doneAt);
+      return {
+        suspended: true,
+        alreadySuspended: false,
+        notifySuspended: Boolean(!live?.suspendedAt && afterState?.suspendedAt),
+        sessionId: afterState?.sessionId ?? null,
+        suspendReason: afterState?.suspendReason ?? AVATAR_SUSPEND_REASONS.OWNER_TAKEOVER,
+      };
+    });
+    if (locked.notifySuspended) {
+      await this.#notifyDispatcherSuspended(target.chatId);
+      this.#emitStateChange({
+        type: 'suspended',
+        chatId: target.chatId,
+        sessionId: locked.sessionId,
+        reason: locked.suspendReason,
+      });
+    }
+    return locked;
   }
 
   #buildTargetForChatId(chatId) {
@@ -613,165 +809,145 @@ export class UserAvatarPoller {
     return null;
   }
 
-  #shouldPollTarget(target, now, forceAll) {
-    const st = this.#store.state.chats[target.chatId];
-    // Suspended chats are completely stopped from polling until explicitly resumed.
-    if (st?.suspendedAt) return false;
-    if (forceAll) return true;
-    const tel = this.#telemetry.get(target.chatId);
-    if (!tel?.lastPollAt) return true; // always poll once after startup
-    if (st?.pending?.length > 0) return true;
-
-    // P2P Rank-Diff hot detection: top-3 most recent chats and any chat that moved up in
-    // `ByActiveTimeDesc` are polled immediately with 0 stride skip.
-    if (target.chatType === 'p2p') {
-      if (target.rankMovedUp || (typeof target.rank === 'number' && target.rank < TOP_HOT_P2P_COUNT)) {
-        return true;
-      }
-    }
-
-    const lastActivity = Math.max(st?.lastDispatchAt || 0, st?.cursorMs || 0, tel.lastActivityAt || 0);
-    if (lastActivity > 0 && now - lastActivity <= HOT_CHAT_WINDOW_MS) return true;
-
-    const stride = target.chatType === 'group' ? WARM_GROUP_STRIDE : COLD_P2P_STRIDE;
-    return (this.#cycleSeq % stride) === 0;
-  }
-
   /**
-   * Lightweight single-chat freshness check used by AvatarDispatcher right before prompting
-   * (eliminates debounce blind window) and before automatic outbound actions (blocks replies
-   * and suspends the chat if the Owner already replied while the Worker was thinking).
-   *
-   * Never throws; returns a structured discriminated status (`ok` | `skipped` | `backoff` | `error`).
+   * Single-page freshness check run right before dispatching or executing automatic outbound actions.
+   * Coalesces concurrent checks for the same `chatId` via singleflight, honors optional `maxStaleMs`
+   * (used pre-dispatch immediately after `pollOnce`), and supports lightweight 1-message HEAD probes
+   * (`headOnly: true`, used right before outbound sends, falling through to `#pollChat` on any change).
    */
-  async preflightChat(chatId) {
+  async preflightChat(chatId, { maxStaleMs = 0, headOnly = false } = {}) {
     const cleanId = typeof chatId === 'string' ? chatId.trim() : '';
-    const lastSuccess = this.getLastSuccessPollAt(cleanId);
-    if (this.#disposed) {
-      return { status: 'skipped', ok: false, skipped: true, reason: 'disposed', lastSuccessPollAt: lastSuccess };
-    }
-    if (!cleanId) {
-      return { status: 'skipped', ok: false, skipped: true, reason: 'invalid_chat', lastSuccessPollAt: null };
-    }
+    const lastPoll = () => (cleanId ? this.getLastSuccessPollAt(cleanId) : null);
+    const suspendFields = (st) => ({
+      suspended: true,
+      suspendedAt: st?.suspendedAt ?? null,
+      suspendReason: st?.suspendReason ?? AVATAR_SUSPEND_REASONS.OWNER_TAKEOVER,
+    });
+    const skipped = (reason, extra = {}) => ({ status: 'skipped', ok: false, skipped: true, reason, ...extra, lastSuccessPollAt: lastPoll() });
+    const failed = (err) => ({ status: 'error', ok: false, skipped: true, reason: 'poll_failed', error: err?.message || String(err), retryAfterMs: null, lastSuccessPollAt: lastPoll() });
+
+    if (this.#disposed) return skipped('disposed');
+    if (!cleanId) return skipped('invalid_chat');
     const st = this.#store.state.chats[cleanId];
-    if (st?.suspendedAt) {
-      return {
-        status: 'skipped',
-        ok: false,
-        skipped: true,
-        reason: 'suspended',
-        suspended: true,
-        suspendedAt: st.suspendedAt,
-        suspendReason: st.suspendReason ?? AVATAR_SUSPEND_REASONS.OWNER_TAKEOVER,
-        lastSuccessPollAt: lastSuccess,
-      };
-    }
+    if (st?.suspendedAt) return skipped('suspended', suspendFields(st));
     const now = this.#now();
     if (now < this.#backoffUntil) {
-      return {
-        status: 'backoff',
-        ok: false,
-        skipped: true,
-        reason: 'backoff',
-        backoffUntil: this.#backoffUntil,
-        retryAfterMs: Math.max(0, this.#backoffUntil - now),
-        lastSuccessPollAt: lastSuccess,
-      };
+      return { status: 'backoff', ok: false, skipped: true, reason: 'backoff', backoffUntil: this.#backoffUntil, retryAfterMs: Math.max(0, this.#backoffUntil - now), lastSuccessPollAt: lastPoll() };
     }
-    let ownerOpenId;
-    try {
-      ownerOpenId = await this.#ensureOwnerAligned();
-    } catch (err) {
-      return {
-        status: 'error',
-        ok: false,
-        skipped: true,
-        reason: 'poll_failed',
-        error: err?.message || String(err),
-        retryAfterMs: null,
-        lastSuccessPollAt: this.getLastSuccessPollAt(cleanId),
-      };
-    }
-    if (!ownerOpenId) {
-      return {
-        status: 'skipped',
-        ok: false,
-        skipped: true,
-        reason: 'user_not_authorized',
-        lastSuccessPollAt: this.getLastSuccessPollAt(cleanId),
-      };
-    }
-    const target = this.#buildTargetForChatId(cleanId);
-    if (!target) {
-      return {
-        status: 'skipped',
-        ok: false,
-        skipped: true,
-        reason: 'not_monitored',
-        lastSuccessPollAt: this.getLastSuccessPollAt(cleanId),
-      };
-    }
-    try {
-      const res = await this.#pollChat(target, ownerOpenId, { skipSchedule: true });
-      await this.#flushBotP2pCache();
-      const after = this.#store.state.chats[cleanId];
-      if (res.skipped) {
-        return {
-          status: 'skipped',
-          ok: false,
-          skipped: true,
-          reason: res.reason ?? (res.suspended ? 'suspended' : 'not_monitored'),
-          ...(res.suspended ? {
-            suspended: true,
-            suspendedAt: after?.suspendedAt ?? null,
-            suspendReason: after?.suspendReason ?? AVATAR_SUSPEND_REASONS.OWNER_TAKEOVER,
-          } : {}),
-          lastSuccessPollAt: this.getLastSuccessPollAt(cleanId),
-        };
-      }
+    const prevPollAt = lastPoll();
+    if (maxStaleMs > 0 && prevPollAt != null && now - prevPollAt < maxStaleMs && this.#store.isChatMonitored(cleanId)) {
       return {
         status: 'ok',
         ok: true,
         skipped: false,
-        addedCount: res.addedCount,
-        ownerSpoke: res.ownerSpoke,
-        suspended: res.suspended,
-        suspendedAt: after?.suspendedAt ?? null,
-        suspendReason: after?.suspendedAt ? (after.suspendReason ?? AVATAR_SUSPEND_REASONS.OWNER_TAKEOVER) : null,
-        lastSuccessPollAt: this.getLastSuccessPollAt(cleanId) ?? this.#now(),
-      };
-    } catch (err) {
-      if (isRateLimitError(err)) {
-        const { backoffUntil, retryAfterMs } = this.#recordRateLimit(err);
-        this.#setTelemetry(cleanId, {
-          lastPollAt: this.#now(),
-          lastError: err?.message || String(err),
-        });
-        return {
-          status: 'backoff',
-          ok: false,
-          skipped: true,
-          reason: 'rate_limit',
-          backoffUntil,
-          retryAfterMs,
-          error: err?.message || String(err),
-          lastSuccessPollAt: this.getLastSuccessPollAt(cleanId),
-        };
-      }
-      this.#setTelemetry(cleanId, {
-        lastPollAt: this.#now(),
-        lastError: err?.message || String(err),
-      });
-      return {
-        status: 'error',
-        ok: false,
-        skipped: true,
-        reason: 'poll_failed',
-        error: err?.message || String(err),
-        retryAfterMs: null,
-        lastSuccessPollAt: this.getLastSuccessPollAt(cleanId),
+        addedCount: 0,
+        ownerSpoke: false,
+        suspended: false,
+        suspendedAt: null,
+        suspendReason: null,
+        cached: true,
+        lastSuccessPollAt: prevPollAt,
       };
     }
+
+    // Reuse an already in-flight full preflight for any caller (or same-mode headOnly preflight).
+    const fullKey = `${cleanId}:full`;
+    const reqKey = headOnly ? `${cleanId}:head` : fullKey;
+    const inflight = this.#preflightInflight.get(fullKey) ?? (headOnly ? this.#preflightInflight.get(reqKey) : null);
+    if (inflight) return inflight;
+
+    const run = (async () => {
+      let ownerOpenId;
+      try { ownerOpenId = await this.#ensureOwnerAligned(); } catch (err) { return failed(err); }
+      if (!ownerOpenId) return skipped('user_not_authorized');
+      const target = this.#buildTargetForChatId(cleanId);
+      if (!target) return skipped('not_monitored');
+
+      try {
+        if (headOnly) {
+          const headProbe = await this.#probeHeadFast(cleanId, this.#store.state.chats[cleanId]);
+          if (headProbe.unchanged) {
+            const live = this.#store.state.chats[cleanId];
+            if (live?.suspendedAt) return skipped('suspended', suspendFields(live));
+            if (!this.#store.isChatMonitored(cleanId)) return skipped('not_monitored');
+            const doneAt = this.#now();
+            this.#setTelemetry(cleanId, { lastPollAt: doneAt, lastSuccessPollAt: doneAt, lastError: null });
+            return {
+              status: 'ok',
+              ok: true,
+              skipped: false,
+              addedCount: 0,
+              ownerSpoke: false,
+              suspended: false,
+              suspendedAt: null,
+              suspendReason: null,
+              lastSuccessPollAt: doneAt,
+            };
+          }
+          if (headProbe.latest) {
+            const headSusp = await this.#suspendIfHeadOwnerTakeover(target, ownerOpenId, headProbe.latest);
+            if (headSusp.skipped) return skipped(headSusp.reason);
+            if (headSusp.suspended) {
+              const after = this.#store.state.chats[cleanId];
+              if (headSusp.alreadySuspended) return skipped('suspended', suspendFields(after));
+              return {
+                status: 'ok',
+                ok: true,
+                skipped: false,
+                addedCount: 0,
+                ownerSpoke: true,
+                suspended: true,
+                ...suspendFields(after),
+                lastSuccessPollAt: lastPoll() ?? this.#now(),
+              };
+            }
+          }
+        }
+        const res = await this.#pollChat(target, ownerOpenId, { skipSchedule: true, maxPages: 1, failOnTruncated: true });
+        await this.#flushBotP2pCache();
+        const after = this.#store.state.chats[cleanId];
+        if (res.skipped) {
+          return skipped(res.reason ?? (res.suspended ? 'suspended' : 'not_monitored'), res.suspended ? suspendFields(after) : {});
+        }
+        if (res.truncated && !res.suspended && !res.ownerSpoke) {
+          return {
+            status: 'error',
+            ok: false,
+            skipped: true,
+            reason: 'preflight_unavailable',
+            error: 'preflight message window truncated',
+            retryAfterMs: null,
+            lastSuccessPollAt: lastPoll(),
+          };
+        }
+        return {
+          status: 'ok',
+          ok: true,
+          skipped: false,
+          addedCount: res.addedCount,
+          ownerSpoke: res.ownerSpoke,
+          suspended: res.suspended,
+          suspendedAt: after?.suspendedAt ?? null,
+          suspendReason: after?.suspendedAt ? (after.suspendReason ?? AVATAR_SUSPEND_REASONS.OWNER_TAKEOVER) : null,
+          lastSuccessPollAt: lastPoll() ?? this.#now(),
+        };
+      } catch (err) {
+        this.#setTelemetry(cleanId, { lastPollAt: this.#now(), lastError: err?.message || String(err) });
+        if (isRateLimitError(err)) {
+          const { backoffUntil, retryAfterMs } = this.#recordRateLimit(err);
+          return { status: 'backoff', ok: false, skipped: true, reason: 'rate_limit', backoffUntil, retryAfterMs, error: err?.message || String(err), lastSuccessPollAt: lastPoll() };
+        }
+        return failed(err);
+      }
+    })();
+
+    this.#preflightInflight.set(reqKey, run);
+    void run.finally(() => {
+      if (this.#preflightInflight.get(reqKey) === run) {
+        this.#preflightInflight.delete(reqKey);
+      }
+    });
+    return run;
   }
 
   /**
@@ -877,7 +1053,6 @@ export class UserAvatarPoller {
     }
 
     this.#polling = true;
-    this.#cycleSeq += 1;
     this.#lastCycleError = null;
     this.#hydrateBotP2pCache();
     let polledChats = 0;
@@ -891,21 +1066,19 @@ export class UserAvatarPoller {
       }
 
       const cfg = this.#store.config;
-      const targets = [];
+      const fullSweep = forceAll || this.#lastFullSweepAt === 0 || (now - this.#lastFullSweepAt >= FULL_SWEEP_INTERVAL_MS);
+      const p2pTargets = [];
+      const orderedGroupTargets = [];
+      const unorderedGroupTargets = [];
 
-      // 1. Active human P2P chats (single sorted request + Rank-Diff hot detection)
+      // 1. Active human P2P chats (filter non-human/self/duplicates first, keep Top-20 ordered by active time)
       let activeP2pIds = null;
       if (cfg.directEnabled) {
         try {
           const p2p = await this.#discoverActiveP2P(ownerOpenId);
           activeP2pIds = new Set(p2p.map((item) => item.chatId));
-          const hadPrevRanks = this.#prevP2pRanks.size > 0;
-          const nextRanks = new Map();
-          p2p.forEach((item, rank) => {
-            nextRanks.set(item.chatId, rank);
-            const prevRank = this.#prevP2pRanks.get(item.chatId);
-            const rankMovedUp = hadPrevRanks && (prevRank === undefined || rank < prevRank);
-            targets.push({
+          for (const item of p2p) {
+            p2pTargets.push({
               chatId: item.chatId,
               chatType: 'p2p',
               title: item.title,
@@ -913,11 +1086,8 @@ export class UserAvatarPoller {
               keywords: [],
               replyToBots: false,
               floorMs: cfg.directStartedAt ?? now,
-              rank,
-              rankMovedUp,
             });
-          });
-          this.#prevP2pRanks = nextRanks;
+          }
         } catch (err) {
           if (isRateLimitError(err)) {
             this.#recordRateLimit(err);
@@ -927,9 +1097,10 @@ export class UserAvatarPoller {
         }
       }
 
-      // 2. Monitored groups
-      for (const group of Object.values(cfg.groups)) {
-        targets.push({
+      // 2. Monitored groups (ordered via `ByActiveTimeDesc` when present; any missing group is polled directly)
+      const groups = Object.values(cfg.groups);
+      if (groups.length > 0) {
+        const toGroupTarget = (group) => ({
           chatId: group.chatId,
           chatType: 'group',
           title: group.title,
@@ -938,50 +1109,163 @@ export class UserAvatarPoller {
           replyToBots: group.replyToBots,
           floorMs: group.addedAt,
         });
-      }
-
-      // Filter out suspended chats before batch mute checks so they cause zero API calls.
-      const activeTargets = targets.filter((t) => !this.#store.isChatSuspended(t.chatId));
-      if (!activeTargets.length) {
-        if (activeP2pIds) await this.#pruneDormantP2pStates(activeP2pIds);
-        this.#lastCycleAt = this.#now();
-        return { polledChats: 0, queuedMessages: 0 };
-      }
-
-      // 3. Cached batch mute filter (100/req, 3m TTL, fetches newly-seen chatIds immediately)
-      const mutedSet = await this.#fetchMutedChatIds(activeTargets.map((t) => t.chatId), { forceRefresh: forceAll });
-
-      // 4. Tiered 3-way bounded concurrent per-chat incremental polling (abort remaining on 429)
-      const dueTargets = activeTargets.filter(
-        (t) => !mutedSet.has(t.chatId) && this.#shouldPollTarget(t, now, forceAll),
-      );
-      const cycleAbort = new AbortController();
-      const shouldStop = () => rateLimited || cycleAbort.signal.aborted || this.#disposed || !this.#store.config.enabled;
-
-      await runWithConcurrency(dueTargets, POLL_CONCURRENCY, async (target) => {
-        if (shouldStop()) return;
-        try {
-          const res = await this.#pollChat(target, ownerOpenId, { signal: cycleAbort.signal });
-          if (!res.skipped) {
-            polledChats += 1;
-            queuedMessages += res.addedCount;
+        let groupOrder = [];
+        if (groups.length > EARLY_STOP_CONFIRM_COUNT) {
+          try {
+            groupOrder = await this.#discoverActiveGroupOrder(new Set(groups.map((g) => g.chatId)));
+          } catch (err) {
+            if (isRateLimitError(err)) {
+              this.#recordRateLimit(err);
+              return { polledChats: 0, queuedMessages: 0, rateLimited: true };
+            }
           }
-        } catch (err) {
-          if (isRateLimitError(err)) {
-            rateLimited = true;
-            this.#recordRateLimit(err);
-            cycleAbort.abort();
-            return;
-          }
-          if (cycleAbort.signal.aborted || isAbortError(err)) {
-            return;
-          }
-          this.#setTelemetry(target.chatId, {
-            lastPollAt: this.#now(),
-            lastError: err?.message || String(err),
-          });
         }
-      }, shouldStop);
+        const orderedSet = new Set(groupOrder);
+        for (const id of groupOrder) {
+          if (cfg.groups[id]) orderedGroupTargets.push(toGroupTarget(cfg.groups[id]));
+        }
+        for (const group of groups) {
+          if (!orderedSet.has(group.chatId)) unorderedGroupTargets.push(toGroupTarget(group));
+        }
+      }
+
+      const allTargets = [...p2pTargets, ...orderedGroupTargets, ...unorderedGroupTargets];
+      // Filter out suspended chats before batch mute checks so they cause zero API calls.
+      const activeTargets = allTargets.filter((t) => !this.#store.isChatSuspended(t.chatId));
+      const provenQuietBounds = new Map();
+
+      if (activeTargets.length > 0) {
+        // 3. Cached batch mute filter (100/req, 3m TTL, fetches newly-seen chatIds immediately)
+        const mutedSet = await this.#fetchMutedChatIds(activeTargets.map((t) => t.chatId), { forceRefresh: forceAll });
+        const dueSet = new Set(activeTargets.filter((t) => !mutedSet.has(t.chatId)).map((t) => t.chatId));
+        const cycleAbort = new AbortController();
+        const shouldStop = () => rateLimited || cycleAbort.signal.aborted || this.#disposed || !this.#store.config.enabled;
+
+        const pollOne = async (target) => {
+          if (shouldStop()) return null;
+          try {
+            const res = await this.#pollChat(target, ownerOpenId, { signal: cycleAbort.signal });
+            if (!res.skipped) {
+              polledChats += 1;
+              queuedMessages += res.addedCount;
+            }
+            return res.skipped ? null : res;
+          } catch (err) {
+            if (isRateLimitError(err)) {
+              rateLimited = true;
+              this.#recordRateLimit(err);
+              cycleAbort.abort();
+              return null;
+            }
+            if (cycleAbort.signal.aborted || isAbortError(err)) {
+              return null;
+            }
+            this.#setTelemetry(target.chatId, {
+              lastPollAt: this.#now(),
+              lastError: err?.message || String(err),
+            });
+            return null;
+          }
+        };
+
+        const pollOrderedSlice = async (kind, ordered) => {
+          if (!ordered.length || shouldStop()) return;
+          const orderedIds = ordered.map((t) => t.chatId);
+          const prevOrder = this.#prevOrder.get(kind);
+          const canEarlyStop = !fullSweep && Array.isArray(prevOrder) && orderedIds.length > EARLY_STOP_CONFIRM_COUNT;
+          if (!canEarlyStop) {
+            const due = ordered.filter((t) => dueSet.has(t.chatId));
+            await runWithConcurrency(due, this.#pollConcurrency, pollOne, shouldStop);
+            return;
+          }
+          const shifted = findShiftedOrderIds(prevOrder, orderedIds);
+          const mustPoll = [];
+          const unshiftedDue = [];
+          ordered.forEach((target, orderIdx) => {
+            if (!dueSet.has(target.chatId)) return;
+            if (shifted.has(target.chatId)) mustPoll.push(target);
+            else unshiftedDue.push({ target, orderIdx });
+          });
+          if (mustPoll.length > 0) {
+            await runWithConcurrency(mustPoll, this.#pollConcurrency, pollOne, shouldStop);
+          }
+          let unchangedRun = 0;
+          let boundaryMaxMs = 0;
+          let boundaryKnown = true;
+          let stopOrderIdx = -1;
+          for (let i = 0; i < unshiftedDue.length && !shouldStop(); i += EARLY_STOP_CONFIRM_COUNT) {
+            const wave = unshiftedDue.slice(i, i + EARLY_STOP_CONFIRM_COUNT);
+            const results = await Promise.all(wave.map((item) => pollOne(item.target)));
+            for (let j = 0; j < wave.length; j += 1) {
+              const res = results[j];
+              if (res && res.headUnchanged) {
+                unchangedRun += 1;
+                const hm = res.headMs > 0 ? res.headMs : 0;
+                if (unchangedRun === 1) {
+                  boundaryKnown = hm > 0;
+                  boundaryMaxMs = hm;
+                } else if (hm > 0) {
+                  boundaryMaxMs = Math.max(boundaryMaxMs, hm);
+                } else {
+                  boundaryKnown = false;
+                }
+                if (unchangedRun >= EARLY_STOP_CONFIRM_COUNT) {
+                  stopOrderIdx = wave[j].orderIdx;
+                  break;
+                }
+              } else {
+                unchangedRun = 0;
+                boundaryMaxMs = 0;
+                boundaryKnown = true;
+              }
+            }
+            if (stopOrderIdx >= 0) {
+              if (boundaryKnown && boundaryMaxMs > 0) {
+                for (let k = stopOrderIdx + 1; k < ordered.length; k += 1) {
+                  const id = ordered[k].chatId;
+                  if (!shifted.has(id) && this.#store.isChatSuspended(id)) {
+                    provenQuietBounds.set(id, boundaryMaxMs);
+                  }
+                }
+              }
+              break;
+            }
+          }
+        };
+
+        // 4. Exact monotonic ordered-prefix probe (with K=2 confirmation & 5m full sweep) + AIMD concurrency
+        await pollOrderedSlice('p2p', p2pTargets);
+        await pollOrderedSlice('group', orderedGroupTargets);
+        const unorderedDue = unorderedGroupTargets.filter((t) => dueSet.has(t.chatId));
+        if (unorderedDue.length > 0 && !shouldStop()) {
+          await runWithConcurrency(unorderedDue, this.#pollConcurrency, pollOne, shouldStop);
+        }
+
+        if (!shouldStop()) {
+          if (cfg.directEnabled && activeP2pIds !== null) {
+            this.#prevOrder.set('p2p', p2pTargets.map((t) => t.chatId));
+          }
+          if (orderedGroupTargets.length > 0) {
+            this.#prevOrder.set('group', orderedGroupTargets.map((t) => t.chatId));
+          } else {
+            this.#prevOrder.delete('group');
+          }
+          if (fullSweep && (!cfg.directEnabled || activeP2pIds !== null)) {
+            this.#lastFullSweepAt = this.#now();
+          }
+          if (polledChats >= this.#pollConcurrency) {
+            this.#cleanHeavyCycles += 1;
+            if (this.#cleanHeavyCycles >= 2) {
+              this.#pollConcurrency = Math.min(POLL_CONCURRENCY_MAX, this.#pollConcurrency + 1);
+              this.#cleanHeavyCycles = 0;
+            }
+          }
+        }
+      }
+
+      if (!rateLimited && !this.#disposed) {
+        await this.autoResumeExpired({ provenQuietBounds });
+      }
 
       if (activeP2pIds && !this.#disposed) {
         await this.#pruneDormantP2pStates(activeP2pIds);
@@ -1014,8 +1298,7 @@ export class UserAvatarPoller {
         toDelete.add(st.chatId);
         continue;
       }
-      // Permanently protect `owner_takeover` & `manual` suspensions — deleting them would silently resume!
-      // Dormant `owner_initiated` entries outside Top-30 may be pruned after 14d to avoid unbounded state growth.
+      // Protect suspended (`owner_takeover` & `manual`) entries — deleting them would silently resume!
       if (isProtectedSuspend(st) || st.pending.length > 0 || cfg.chatWorkers?.[st.chatId]) continue;
       if (!st.suspendedAt && !st.sessionId && st.recentIds.length === 0 && !st.lastDispatchAt) {
         toDelete.add(st.chatId);
@@ -1023,10 +1306,7 @@ export class UserAvatarPoller {
       }
       if (activeP2pIds.has(st.chatId)) continue;
       const lastTouch = p2pLastTouchMs(st);
-      const retention = st.suspendReason === AVATAR_SUSPEND_REASONS.OWNER_INITIATED
-        ? OWNER_INITIATED_RETENTION_MS
-        : P2P_STATE_RETENTION_MS;
-      if (lastTouch > 0 && now - lastTouch > retention) {
+      if (lastTouch > 0 && now - lastTouch > P2P_STATE_RETENTION_MS) {
         toDelete.add(st.chatId);
       }
     }
@@ -1054,6 +1334,7 @@ export class UserAvatarPoller {
         if (isExcluded && cur.sessionId) continue;
         delete chats[id];
         this.#telemetry.delete(id);
+        this.#headSigs.delete(id);
         changed = true;
       }
       prunedAny = changed;
@@ -1064,10 +1345,11 @@ export class UserAvatarPoller {
     }
   }
 
-  async #fetchChatMessagesSince(chatId, startSec, signal = undefined) {
+  async #fetchChatMessagesSince(chatId, startSec, { signal = undefined, maxPages = MAX_POLL_PAGES } = {}) {
     const all = [];
     let pageToken = '';
-    for (let page = 0; page < MAX_POLL_PAGES; page += 1) {
+    let truncated = false;
+    for (let page = 0; page < maxPages; page += 1) {
       signal?.throwIfAborted?.();
       const res = await this.#core.client.request({
         method: 'GET',
@@ -1087,13 +1369,23 @@ export class UserAvatarPoller {
       });
       const items = res?.data?.items ?? [];
       all.push(...items);
+      if (res?.data?.has_more && page + 1 >= maxPages) {
+        truncated = true;
+        break;
+      }
       if (!res?.data?.has_more || !res?.data?.page_token) break;
       pageToken = res.data.page_token;
     }
-    return all.sort((a, b) => parseCreateTimeMs(a?.create_time) - parseCreateTimeMs(b?.create_time));
+    all.sort((a, b) => parseCreateTimeMs(a?.create_time) - parseCreateTimeMs(b?.create_time));
+    return { items: all, truncated };
   }
 
-  async #pollChat(target, ownerOpenId, { skipSchedule = false, signal = undefined } = {}) {
+  async #pollChat(target, ownerOpenId, {
+    skipSchedule = false,
+    signal = undefined,
+    maxPages = MAX_POLL_PAGES,
+    failOnTruncated = false,
+  } = {}) {
     const locked = await this.#store.withChatLock(target.chatId, async () => {
       signal?.throwIfAborted?.();
       const now = this.#now();
@@ -1112,7 +1404,7 @@ export class UserAvatarPoller {
       const preFetchCursor = Math.max(existing?.cursorMs ?? 0, preFetchFloor);
       const startSec = String(Math.floor(Math.max(0, preFetchCursor - 1000) / 1000));
 
-      const rawItems = await this.#fetchChatMessagesSince(target.chatId, startSec, signal);
+      const { items: rawItems, truncated } = await this.#fetchChatMessagesSince(target.chatId, startSec, { signal, maxPages });
       signal?.throwIfAborted?.();
 
       // Re-read live state and config after network I/O so concurrent writes (`recordSelfMessage`,
@@ -1152,7 +1444,7 @@ export class UserAvatarPoller {
 
       let addedPending = [];
       let suspendedByOwner = false;
-      let ownerSuspendReason = AVATAR_SUSPEND_REASONS.OWNER_TAKEOVER;
+      const ownerSuspendReason = AVATAR_SUSPEND_REASONS.OWNER_TAKEOVER;
       let suspendedAtMs = null;
       let maxOwnerSpokeAt = live?.ownerSpokeAt ?? 0;
       let stateMutated = false;
@@ -1172,30 +1464,15 @@ export class UserAvatarPoller {
         const msgAt = createMs || now;
 
         // Owner takeover: defer only while Avatar's own send is in flight; otherwise suspend this chat
-        // immediately, discard all un-dispatched pending messages, and stop monitoring until manually resumed.
+        // immediately, discard all un-dispatched pending messages, and stop monitoring until explicitly or auto-resumed.
         if (senderId && senderId === ownerOpenId) {
           if (this.#dispatcher.isSendingTo?.(target.chatId)) {
             break;
-          }
-          const fp = extractOwnerFingerprintPayload(msg, msgAt);
-          if (this.#dispatcher.consumeAmbiguousSelfSend?.(target.chatId, fp)) {
-            seenSet.add(msgId);
-            newRecentIds.push(msgId);
-            trackCursor(createMs, msgId);
-            stateMutated = true;
-            continue;
           }
           seenSet.add(msgId);
           newRecentIds.push(msgId);
           trackCursor(createMs, msgId);
           if (!suspendedByOwner) {
-            const isOwnerInitiated = target.chatType === 'p2p'
-              && !live?.sessionId
-              && !(live?.pending?.length > 0)
-              && addedPending.length === 0;
-            ownerSuspendReason = isOwnerInitiated
-              ? AVATAR_SUSPEND_REASONS.OWNER_INITIATED
-              : AVATAR_SUSPEND_REASONS.OWNER_TAKEOVER;
             suspendedByOwner = true;
             suspendedAtMs = msgAt;
           }
@@ -1272,10 +1549,12 @@ export class UserAvatarPoller {
         return { addedCount: 0, ownerSpoke: false, suspended: false };
       }
 
+      const truncatedPreflight = Boolean(failOnTruncated && truncated && !suspendedByOwner);
       this.#setTelemetry(target.chatId, {
         lastPollAt: doneAt,
-        lastSuccessPollAt: doneAt,
-        lastError: null,
+        ...(truncatedPreflight
+          ? { lastError: 'preflight message window truncated' }
+          : { lastSuccessPollAt: doneAt, lastError: null }),
         ...(stateMutated ? { lastActivityAt: Math.max(nextCursorMs, doneAt) } : {}),
       });
 
@@ -1290,11 +1569,7 @@ export class UserAvatarPoller {
             : cur.ownerSpokeAt;
 
           if (cur.suspendedAt || suspendedByOwner) {
-            const effectiveReason = cur.suspendReason ?? (
-              ownerSuspendReason === AVATAR_SUSPEND_REASONS.OWNER_INITIATED && (cur.sessionId || cur.pending.length > 0)
-                ? AVATAR_SUSPEND_REASONS.OWNER_TAKEOVER
-                : ownerSuspendReason
-            );
+            const effectiveReason = cur.suspendReason ?? ownerSuspendReason;
             return {
               chatType: target.chatType,
               title: target.title || cur.title || '',
@@ -1344,10 +1619,53 @@ export class UserAvatarPoller {
         }
       }
 
+      let rawMaxMs = 0;
+      const rawMaxIds = [];
+      for (const item of rawItems) {
+        const ms = parseCreateTimeMs(item?.create_time);
+        const mid = typeof item?.message_id === 'string' ? item.message_id.trim() : '';
+        if (ms > rawMaxMs) {
+          rawMaxMs = ms;
+          rawMaxIds.length = 0;
+          if (mid) rawMaxIds.push(mid);
+        } else if (ms === rawMaxMs && ms > 0 && mid) {
+          rawMaxIds.push(mid);
+        }
+      }
+      const afterCursorMs = afterState?.cursorMs ?? 0;
+      const headMs = Math.max(afterCursorMs, rawMaxMs, preFetchCursor);
+      const headIds = preFetchCursor > Math.max(afterCursorMs, rawMaxMs)
+        ? []
+        : (rawMaxMs > afterCursorMs
+          ? rawMaxIds
+          : (rawMaxMs === afterCursorMs && rawMaxIds.length
+            ? [...new Set([...(afterState?.cursorIds ?? []), ...rawMaxIds])]
+            : (afterState?.cursorIds ?? [])));
+      const headSig = { ms: headMs, idsKey: headIds.slice(-AVATAR_MAX_CURSOR_IDS).join(',') };
+      const prevSig = this.#headSigs.get(target.chatId);
+      const headUnchanged = Boolean(
+        !truncated
+        && prevSig
+        && !stateMutated
+        && addedCount === 0
+        && !suspendedByOwner
+        && prevSig.ms === headSig.ms
+        && prevSig.idsKey === headSig.idsKey,
+      );
+      if (!truncated) {
+        this.#headSigs.set(target.chatId, headSig);
+      }
+      if (addedCount > 0 || suspendedByOwner || (prevSig && !headUnchanged)) {
+        this.#lastActivitySignalAt = Math.max(this.#lastActivitySignalAt, doneAt);
+      }
+
       return {
         addedCount,
         ownerSpoke: suspendedByOwner,
         suspended: isSuspendedAfter,
+        truncated,
+        headUnchanged,
+        headMs,
         notifySuspended: Boolean(suspendedByOwner && !live?.suspendedAt && isSuspendedAfter),
         sessionId: afterState?.sessionId ?? null,
         suspendReason: afterState?.suspendReason ?? ownerSuspendReason,
@@ -1368,659 +1686,55 @@ export class UserAvatarPoller {
       addedCount: locked.addedCount,
       ownerSpoke: locked.ownerSpoke,
       suspended: locked.suspended,
+      truncated: Boolean(locked.truncated),
+      headUnchanged: Boolean(locked.headUnchanged),
+      headMs: locked.headMs ?? 0,
       ...(locked.skipped ? { skipped: true, reason: locked.reason } : {}),
     };
   }
 
-  // ==================== MANAGEMENT OPERATIONS ====================
+  // ==================== MANAGEMENT OPERATIONS ==================== (delegated to avatar-service.js)
 
-  #metaForChat(chatId, st) {
-    const group = this.#store.config.groups[chatId];
-    if (group) {
-      return {
-        chatType: 'group',
-        title: group.title,
-        mode: group.mode,
-        keywords: [...group.keywords],
-        replyToBots: group.replyToBots,
-      };
-    }
-    return {
-      chatType: st?.chatType === 'group' ? 'group' : 'p2p',
-      title: st?.title ?? '',
-      mode: 'all',
-      keywords: [],
-      replyToBots: false,
-    };
+  sessionStatus(sessionId) { return this.#service.sessionStatus(sessionId); }
+  status() { return this.#service.status(); }
+  updateConfig(patch) { return this.#service.updateConfig(patch); }
+  addGroup(opts) {
+    if (opts?.chatId) this.#headSigs.delete(String(opts.chatId).trim());
+    return this.#service.addGroup(opts);
   }
-
-  #buildChatStatusRow(chatId, meta, st, configuredOverride = undefined) {
-    const cfg = this.#store.config;
-    const tel = this.#telemetry.get(chatId);
-    const disp = this.#dispatcher.status(chatId);
-    const configured = configuredOverride !== undefined
-      ? Boolean(configuredOverride)
-      : this.#store.isChatConfigured(chatId);
-    const pendingCount = st?.pending?.length ?? 0;
-    const lastActivityAt = Math.max(
-      st?.lastDispatchAt || 0,
-      st?.suspendedAt || 0,
-      st?.cursorMs || 0,
-      st?.firstPendingAt || 0,
-      tel?.lastActivityAt || 0,
-    ) || null;
-    const suspendedAt = st?.suspendedAt ?? null;
-    return {
-      chatId,
-      chatType: meta.chatType,
-      title: meta.title || st?.title || '',
-      mode: meta.mode,
-      keywords: meta.keywords,
-      replyToBots: meta.replyToBots,
-      configured,
-      worker: cfg.chatWorkers?.[chatId] ?? null,
-      sessionId: st?.sessionId ?? null,
-      pendingCount,
-      lastPollAt: tel?.lastPollAt ?? null,
-      lastSuccessPollAt: tel?.lastSuccessPollAt ?? null,
-      lastDispatchAt: st?.lastDispatchAt ?? null,
-      lastActivityAt,
-      lastError: disp.lastError || tel?.lastError || null,
-      retryCount: disp.retryCount ?? 0,
-      dispatching: disp.dispatching,
-      scheduledAt: disp.scheduledAt,
-      suspended: Boolean(suspendedAt),
-      suspendedAt,
-      suspendReason: suspendedAt ? (st?.suspendReason ?? AVATAR_SUSPEND_REASONS.OWNER_TAKEOVER) : null,
-    };
+  updateGroup(chatId, patch) { return this.#service.updateGroup(chatId, patch); }
+  updateChatWorker(chatId, worker) { return this.#service.updateChatWorker(chatId, worker); }
+  suspendChat(target, opts) { return this.#service.suspendChat(target, opts); }
+  resumeChat(target, opts) {
+    const cid = this.#resolveChatId(target);
+    if (cid) this.#headSigs.delete(cid);
+    return this.#service.resumeChat(target, opts);
   }
-
-  /** Lightweight single-session status lookup for the DSH conversation window. */
-  sessionStatus(sessionId) {
-    const cleanSid = typeof sessionId === 'string' ? sessionId.trim() : '';
-    if (!cleanSid) {
-      return { isAvatarSession: false, configured: false, enabled: false, chat: null };
-    }
-    const st = this.#store.findChatBySession(cleanSid);
-    if (!st) {
-      return { isAvatarSession: false, configured: false, enabled: false, chat: null };
-    }
-    const cfg = this.#store.config;
-    const configured = this.#store.isChatConfigured(st.chatId);
-    return {
-      isAvatarSession: true,
-      configured,
-      enabled: cfg.enabled && configured,
-      chat: this.#buildChatStatusRow(st.chatId, this.#metaForChat(st.chatId, st), st, configured),
-    };
+  resumeAllSuspended(opts) {
+    this.#headSigs.clear();
+    return this.#service.resumeAllSuspended(opts);
   }
-
-  status() {
-    const cfg = this.#store.config;
-    const state = this.#store.state;
-    const auth = this.#core.userAuth.status();
-    const chats = [];
-
-    for (const group of Object.values(cfg.groups)) {
-      chats.push(this.#buildChatStatusRow(
-        group.chatId,
-        {
-          chatType: 'group',
-          title: group.title,
-          mode: group.mode,
-          keywords: [...group.keywords],
-          replyToBots: group.replyToBots,
-        },
-        state.chats[group.chatId],
-        true,
-      ));
-    }
-
-    const excludedP2p = new Set([...(state.botP2pIds ?? []), ...this.#botP2pCache]);
-    for (const st of Object.values(state.chats)) {
-      if (st.chatType !== 'p2p' || cfg.groups[st.chatId]) continue;
-      if (excludedP2p.has(st.chatId) && !st.sessionId) continue;
-      chats.push(this.#buildChatStatusRow(
-        st.chatId,
-        { chatType: 'p2p', title: st.title, mode: 'all', keywords: [], replyToBots: false },
-        st,
-        cfg.directEnabled,
-      ));
-    }
-
-    chats.sort((a, b) => (
-      (b.pendingCount > 0 ? 1 : 0) - (a.pendingCount > 0 ? 1 : 0)
-      || (b.lastActivityAt || 0) - (a.lastActivityAt || 0)
-      || (b.lastPollAt || 0) - (a.lastPollAt || 0)
-      || a.chatId.localeCompare(b.chatId)
-    ));
-
-    let takeoverCount = 0;
-    let manualSuspendedCount = 0;
-    let ownerInitiatedCount = 0;
-    for (const c of chats) {
-      if (!c.suspended) continue;
-      if (c.suspendReason === AVATAR_SUSPEND_REASONS.OWNER_INITIATED) ownerInitiatedCount += 1;
-      else if (c.suspendReason === AVATAR_SUSPEND_REASONS.MANUAL) manualSuspendedCount += 1;
-      else takeoverCount += 1;
-    }
-    const suspendedCount = takeoverCount + manualSuspendedCount;
-
-    return {
-      enabled: cfg.enabled,
-      directEnabled: cfg.directEnabled,
-      excludeMuted: cfg.excludeMuted,
-      pollIntervalMs: cfg.pollIntervalMs,
-      debounceMs: cfg.debounceMs,
-      maxWaitMs: cfg.maxWaitMs,
-      worker: cfg.worker,
-      authorized: auth.authorized === true,
-      ownerOpenId: auth.user?.openId ?? null,
-      lastCycleAt: this.#lastCycleAt,
-      lastCycleError: this.#lastCycleError || this.#muteCache.warning,
-      backoffUntil: this.#backoffUntil > this.#now() ? this.#backoffUntil : null,
-      suspendedCount,
-      takeoverCount,
-      manualSuspendedCount,
-      ownerInitiatedCount,
-      chats,
-    };
+  autoResumeExpired(opts) { return this.#service.autoResumeExpired(opts); }
+  removeGroup(chatId) {
+    if (chatId) this.#headSigs.delete(String(chatId).trim());
+    return this.#service.removeGroup(chatId);
   }
-
-  async updateConfig(patch = {}) {
-    if (patch.worker && typeof patch.worker === 'object' && Object.hasOwn(patch.worker, 'agentPreset')) {
-      assertNonControlPreset(patch.worker.agentPreset);
-    }
-    const auth = this.#core.userAuth.status();
-    const now = this.#now();
-
-    await this.#store.updateConfig((prev) => {
-      const next = { ...prev };
-      if (typeof patch.enabled === 'boolean') next.enabled = patch.enabled;
-      if (typeof patch.excludeMuted === 'boolean') {
-        next.excludeMuted = patch.excludeMuted;
-        this.#muteCache.expiresAt = 0;
-        this.#muteCache.checkedIds.clear();
-      }
-      if (patch.pollIntervalMs !== undefined) next.pollIntervalMs = patch.pollIntervalMs;
-      if (patch.debounceMs !== undefined) next.debounceMs = patch.debounceMs;
-      if (patch.maxWaitMs !== undefined) next.maxWaitMs = patch.maxWaitMs;
-      if (patch.worker && typeof patch.worker === 'object') {
-        next.worker = { ...prev.worker, ...patch.worker };
-      }
-      if (typeof patch.directEnabled === 'boolean') {
-        next.directEnabled = patch.directEnabled;
-        if (patch.directEnabled && !prev.directEnabled) {
-          next.directStartedAt = now;
-          next.directOwnerOpenId = auth.user?.openId ?? '';
-        } else if (!patch.directEnabled) {
-          next.directStartedAt = null;
-          next.directOwnerOpenId = '';
-        }
-      }
-      return next;
-    });
-
-    if (patch.worker && typeof patch.worker === 'object') {
-      const liveChatIds = Object.values(this.#store.state.chats)
-        .filter((st) => st.sessionId)
-        .map((st) => st.chatId);
-      await Promise.all(liveChatIds.map((id) => this.#dispatcher.applyLiveWorkerConfig(id).catch(() => undefined)));
-    }
-
-    if (patch.directEnabled === false) {
-      const p2pIds = Object.values(this.#store.state.chats)
-        .filter((st) => st.chatType === 'p2p')
-        .map((st) => st.chatId);
-      for (const id of p2pIds) this.#dispatcher.cancel(id);
-      if (p2pIds.length > 0) {
-        await this.#store.updateState((prev) => {
-          const chats = { ...prev.chats };
-          for (const id of p2pIds) {
-            if (chats[id]?.pending?.length) {
-              chats[id] = { ...chats[id], pending: [], firstPendingAt: null };
-            }
-          }
-          return { ...prev, chats };
-        });
-      }
-    }
-
-    if (this.#store.config.enabled) {
-      this.#dispatcher.resume();
-      this.#scheduleNext(this.#store.config.pollIntervalMs);
-    } else {
-      this.stop();
-    }
-    this.#emitStateChange({ type: 'config_updated', chatId: null, sessionId: null });
-    return this.status();
-  }
-
-  async addGroup({ chatId, title = '', mode = 'mention', keywords = [], replyToBots = false }) {
-    const cleanId = typeof chatId === 'string' ? chatId.trim() : '';
-    if (!cleanId) throw Object.assign(new Error('缺少群聊 chatId'), { code: 'bad-request' });
-    const currentGroups = this.#store.config.groups;
-    const wasConfigured = Boolean(currentGroups[cleanId]);
-    if (!wasConfigured && Object.keys(currentGroups).length >= AVATAR_MAX_GROUPS) {
-      throw Object.assign(new Error(`最多监听 ${AVATAR_MAX_GROUPS} 个群聊`), { code: 'bad-request' });
-    }
-    const now = this.#now();
-    await this.#store.updateConfig((prev) => ({
-      ...prev,
-      groups: {
-        ...prev.groups,
-        [cleanId]: {
-          chatId: cleanId,
-          title: title || prev.groups[cleanId]?.title || '',
-          mode,
-          keywords,
-          replyToBots: replyToBots === true,
-          addedAt: prev.groups[cleanId]?.addedAt ?? now,
-        },
-      },
-    }));
-    await this.#store.withChatLock(cleanId, async () => {
-      await this.#store.updateChatState(cleanId, (cur) => ({
-        chatType: 'group',
-        title: title || cur.title || '',
-        cursorMs: wasConfigured ? (cur.cursorMs || now) : Math.max(cur.cursorMs || 0, now),
-        ...(wasConfigured ? {} : { cursorIds: [] }),
-      }));
-    });
-    this.#muteCache.checkedIds.delete(cleanId);
-    this.#emitStateChange({
-      type: 'group_added',
-      chatId: cleanId,
-      sessionId: this.#store.state.chats[cleanId]?.sessionId ?? null,
-    });
-    return this.status();
-  }
-
-  async updateGroup(chatId, patch = {}) {
-    const cleanId = typeof chatId === 'string' ? chatId.trim() : '';
-    if (!cleanId) throw Object.assign(new Error('缺少群聊 chatId'), { code: 'bad-request' });
-    if (!this.#store.config.groups[cleanId]) {
-      throw Object.assign(new Error(`未找到监听群聊: ${cleanId}`), { code: 'not-found' });
-    }
-    await this.#store.updateConfig((prev) => ({
-      ...prev,
-      groups: {
-        ...prev.groups,
-        [cleanId]: {
-          ...prev.groups[cleanId],
-          ...(patch.title !== undefined ? { title: patch.title } : {}),
-          ...(patch.mode !== undefined ? { mode: patch.mode } : {}),
-          ...(patch.keywords !== undefined ? { keywords: patch.keywords } : {}),
-          ...(patch.replyToBots !== undefined ? { replyToBots: patch.replyToBots === true } : {}),
-        },
-      },
-    }));
-    this.#emitStateChange({
-      type: 'group_updated',
-      chatId: cleanId,
-      sessionId: this.#store.state.chats[cleanId]?.sessionId ?? null,
-    });
-    return this.status();
-  }
-
-  async updateChatWorker(chatId, worker) {
-    const cleanId = typeof chatId === 'string' ? chatId.trim() : '';
-    if (!cleanId) throw Object.assign(new Error('缺少 chatId'), { code: 'bad-request' });
-    if (worker && typeof worker === 'object' && Object.hasOwn(worker, 'agentPreset')) {
-      assertNonControlPreset(worker.agentPreset);
-    }
-    await this.#store.updateConfig((prev) => {
-      const chatWorkers = { ...(prev.chatWorkers ?? {}) };
-      if (!worker || typeof worker !== 'object') delete chatWorkers[cleanId];
-      else chatWorkers[cleanId] = worker;
-      return { ...prev, chatWorkers };
-    });
-    await this.#dispatcher.applyLiveWorkerConfig(cleanId);
-    this.#emitStateChange({
-      type: 'config_updated',
-      chatId: cleanId,
-      sessionId: this.#store.state.chats[cleanId]?.sessionId ?? null,
-    });
-    return this.status();
-  }
-
-  #assertChatConfigured(chatId, actionLabel) {
-    const group = this.#store.config.groups[chatId];
-    const existing = this.#store.state.chats[chatId];
-    if (!group && !existing) {
-      throw notConfiguredError(`未找到分身会话: ${chatId}`);
-    }
-    if (!this.#store.isChatConfigured(chatId)) {
-      throw notConfiguredError(
-        existing?.chatType === 'group'
-          ? `该群聊已移出分身监听列表，无法${actionLabel}`
-          : `私聊分身监听未开启，无法${actionLabel}`,
-      );
-    }
-    return { group, existing };
-  }
-
-  async #fetchLatestMessageAnchor(chatId) {
-    const now = this.#now();
-    if (!this.#core.userAuth?.status?.()?.authorized || now < this.#backoffUntil) {
-      return { fromServer: false, anchorMs: now, messageId: '', boundaryIds: [] };
-    }
-    try {
-      const res = await this.#core.client.request({
-        method: 'GET',
-        path: '/open-apis/im/v1/messages',
-        params: {
-          container_id_type: 'chat',
-          container_id: chatId,
-          sort_type: 'ByCreateTimeDesc',
-          page_size: 1,
-        },
-        identity: 'user',
-      });
-      const items = Array.isArray(res?.data?.items) ? res.data.items : [];
-      let latest = null;
-      let latestMs = 0;
-      for (const item of items) {
-        const ms = parseCreateTimeMs(item?.create_time);
-        if (ms > latestMs || (ms === latestMs && !latest && item?.message_id)) {
-          latestMs = ms;
-          latest = item;
-        }
-      }
-      if (latest && latestMs > 0) {
-        const messageId = typeof latest.message_id === 'string' && latest.message_id.trim()
-          ? latest.message_id.trim()
-          : '';
-        const boundaryIds = items
-          .filter((it) => it?.message_id && parseCreateTimeMs(it.create_time) === latestMs)
-          .map((it) => String(it.message_id).trim())
-          .filter(Boolean);
-        return {
-          fromServer: true,
-          anchorMs: latestMs,
-          messageId,
-          boundaryIds: boundaryIds.length ? boundaryIds : (messageId ? [messageId] : []),
-        };
-      }
-    } catch (err) {
-      if (isRateLimitError(err)) {
-        this.#recordRateLimit(err);
-      }
-    }
-    return { fromServer: false, anchorMs: this.#now(), messageId: '', boundaryIds: [] };
-  }
-
-  /** Manually suspend avatar monitoring for a chat (by `chatId` or `{ chatId, sessionId }`). */
-  async suspendChat(target, { reason = AVATAR_SUSPEND_REASONS.MANUAL } = {}) {
-    const cleanId = this.#resolveChatId(target);
-    if (!cleanId) throw notConfiguredError('未找到对应的分身会话');
-    const normalizedReason = VALID_SUSPEND_REASONS.has(reason)
-      ? reason
-      : AVATAR_SUSPEND_REASONS.MANUAL;
-
-    const info = await this.#store.withChatLock(cleanId, async () => {
-      const { group } = this.#assertChatConfigured(cleanId, '挂起');
-      const now = this.#now();
-      this.#dispatcher.cancel(cleanId);
-      this.#dispatcher.clearRetryState?.(cleanId);
-      await this.#store.updateChatState(cleanId, (cur) => ({
-        chatType: group ? 'group' : cur.chatType,
-        title: cur.title || group?.title || '',
-        // Keep server-derived cursorMs intact so a fast local clock never overrides resumeChat anchoring.
-        cursorMs: cur.cursorMs || 0,
-        pending: [],
-        firstPendingAt: null,
-        pendingContextSync: null,
-        suspendedAt: cur.suspendedAt ?? now,
-        suspendReason: normalizedReason,
-      }));
-      const after = this.#store.state.chats[cleanId];
-      return {
-        sessionId: after?.sessionId ?? null,
-        reason: after?.suspendReason ?? normalizedReason,
-      };
-    });
-
-    await this.#notifyDispatcherSuspended(cleanId);
-    this.#emitStateChange({
-      type: 'suspended',
-      chatId: cleanId,
-      sessionId: info.sessionId,
-      reason: info.reason,
-    });
-    return this.status();
-  }
-
-  async #resumeSingleChat(cleanId, { preservePending = false, onlyIfSuspended = false } = {}) {
-    return this.#store.withChatLock(cleanId, async () => {
-      if (onlyIfSuspended) {
-        if (!this.#store.isChatConfigured(cleanId) || !this.#store.state.chats[cleanId]?.suspendedAt) {
-          return { resumed: false, sessionId: null };
-        }
-      } else {
-        this.#assertChatConfigured(cleanId, '恢复监听');
-      }
-
-      const now = this.#now();
-      const anchor = await this.#fetchLatestMessageAnchor(cleanId);
-
-      // Re-verify configuration after network await in case directEnabled flipped off concurrently.
-      if (!this.#store.isChatConfigured(cleanId)) {
-        if (onlyIfSuspended) return { resumed: false, sessionId: null };
-        this.#assertChatConfigured(cleanId, '恢复监听');
-      }
-
-      const current = this.#store.state.chats[cleanId];
-      if (onlyIfSuspended && !current?.suspendedAt) {
-        return { resumed: false, sessionId: null };
-      }
-
-      this.#dispatcher.clearTurnWatermark?.(cleanId);
-      this.#dispatcher.clearRetryState?.(cleanId);
-
-      let wasSuspended = false;
-      if (current) {
-        wasSuspended = Boolean(current.suspendedAt);
-        await this.#store.updateChatState(cleanId, (cur) => {
-          const anchorMs = anchor.fromServer
-            ? anchor.anchorMs
-            : Math.max(cur.cursorMs || 0, anchor.anchorMs);
-          const mergedRecent = anchor.boundaryIds.length
-            ? [...new Set([...cur.recentIds, ...anchor.boundaryIds])].slice(-AVATAR_MAX_RECENT_IDS)
-            : cur.recentIds;
-          const nextCursorIds = anchor.fromServer
-            ? (anchorMs === cur.cursorMs
-              ? [...new Set([...cur.cursorIds, ...anchor.boundaryIds])].slice(-AVATAR_MAX_CURSOR_IDS)
-              : [...new Set(anchor.boundaryIds)].slice(-AVATAR_MAX_CURSOR_IDS))
-            : (anchorMs === cur.cursorMs ? cur.cursorIds : []);
-          let pendingContextSync = cur.pendingContextSync;
-          if (cur.suspendedAt) {
-            let fromMs = cur.suspendedAt;
-            if (fromMs > anchorMs) {
-              fromMs = cur.cursorMs > 0 ? Math.min(cur.cursorMs, anchorMs) : null;
-            }
-            pendingContextSync = {
-              reason: 'resume',
-              fromMs,
-              toMs: anchorMs,
-            };
-          }
-          return {
-            cursorMs: anchorMs,
-            cursorIds: nextCursorIds,
-            recentIds: mergedRecent,
-            resumedAt: anchorMs,
-            pending: preservePending ? cur.pending : [],
-            firstPendingAt: preservePending ? cur.firstPendingAt : null,
-            suspendedAt: null,
-            suspendReason: null,
-            ownerSpokeAt: null,
-            pendingContextSync,
-          };
-        });
-      }
-      this.#setTelemetry(cleanId, { lastActivityAt: Math.max(now, anchor.anchorMs), lastError: null });
-      return {
-        resumed: wasSuspended,
-        sessionId: this.#store.state.chats[cleanId]?.sessionId ?? null,
-      };
-    });
-  }
-
-  /**
-   * Resume avatar monitoring for a suspended chat (by `chatId` or `{ chatId, sessionId }`).
-   * Anchors `cursorMs` / `resumedAt` / `cursorIds` / `recentIds` to Feishu's latest server message
-   * (falling back to local `now` when empty/unavailable) and marks `pendingContextSync` for the next dispatch.
-   */
-  async resumeChat(target, { preservePending = false } = {}) {
-    const cleanId = this.#resolveChatId(target);
-    if (!cleanId) throw notConfiguredError('未找到对应的分身会话');
-    const info = await this.#resumeSingleChat(cleanId, { preservePending, onlyIfSuspended: false });
-    if (info.resumed) {
-      this.#emitStateChange({
-        type: 'resumed',
-        chatId: cleanId,
-        sessionId: info.sessionId,
-      });
-    }
-    return this.status();
-  }
-
-  /**
-   * Resume configured suspended avatar chats, serialized per chat with server-time anchoring.
-   * Excludes `owner_initiated` P2P chats unless `includeOwnerInitiated: true`.
-   */
-  async resumeAllSuspended({ includeOwnerInitiated = false } = {}) {
-    const ids = Object.values(this.#store.state.chats)
-      .filter((st) => (
-        Boolean(st.suspendedAt)
-        && this.#store.isChatConfigured(st.chatId)
-        && (includeOwnerInitiated || st.suspendReason !== AVATAR_SUSPEND_REASONS.OWNER_INITIATED)
-      ))
-      .map((st) => st.chatId);
-
-    const resumedChatIds = [];
-    const resumedSessionIds = [];
-    if (ids.length > 0) {
-      await runWithConcurrency(ids, POLL_CONCURRENCY, async (id) => {
-        const info = await this.#resumeSingleChat(id, { preservePending: false, onlyIfSuspended: true });
-        if (info.resumed) {
-          resumedChatIds.push(id);
-          if (info.sessionId) resumedSessionIds.push(info.sessionId);
-        }
-      });
-    }
-    if (resumedChatIds.length > 0) {
-      this.#emitStateChange({
-        type: 'resumed',
-        chatId: resumedChatIds.length === 1 ? resumedChatIds[0] : null,
-        chatIds: resumedChatIds,
-        sessionId: resumedSessionIds.length === 1 ? resumedSessionIds[0] : null,
-        sessionIds: resumedSessionIds,
-      });
-    }
-    return { resumedCount: resumedChatIds.length, avatar: this.status() };
-  }
-
-  async removeGroup(chatId) {
-    const cleanId = typeof chatId === 'string' ? chatId.trim() : '';
-    if (!cleanId) return this.status();
-    this.#dispatcher.cancel(cleanId);
-    this.#dispatcher.clearTurnWatermark?.(cleanId);
-    this.#dispatcher.clearRetryState?.(cleanId);
-    await this.#store.updateConfig((prev) => {
-      const groups = { ...prev.groups };
-      delete groups[cleanId];
-      const chatWorkers = { ...(prev.chatWorkers ?? {}) };
-      delete chatWorkers[cleanId];
-      return { ...prev, groups, chatWorkers };
-    });
-    const prevSessionId = await this.#store.withChatLock(cleanId, async () => {
-      const existing = this.#store.state.chats[cleanId];
-      const sid = existing?.sessionId ?? null;
-      if (existing) {
-        await this.#store.updateChatState(cleanId, (cur) => (
-          cur.sessionId
-            ? {
-              pending: [],
-              firstPendingAt: null,
-              suspendedAt: null,
-              suspendReason: null,
-              ownerSpokeAt: null,
-              pendingContextSync: null,
-            }
-            : null
-        ));
-      }
-      this.#telemetry.delete(cleanId);
-      return sid;
-    });
-    this.#emitStateChange({
-      type: 'group_removed',
-      chatId: cleanId,
-      sessionId: prevSessionId,
-    });
-    return this.status();
-  }
-
-  async discoverGroups({ query = '', limit = 20 } = {}) {
-    if (query.trim()) {
-      const res = await this.#core.client.request({
-        method: 'POST',
-        path: '/open-apis/im/v2/chats/search',
-        params: { page_size: Math.min(50, Math.max(1, limit)) },
-        data: { query: query.trim() },
-        identity: 'user',
-      });
-      return (res?.data?.items ?? [])
-        .map((entry) => {
-          const c = entry?.meta_data ?? entry ?? {};
-          return {
-            chatId: c.chat_id ?? '',
-            title: c.name ?? '',
-            description: c.description ?? '',
-            status: c.chat_status ?? 'normal',
-          };
-        })
-        .filter((c) => c.chatId && c.status === 'normal')
-        .map(({ chatId, title, description }) => ({ chatId, title, description }));
-    }
-    const res = await this.#core.client.request({
-      method: 'GET',
-      path: '/open-apis/im/v1/chats',
-      params: { sort_type: 'ByActiveTimeDesc', page_size: Math.min(50, Math.max(1, limit)) },
-      identity: 'user',
-    });
-    return (res?.data?.items ?? [])
-      .filter((c) => c?.chat_id && (!c.chat_status || c.chat_status === 'normal'))
-      .map((c) => ({
-        chatId: c.chat_id,
-        title: c.name ?? '',
-        description: c.description ?? '',
-      }));
-  }
-
-  async flush(chatId = null) {
-    if (chatId) return this.#dispatcher.flush(chatId, { force: true });
-    const results = {};
-    for (const st of Object.values(this.#store.state.chats)) {
-      if (!st.suspendedAt && st.pending.length > 0 && this.#store.isChatMonitored(st.chatId)) {
-        results[st.chatId] = await this.#dispatcher.flush(st.chatId);
-      }
-    }
-    return results;
-  }
+  discoverGroups(opts) { return this.#service.discoverGroups(opts); }
+  flush(chatId = null) { return this.#service.flush(chatId); }
 
   dispose() {
     this.#disposed = true;
     this.stop();
     this.#telemetry.clear();
-    this.#prevP2pRanks.clear();
     this.#botP2pCache.clear();
     this.#botP2pDirty = false;
     this.#selfCheckedP2p.clear();
     this.#parentSenderCache.clear();
+    this.#prevOrder.clear();
+    this.#headSigs.clear();
+    this.#preflightInflight.clear();
     this.#stateListeners.clear();
     this.#dispatcher.dispose();
+    this.#store.flushSync?.();
   }
 }

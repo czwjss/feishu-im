@@ -6,7 +6,7 @@ import { tmpdir } from 'node:os';
 
 import { AppConfigStore } from '../src/core/store.js';
 import { AvatarStore } from '../src/connectors/avatar-store.js';
-import { AvatarDispatcher, renderRecentContextBlock } from '../src/connectors/avatar-dispatcher.js';
+import { AVATAR_PRIORITY_SKILLS, AvatarDispatcher, renderRecentContextBlock } from '../src/connectors/avatar-dispatcher.js';
 
 function createMemoryCredentials() {
   const map = new Map();
@@ -17,7 +17,7 @@ function createMemoryCredentials() {
   };
 }
 
-async function makeEnv({ nowFn = () => 1_700_000_000_000, archived = new Set(), failNotFound = new Set() } = {}) {
+async function makeEnv({ nowFn = () => 1_700_000_000_000, archived = new Set(), failNotFound = new Set(), callImpl = null } = {}) {
   const dir = await mkdtemp(join(tmpdir(), 'feishu-im-disp-'));
   const creds = createMemoryCredentials();
   const configStore = await new AppConfigStore({ path: join(dir, 'config.json'), credentials: creds }).load();
@@ -63,13 +63,17 @@ async function makeEnv({ nowFn = () => 1_700_000_000_000, archived = new Set(), 
     },
   };
 
-  const dispatcher = new AvatarDispatcher({
-    core: {
-      paths: { home: dir },
-      configStore,
-      userAuth: { status: () => ({ authorized: true, user: { openId: 'ou_owner', name: '主人' } }) },
-      client: { request: async () => ({ data: {} }) },
+  const core = {
+    paths: { home: dir },
+    configStore,
+    userAuth: { status: () => ({ authorized: true, user: { openId: 'ou_owner', name: '主人' } }) },
+    client: {
+      request: async () => ({ data: {} }),
+      ...(callImpl ? { call: callImpl } : {}),
     },
+  };
+  const dispatcher = new AvatarDispatcher({
+    core,
     store,
     harness,
     logger: { warn: () => {}, info: () => {}, error: () => {} },
@@ -84,6 +88,7 @@ async function makeEnv({ nowFn = () => 1_700_000_000_000, archived = new Set(), 
 
   return {
     dir,
+    core,
     store,
     harness,
     dispatcher,
@@ -111,75 +116,7 @@ function pendingMsg(id, text, ms = 1_700_000_010_000) {
   };
 }
 
-test('dispatcher: ambiguous self-send fingerprints and per-chat serialized outbound guards', async () => {
-  {
-  let clock = 1_700_000_000_000;
-  const env = await makeEnv({ nowFn: () => clock });
-  try {
-    const d = env.dispatcher;
-
-    // 1. Empty fingerprint (neither text nor media keys) NEVER wildcard-matches
-    d.recordAmbiguousSelfSend('oc_g1', { elapsedMs: 1_000, msgType: 'interactive', text: '   ' });
-    assert.equal(d.consumeAmbiguousSelfSend('oc_g1', { createTimeMs: clock, msgType: 'text', text: '我亲自回复' }), false);
-    assert.equal(d.consumeAmbiguousSelfSend('oc_g1', { createTimeMs: clock, msgType: 'interactive', text: '' }), false);
-
-    // 2. Image timeout matches exact imageKey + image msgType only
-    d.recordAmbiguousSelfSend('oc_g1', { elapsedMs: 500, msgType: 'image', imageKey: 'img_self_1' });
-    assert.equal(d.consumeAmbiguousSelfSend('oc_g1', { createTimeMs: clock, msgType: 'text', text: 'img_self_1' }), false);
-    assert.equal(d.consumeAmbiguousSelfSend('oc_g1', { createTimeMs: clock, msgType: 'image', imageKey: 'img_other' }), false);
-    assert.equal(d.consumeAmbiguousSelfSend('oc_g1', { createTimeMs: clock, msgType: 'image', imageKeys: ['img_self_1'] }), true);
-    // Consumed once
-    assert.equal(d.consumeAmbiguousSelfSend('oc_g1', { createTimeMs: clock, msgType: 'image', imageKey: 'img_self_1' }), false);
-
-    // 3. File timeout matches exact fileKey + file msgType only
-    d.recordAmbiguousSelfSend('oc_g1', { elapsedMs: 500, msgType: 'file', fileKey: 'file_self_9' });
-    assert.equal(d.consumeAmbiguousSelfSend('oc_g1', { createTimeMs: clock, msgType: 'file', fileKey: 'file_other' }), false);
-    assert.equal(d.consumeAmbiguousSelfSend('oc_g1', { createTimeMs: clock, msgType: 'text', text: '不同消息' }), false);
-    assert.equal(d.consumeAmbiguousSelfSend('oc_g1', { createTimeMs: clock, msgType: 'file', fileKey: 'file_self_9' }), true);
-
-    // 4. Custom card with text + embedded imageKey
-    d.recordAmbiguousSelfSend('oc_g1', {
-      elapsedMs: 500,
-      msgType: 'interactive',
-      text: '发布窗口改为周三下午三点',
-      imageKeys: ['img_card_chart'],
-    });
-    assert.equal(d.consumeAmbiguousSelfSend('oc_g1', {
-      createTimeMs: clock,
-      msgType: 'interactive',
-      text: '完全不同的卡片',
-      imageKeys: ['img_card_chart'],
-    }), false);
-    assert.equal(d.consumeAmbiguousSelfSend('oc_g1', {
-      createTimeMs: clock,
-      msgType: 'interactive',
-      text: '[卡片: 发布通知]\n发布窗口改为周三下午三点',
-      imageKeys: ['img_card_chart'],
-    }), true);
-
-    // 5. Image-only custom card (text empty, imageKey present)
-    d.recordAmbiguousSelfSend('oc_g1', { elapsedMs: 500, msgType: 'interactive', text: '', imageKey: 'img_only_card' });
-    assert.equal(d.consumeAmbiguousSelfSend('oc_g1', { createTimeMs: clock, msgType: 'image', imageKey: 'img_only_card' }), false);
-    assert.equal(d.consumeAmbiguousSelfSend('oc_g1', { createTimeMs: clock, msgType: 'interactive', text: '', imageKeys: ['img_only_card'] }), true);
-
-    // 6. Short manual owner text ("好" / "好的") must NOT falsely match a longer snippet!
-    d.recordAmbiguousSelfSend('oc_g1', {
-      elapsedMs: 500,
-      msgType: 'interactive',
-      text: '好的，我马上处理这个部署任务并同步结果给你。',
-    });
-    assert.equal(d.consumeAmbiguousSelfSend('oc_g1', { createTimeMs: clock, msgType: 'interactive', text: '好' }), false);
-    assert.equal(d.consumeAmbiguousSelfSend('oc_g1', { createTimeMs: clock, msgType: 'interactive', text: '好的' }), false);
-    assert.equal(d.consumeAmbiguousSelfSend('oc_g1', {
-      createTimeMs: clock,
-      msgType: 'interactive',
-      text: '好的，我马上处理这个部署任务并同步结果给你。',
-    }), true);
-  } finally {
-    await env.cleanup();
-  }
-  }
-
+test('dispatcher: per-chat serialized outbound guards and cross-session self-send tracking', async () => {
   {
   const env = await makeEnv();
   try {
@@ -282,6 +219,52 @@ test('dispatcher: ambiguous self-send fingerprints and per-chat serialized outbo
     );
     assert.equal(manualSend.blocked, false);
     assert.equal(manualSend.result, 'manual-ok');
+
+    // 8. Non-Avatar session (Path C) with trackSelfSend=true acquires lock, toggles beginSelfSend/releaseSelfSend,
+    //    and is NOT blocked even while target chat is suspended
+    const plainSession = { id: 'plain_biz' };
+    const plainOrder = [];
+    let releasePlainFirst;
+    const plainGate = new Promise((r) => { releasePlainFirst = r; });
+    const pp1 = env.dispatcher.runWithAvatarOutboundGuard(
+      plainSession,
+      { targetChatId: 'oc_g1', trackSelfSend: true, selfSendChatId: 'oc_g1' },
+      async () => {
+        plainOrder.push('start-1');
+        assert.equal(env.dispatcher.isSendingTo('oc_g1'), true);
+        await plainGate;
+        plainOrder.push('end-1');
+        return 'plain-1';
+      },
+    );
+    const pp2 = env.dispatcher.runWithAvatarOutboundGuard(
+      plainSession,
+      { targetChatId: 'oc_g1', trackSelfSend: true, selfSendChatId: 'oc_g1' },
+      async () => {
+        plainOrder.push('start-2');
+        assert.equal(env.dispatcher.isSendingTo('oc_g1'), true);
+        return 'plain-2';
+      },
+    );
+    await new Promise((r) => setTimeout(r, 15));
+    assert.deepEqual(plainOrder, ['start-1'], 'Path C concurrent sends must wait on per-chat outbound lock');
+    releasePlainFirst();
+    const [pr1, pr2] = await Promise.all([pp1, pp2]);
+    assert.equal(pr1.blocked, false);
+    assert.equal(pr1.result, 'plain-1');
+    assert.equal(pr2.blocked, false);
+    assert.equal(pr2.result, 'plain-2');
+    assert.deepEqual(plainOrder, ['start-1', 'end-1', 'start-2']);
+    assert.equal(env.dispatcher.isSendingTo('oc_g1'), false);
+
+    // 9. isEnabled reflects store config and recordSelfMessage bounds untracked chat map entries
+    assert.equal(env.dispatcher.isEnabled, true);
+    for (let i = 0; i <= 500; i += 1) {
+      await env.dispatcher.recordSelfMessage(`oc_untracked_${i}`, `om_u_${i}`);
+    }
+    assert.equal(env.dispatcher.isSelfMessage('oc_untracked_0', 'om_u_0'), false);
+    assert.equal(env.dispatcher.isSelfMessage('oc_untracked_500', 'om_u_500'), true);
+    assert.equal(env.store.state.chats.oc_untracked_500, undefined);
   } finally {
     await env.cleanup();
   }
@@ -334,27 +317,26 @@ test('dispatcher: preflight retry/backoff fail-closed and forced flush resume de
     assert.equal(cBackoff.reason, 'preflight_unavailable');
     assert.equal(cBackoff.retryAfterMs, 30_000);
 
-    // 4. checkSendAllowed: retries ONCE on transient error -> allows if retry succeeds
+    // 4. checkSendAllowed: single-call fail-closed on thrown transient error and error status
     calls = 0;
     env.dispatcher.setPreflightHook(async () => {
       calls += 1;
-      if (calls === 1) throw new Error('ECONNRESET');
-      return { status: 'ok', ok: true, skipped: false, addedCount: 0, ownerSpoke: false, suspended: false };
+      throw new Error('ECONNRESET');
     });
-    const cRetryOk = await env.dispatcher.checkSendAllowed('oc_g1');
-    assert.equal(calls, 2);
-    assert.equal(cRetryOk.allowed, true);
+    const cThrow = await env.dispatcher.checkSendAllowed('oc_g1');
+    assert.equal(calls, 1);
+    assert.equal(cThrow.allowed, false);
+    assert.equal(cThrow.reason, 'preflight_unavailable');
 
-    // 5. checkSendAllowed: fails closed if retry also fails
     calls = 0;
     env.dispatcher.setPreflightHook(async () => {
       calls += 1;
       return { status: 'error', ok: false, skipped: true, reason: 'poll_failed', error: 'timeout' };
     });
-    const cRetryFail = await env.dispatcher.checkSendAllowed('oc_g1');
-    assert.equal(calls, 2);
-    assert.equal(cRetryFail.allowed, false);
-    assert.equal(cRetryFail.reason, 'preflight_unavailable');
+    const cErr = await env.dispatcher.checkSendAllowed('oc_g1');
+    assert.equal(calls, 1);
+    assert.equal(cErr.allowed, false);
+    assert.equal(cErr.reason, 'preflight_unavailable');
 
     // 6. checkSendAllowed: `not_monitored` target does not fail closed (for cross-chat/unmonitored sends)
     env.dispatcher.setPreflightHook(async () => ({
@@ -571,9 +553,6 @@ test('dispatcher: manual/auto turn tracking, retry inheritance, bridge decouplin
         agentPreset: 'standard',
         permissionPreset: 'danger-full-access',
       });
-      await cs.updateBoundSkills(() => ({
-        avatarDefault: ['avatar-only-skill'],
-      }));
 
       const store = await new AvatarStore({
         configPath: join(dir, 'avatar-config.json'),
@@ -623,9 +602,17 @@ test('dispatcher: manual/auto turn tracking, retry inheritance, bridge decouplin
       assert.equal(createdCalls[0].agentPreset, undefined);
       assert.equal(selectedModels.length, 0);
 
-      // contextForSession uses strictly `boundSkills.avatarDefault`
+      // contextForSession uses fixed priority skill `feishu-im-reply` and configured `botName` as `assistant` on automated turns
+      await cs.saveApp({ botName: '小金刚' });
+      assert.deepEqual(AVATAR_PRIORITY_SKILLS, ['feishu-im-reply']);
       const ctx = disp.contextForSession('sess_av_dec');
-      assert.ok(ctx.includes('avatar-only-skill'));
+      assert.ok(ctx.includes('<session>'));
+      assert.ok(ctx.includes('chat: Group · 客户群 (oc_av)'));
+      assert.ok(ctx.includes('owner: ou_owner'));
+      assert.ok(ctx.includes('assistant: 小金刚'));
+      assert.ok(ctx.includes('To stay silent'));
+      assert.ok(ctx.includes('<priority_skills>'));
+      assert.ok(ctx.includes('feishu-im-reply'));
 
       // Suspend avatar chat and verify rpcId manual turn classification
       await store.updateChatState('oc_av', () => ({ suspendedAt: 1_700_000_020_000, suspendReason: 'owner_takeover' }));
@@ -643,6 +630,14 @@ test('dispatcher: manual/auto turn tracking, retry inheritance, bridge decouplin
       emit({ type: 'user/message', surfaceOp: 'append', data: { source: { kind: 'user', rpcId: 'feishu-bridge-uuid-1' } } });
       assert.equal(disp.isManualTurn(sess), true);
       assert.equal((await disp.guardAvatarOutbound(sess, { preflight: false })).allowed, true);
+      const manualCtx = disp.contextForSession(sess);
+      assert.ok(manualCtx.includes('<session>'));
+      assert.ok(manualCtx.includes('chat: Group · 客户群 (oc_av)'));
+      assert.ok(manualCtx.includes('owner: ou_owner'));
+      assert.equal(manualCtx.includes('assistant:'), false);
+      assert.equal(manualCtx.includes('<delivery>'), false);
+      assert.equal(manualCtx.includes('To stay silent'), false);
+      assert.equal(manualCtx.includes('<priority_skills>'), false);
 
       // 3. `feishu-bridge-ctrl-*` -> MANUAL owner turn (allowed even when suspended!)
       emit({ type: 'turn/start' });
@@ -875,5 +870,237 @@ test('dispatcher: recent chat context injection on init/rebuild/resume and burst
   } finally {
     await env.cleanup();
   }
+  }
+});
+
+test('dispatcher: per-turn emoji reaction attaches to latest message, clears on reply/turn-end/suspend, and guards in-flight create race', async () => {
+  const ops = [];
+  let seq = 0;
+  let holdCreate = null;
+  const env = await makeEnv({
+    callImpl: async (op, opts) => op({
+      im: {
+        v1: {
+          messageReaction: {
+            create: async (p) => {
+              const id = `rx_${++seq}`;
+              ops.push(['create', p.path.message_id, p.data.reaction_type.emoji_type, opts.identity, id]);
+              if (holdCreate) {
+                const pWait = holdCreate;
+                holdCreate = null;
+                await pWait;
+              }
+              return { data: { reaction_id: id } };
+            },
+            delete: async (p) => {
+              ops.push(['delete', p.path.message_id, p.path.reaction_id, opts.identity]);
+              return { code: 0 };
+            },
+          },
+        },
+      },
+    }, opts),
+  });
+  const tick = () => new Promise((r) => setImmediate(r));
+  try {
+    // 1. Attaches default Typing emoji to latest message in batch and clears immediately on recordSelfMessage
+    await env.store.updateChatState('oc_g1', () => ({
+      pending: [
+        pendingMsg('om_1', '第一句', 1_700_000_001_000),
+        pendingMsg('om_2', '第二句', 1_700_000_002_000),
+      ],
+      firstPendingAt: 1_700_000_001_000,
+    }));
+    await env.dispatcher.flush('oc_g1');
+    await tick();
+    assert.deepEqual(ops, [['create', 'om_2', 'Typing', 'user', 'rx_1']]);
+    await env.dispatcher.recordSelfMessage('oc_g1', 'om_reply_1');
+    await tick();
+    assert.deepEqual(ops.at(-1), ['delete', 'om_2', 'rx_1', 'user']);
+
+    // 2. Silent turn clears reaction on turn/end
+    ops.length = 0;
+    await env.store.updateChatState('oc_g1', () => ({
+      pending: [pendingMsg('om_3', '好的', 1_700_000_003_000)],
+      firstPendingAt: 1_700_000_003_000,
+    }));
+    const d2 = await env.dispatcher.flush('oc_g1');
+    await tick();
+    env.dispatcher.dispatchSessionEvent({ id: d2.sessionId }, { type: 'turn/end' });
+    await tick();
+    assert.deepEqual(ops, [
+      ['create', 'om_3', 'Typing', 'user', 'rx_2'],
+      ['delete', 'om_3', 'rx_2', 'user'],
+    ]);
+
+    // 3. Clearing while reaction.create is still in flight deletes reaction immediately once create resolves
+    ops.length = 0;
+    let releaseCreate;
+    holdCreate = new Promise((r) => { releaseCreate = r; });
+    await env.store.updateChatState('oc_g1', () => ({
+      pending: [pendingMsg('om_4', '在吗', 1_700_000_004_000)],
+      firstPendingAt: 1_700_000_004_000,
+    }));
+    await env.dispatcher.flush('oc_g1');
+    await env.dispatcher.onChatSuspended('oc_g1');
+    assert.equal(ops.length, 1);
+    releaseCreate();
+    await tick();
+    assert.deepEqual(ops, [
+      ['create', 'om_4', 'Typing', 'user', 'rx_3'],
+      ['delete', 'om_4', 'rx_3', 'user'],
+    ]);
+
+    // 4. Respects bridge.reactionEnabled = false
+    ops.length = 0;
+    await env.core.configStore.saveBridge({ reactionEnabled: false });
+    await env.store.updateChatState('oc_g1', () => ({
+      pending: [pendingMsg('om_5', '关闭后', 1_700_000_005_000)],
+      firstPendingAt: 1_700_000_005_000,
+    }));
+    await env.dispatcher.flush('oc_g1');
+    await tick();
+    assert.deepEqual(ops, []);
+  } finally {
+    await env.cleanup();
+  }
+});
+
+test('dispatcher: cold-start provisions worker session in parallel with recent context fetch', async () => {
+  const env = await makeEnv();
+  const order = [];
+  let releaseSession;
+  let releaseContext;
+  const sessionGate = new Promise((r) => { releaseSession = r; });
+  const contextGate = new Promise((r) => { releaseContext = r; });
+
+  env.harness.createSession = async () => {
+    order.push('session:start');
+    await sessionGate;
+    order.push('session:end');
+    return 'sess_parallel_1';
+  };
+  env.dispatcher.setRecentMessagesHook(async () => {
+    order.push('context:start');
+    await contextGate;
+    order.push('context:end');
+    return { ok: true, messages: [] };
+  });
+
+  try {
+    await env.store.updateChatState('oc_g1', () => ({
+      pending: [pendingMsg('om_par_1', '你好', 1_700_000_001_000)],
+      firstPendingAt: 1_700_000_001_000,
+    }));
+    const flushPromise = env.dispatcher.flush('oc_g1');
+    await new Promise((r) => setTimeout(r, 15));
+    assert.deepEqual([...order].sort(), ['context:start', 'session:start'], 'both cold-start fetches must start before either settles');
+    releaseContext();
+    releaseSession();
+    const res = await flushPromise;
+    assert.equal(res.dispatched, 1);
+    assert.equal(res.sessionId, 'sess_parallel_1');
+  } finally {
+    await env.cleanup();
+  }
+});
+
+test('dispatcher regressions: queued reaction token guard, secondary ensured.created liveSync clearing, and signal forwarding', async () => {
+  const ops = [];
+  let rxSeq = 0;
+  const capturedSignals = [];
+  const env = await makeEnv({
+    callImpl: async (op, opts) => {
+      if (opts?.signal) capturedSignals.push(opts.signal);
+      return op({
+        im: {
+          v1: {
+            messageReaction: {
+              create: async (p) => {
+                const id = `rx_${++rxSeq}`;
+                ops.push(['create', p.path.message_id, id]);
+                return { data: { reaction_id: id } };
+              },
+              delete: async (p) => {
+                ops.push(['delete', p.path.message_id, p.path.reaction_id]);
+                return { code: 0 };
+              },
+            },
+            messageResource: {
+              get: async () => Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 1, 2, 3, 4]),
+            },
+          },
+        },
+      }, opts);
+    },
+  });
+  const tick = () => new Promise((r) => setImmediate(r));
+  try {
+    // 1. Older turn's turn/end must NOT prematurely clear a newer queued batch's emoji reaction
+    await env.store.updateChatState('oc_g1', () => ({
+      pending: [pendingMsg('om_q1', '第一批', 1_700_000_001_000)],
+      firstPendingAt: 1_700_000_001_000,
+    }));
+    const d1 = await env.dispatcher.flush('oc_g1');
+    await tick();
+    env.dispatcher.dispatchSessionEvent({ id: d1.sessionId }, { type: 'turn/start' });
+    env.dispatcher.dispatchSessionEvent({ id: d1.sessionId }, {
+      type: 'user/message',
+      surfaceOp: 'append',
+      data: { source: { kind: 'user', rpcId: d1.requestId } },
+    });
+
+    await env.store.updateChatState('oc_g1', () => ({
+      pending: [pendingMsg('om_q2', '第二批', 1_700_000_002_000)],
+      firstPendingAt: 1_700_000_002_000,
+    }));
+    const d2 = await env.dispatcher.flush('oc_g1');
+    await tick();
+    // Batch 1 finishes while Batch 2 is queued -> rx_2 stays attached!
+    env.dispatcher.dispatchSessionEvent({ id: d1.sessionId }, { type: 'turn/end' });
+    await tick();
+    assert.deepEqual(ops.filter((o) => o[0] === 'delete' && o[2] === 'rx_2'), []);
+    // Batch 2 runs and finishes -> rx_2 is now removed
+    env.dispatcher.dispatchSessionEvent({ id: d2.sessionId }, { type: 'turn/start' });
+    env.dispatcher.dispatchSessionEvent({ id: d2.sessionId }, {
+      type: 'user/message',
+      surfaceOp: 'append',
+      data: { source: { kind: 'user', rpcId: d2.requestId } },
+    });
+    env.dispatcher.dispatchSessionEvent({ id: d2.sessionId }, { type: 'turn/end' });
+    await tick();
+    assert.deepEqual(ops.at(-1), ['delete', 'om_q2', 'rx_2']);
+
+    // 2. !needsContext secondary ensured.created race assigns liveSync into syncToClear
+    let archivedFlip = 0;
+    env.harness.isSessionArchived = () => {
+      archivedFlip += 1;
+      return archivedFlip >= 2; // false during willCreate snapshot, true inside #ensureWorkerSession
+    };
+    const origCreate = env.harness.createSession;
+    const syncMarker = { reason: 'resume', fromMs: 1_700_000_003_000, toMs: 1_700_000_004_000 };
+    env.harness.createSession = async () => {
+      await env.store.updateChatState('oc_g1', () => ({ pendingContextSync: syncMarker }));
+      return origCreate();
+    };
+    env.dispatcher.setRecentMessagesHook(async () => ({
+      ok: true,
+      messages: [{ messageId: 'om_prev', createTimeMs: 1_700_000_003_500, senderName: '主人', text: '已处理', isOwner: true }],
+    }));
+    await env.store.updateChatState('oc_g1', () => ({
+      pending: [{ ...pendingMsg('om_q3', '后续', 1_700_000_005_000), imageKeys: ['img_sig_1'] }],
+      firstPendingAt: 1_700_000_005_000,
+    }));
+    const d3 = await env.dispatcher.flush('oc_g1');
+    assert.equal(d3.dispatched, 1);
+    assert.equal(env.store.state.chats.oc_g1.pendingContextSync, null, 'liveSync read during secondary context fetch must be cleared');
+
+    // 3. Batch image fetch receives an AbortSignal that aborts on dispose()
+    assert.ok(capturedSignals.length >= 1);
+    assert.equal(capturedSignals[0].aborted, false);
+    env.dispatcher.dispose();
+    assert.equal(capturedSignals[0].aborted, true);
+  } finally {
+    await env.cleanup();
   }
 });

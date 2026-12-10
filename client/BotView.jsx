@@ -25,28 +25,6 @@ const BUSY_OPTIONS = [
   { value: 'steer', label: '实时引导' },
 ];
 
-const DEFAULT_EFFORT_OPTIONS = [
-  { value: 'off', label: '关闭 (off)' },
-  { value: 'low', label: '低 (low)' },
-  { value: 'medium', label: '中 (medium)' },
-  { value: 'high', label: '高 (high)' },
-  { value: 'max', label: '最高 (max)' },
-];
-
-function modelToKey(model) {
-  return model?.provider && model?.model ? `${model.provider}::${model.model}` : '';
-}
-
-function keyToModel(modelKey, reasoningEffort = '') {
-  const key = String(modelKey ?? '').trim();
-  if (!key) return null;
-  const [provider, ...rest] = key.split('::');
-  const model = rest.join('::');
-  if (!provider || !model) return null;
-  const effort = String(reasoningEffort ?? '').trim();
-  return effort ? { provider, model, reasoningEffort: effort } : { provider, model };
-}
-
 function normalizeDir(p) {
   const s = String(p ?? '').trim();
   if (!s) return '';
@@ -79,8 +57,6 @@ function toConfigForm(bridge, app) {
     adminOpenId: app?.adminOpenId ?? '',
     controlWorkspace: bridge?.controlWorkspace ?? '',
     controlTitle: bridge?.controlTitle ?? '',
-    controlModelKey: modelToKey(bridge?.controlModel),
-    controlReasoningEffort: bridge?.controlReasoningEffort ?? bridge?.controlModel?.reasoningEffort ?? '',
   };
 }
 
@@ -107,39 +83,24 @@ function buildWorkspaceList(workspaces = []) {
   return out;
 }
 
-function buildControlReasoningOptions({ modelKey, catalogs = {}, defaultLabel = '跟随 DSH 默认' }) {
-  const models = catalogs.models ?? [];
-  let targetModel = null;
-  if (modelKey) {
-    const [provider, ...rest] = modelKey.split('::');
-    const id = rest.join('::');
-    targetModel = models.find((m) => m.provider === provider && (m.model ?? m.id) === id) ?? null;
-  } else if (catalogs.defaultModel?.provider && catalogs.defaultModel?.model) {
-    targetModel = models.find((m) => m.provider === catalogs.defaultModel.provider && (m.model ?? m.id) === catalogs.defaultModel.model) ?? null;
-  }
-  const rawEfforts = targetModel?.reasoning?.efforts;
-  const efforts = Array.isArray(rawEfforts) && rawEfforts.length > 0
-    ? rawEfforts.map((e) => ({
-      value: typeof e === 'string' ? e : (e.id ?? e.value ?? ''),
-      label: typeof e === 'string' ? e : (e.label || e.name || e.id || e.value || ''),
-    })).filter((e) => e.value)
-    : DEFAULT_EFFORT_OPTIONS;
-  return [{ value: '', label: defaultLabel }, ...efforts];
-}
+const EMPTY_BOT = Object.freeze({ state: 'unconfigured' });
+const EMPTY_BRIDGE = Object.freeze({ enabled: true, busyMode: 'queue', reactionEnabled: true, reactionEmoji: 'Typing' });
+const EMPTY_ADMIN = Object.freeze({ adminOpenId: '', resolvedAdminOpenId: '', source: 'none' });
+const EMPTY_CATALOGS = Object.freeze({
+  sessions: [],
+  workspaces: [],
+  models: [],
+  defaultModel: null,
+  permissionPresets: [],
+  agentPresets: [],
+});
 
-export function BotView({ connection, snapshot, openSession, onRefresh, onNotify }) {
+export function BotView({ connection, snapshot, openSession, onRefresh, onPatchSnapshot, onNotify }) {
   const app = snapshot?.app ?? null;
-  const bot = snapshot?.bot ?? { state: 'unconfigured' };
-  const bridge = snapshot?.bridge ?? { enabled: true, busyMode: 'queue', reactionEnabled: true, reactionEmoji: 'Typing' };
-  const admin = snapshot?.admin ?? { adminOpenId: '', resolvedAdminOpenId: '', source: 'none' };
-  const catalogs = snapshot?.catalogs ?? {
-    sessions: [],
-    workspaces: [],
-    models: [],
-    defaultModel: null,
-    permissionPresets: [],
-    agentPresets: [],
-  };
+  const bot = snapshot?.bot ?? EMPTY_BOT;
+  const bridge = snapshot?.bridge ?? EMPTY_BRIDGE;
+  const admin = snapshot?.admin ?? EMPTY_ADMIN;
+  const catalogs = snapshot?.catalogs ?? EMPTY_CATALOGS;
 
   const bridgeEnabled = bridge?.enabled !== false;
   const isUserAuthAdmin = admin.source === 'user_auth';
@@ -177,17 +138,6 @@ export function BotView({ connection, snapshot, openSession, onRefresh, onNotify
     ],
     [baseWorkspaces],
   );
-  const controlModelOptions = React.useMemo(() => [
-    { value: '', label: '跟随 DSH 默认' },
-    ...(catalogs.models ?? [])
-      .map((m) => {
-        const provider = m?.provider ?? '';
-        const model = m?.model ?? m?.id ?? '';
-        if (!provider || !model) return null;
-        return { value: `${provider}::${model}`, label: m.label || `${provider} / ${model}` };
-      })
-      .filter(Boolean),
-  ], [catalogs.models]);
 
   const [form, setForm] = React.useState(() => toConfigForm(bridge, app));
   const [dirty, setDirty] = React.useState(false);
@@ -206,7 +156,8 @@ export function BotView({ connection, snapshot, openSession, onRefresh, onNotify
   const [newPrompt, setNewPrompt] = React.useState('');
   const [newFocus, setNewFocus] = React.useState(true);
   const [confirmArchiveId, setConfirmArchiveId] = React.useState(null);
-  const [busy, setBusy] = React.useState('');
+  const [busyKeys, setBusyKeys] = React.useState(() => new Set());
+  const isBusy = (key) => busyKeys.has(key);
 
   React.useEffect(() => {
     if (dirty) return;
@@ -228,8 +179,38 @@ export function BotView({ connection, snapshot, openSession, onRefresh, onNotify
   };
 
   const run = async (key, fn) => {
-    setBusy(key);
-    try { await fn(); } catch (err) { onNotify('err', err?.message || String(err)); } finally { setBusy(''); }
+    setBusyKeys((prev) => {
+      const next = new Set(prev);
+      next.add(key);
+      return next;
+    });
+    try {
+      await fn();
+    } catch (err) {
+      onNotify('err', err?.message || String(err));
+    } finally {
+      setBusyKeys((prev) => {
+        if (!prev.has(key)) return prev;
+        const next = new Set(prev);
+        next.delete(key);
+        return next;
+      });
+    }
+  };
+
+  const patchBridgeFromRes = async (res, { extraSessions = null, forceRefresh = false } = {}) => {
+    if (!forceRefresh && res && onPatchSnapshot) {
+      const patch = {};
+      for (const k of ['bridge', 'bot', 'admin', 'app', 'sessions']) {
+        if (Object.hasOwn(res, k)) patch[k] = res[k];
+      }
+      if (Array.isArray(extraSessions)) patch.sessions = extraSessions;
+      if (Object.keys(patch).length > 0) {
+        onPatchSnapshot(patch);
+        return;
+      }
+    }
+    await onRefresh();
   };
 
   const controlSession = React.useMemo(
@@ -266,7 +247,7 @@ export function BotView({ connection, snapshot, openSession, onRefresh, onNotify
   const activeTypeTone = activeIsControl
     ? 'ok'
     : (activeSession?.isAvatar
-      ? (activeSession.avatarSuspended && activeSession.avatarSuspendReason !== 'owner_initiated' ? 'warn' : 'ok')
+      ? (activeSession.avatarSuspended ? 'warn' : 'ok')
       : undefined);
 
   const adminChip = isUserAuthAdmin
@@ -276,15 +257,6 @@ export function BotView({ connection, snapshot, openSession, onRefresh, onNotify
   const trimmedControlWs = form.controlWorkspace.trim();
   const showCustomWsInput = customWsMode || Boolean(trimmedControlWs && !knownWorkspacePaths.has(trimmedControlWs));
   const controlWsSelectVal = showCustomWsInput ? CUSTOM_WORKSPACE_SENTINEL : trimmedControlWs;
-
-  const controlEffortOptions = React.useMemo(
-    () => buildControlReasoningOptions({
-      modelKey: form.controlModelKey,
-      catalogs,
-      defaultLabel: '跟随 DSH 默认',
-    }),
-    [form.controlModelKey, catalogs],
-  );
 
   // Strictly compare draft `controlWorkspace` vs live control session `cwd` — NEVER falls back to `form.workspace`!
   const prevControlWs = normalizeDir(bridge?.controlWorkspace);
@@ -306,10 +278,8 @@ export function BotView({ connection, snapshot, openSession, onRefresh, onNotify
       const w = draftToWorkerPayload(form);
       const cw = form.controlWorkspace.trim();
       const ct = form.controlTitle.trim();
-      const ce = form.controlReasoningEffort.trim();
-      const cm = keyToModel(form.controlModelKey, ce);
 
-      await callRpc(connection, 'bridge.manage', {
+      const res = await callRpc(connection, 'bridge.manage', {
         action: 'config',
         workspace: w?.workspace ?? null,
         model: w?.model ?? null,
@@ -325,15 +295,15 @@ export function BotView({ connection, snapshot, openSession, onRefresh, onNotify
         clearControlWorkspace: !cw,
         controlTitle: ct || null,
         clearControlTitle: !ct,
-        controlModel: cm,
-        clearControlModel: !cm,
-        controlReasoningEffort: ce || null,
-        clearControlReasoningEffort: !ce,
         ...(rebuildControl ? { rebuildControl: true } : {}),
       });
+      const nextTitle = ct || '飞书总控';
+      const updatedSessions = !rebuildControl && controlSessionId && ct !== (bridge?.controlTitle ?? '')
+        ? sessions.map((s) => (s.sessionId === controlSessionId ? { ...s, title: nextTitle } : s))
+        : null;
+      await patchBridgeFromRes(res, { extraSessions: updatedSessions, forceRefresh: rebuildControl });
       setDirty(false);
       onNotify('ok', rebuildControl ? '配置已保存并重建飞书总控会话' : '遥控通道与总控配置已保存');
-      await onRefresh();
     });
   };
 
@@ -362,26 +332,26 @@ export function BotView({ connection, snapshot, openSession, onRefresh, onNotify
             <Switch
               size="sm"
               checked={bridgeEnabled}
-              disabled={!app || busy === 'toggle-bridge'}
+              disabled={!app || isBusy('toggle-bridge')}
               label="启用"
               onChange={(checked) => run('toggle-bridge', async () => {
-                await callRpc(connection, 'bridge.manage', { action: 'config', enabled: checked });
+                const res = await callRpc(connection, 'bridge.manage', { action: 'config', enabled: checked });
+                await patchBridgeFromRes(res);
                 onNotify('ok', checked ? '已开启遥控通道' : '已暂停遥控通道');
-                await onRefresh();
               })}
             />
             <button
               type="button"
               className="fim-btn fim-btn-sm"
-              disabled={!app || !bridgeEnabled || busy === 'reconnect'}
+              disabled={!app || !bridgeEnabled || isBusy('reconnect')}
               onClick={() => run('reconnect', async () => {
-                await callRpc(connection, 'app.reconnect', {});
+                const res = await callRpc(connection, 'app.reconnect', {});
+                await patchBridgeFromRes(res);
                 onNotify('ok', '已重新连接');
-                await onRefresh();
               })}
             >
-              <Icon name="refresh" size={12.5} className={busy === 'reconnect' ? 'fim-spin' : ''} />
-              <span>{busy === 'reconnect' ? '重连中…' : '重连'}</span>
+              <Icon name="refresh" size={12.5} className={isBusy('reconnect') ? 'fim-spin' : ''} />
+              <span>{isBusy('reconnect') ? '重连中…' : '重连'}</span>
             </button>
           </div>
         </div>
@@ -478,31 +448,17 @@ export function BotView({ connection, snapshot, openSession, onRefresh, onNotify
                   <button
                     type="button"
                     className="fim-btn fim-btn-sm fim-btn-soft"
-                    disabled={busy === 'ensure-control'}
+                    disabled={isBusy('ensure-control')}
                     onClick={() => run('ensure-control', async () => {
-                      await callRpc(connection, 'bridge.manage', { action: 'ensure_control' });
+                      const res = await callRpc(connection, 'bridge.manage', { action: 'ensure_control' });
+                      await patchBridgeFromRes(res);
                       onNotify('ok', '飞书总控会话已就绪');
-                      await onRefresh();
                     })}
                   >
-                    {busy === 'ensure-control' ? '初始化中…' : '初始化总控'}
+                    {isBusy('ensure-control') ? '初始化中…' : '初始化总控'}
                   </button>
                 ) : (
                   <>
-                    {!activeIsControl && (
-                      <button
-                        type="button"
-                        className="fim-btn fim-btn-sm fim-btn-soft"
-                        disabled={busy === 'home'}
-                        onClick={() => run('home', async () => {
-                          await callRpc(connection, 'bridge.manage', { action: 'home' });
-                          onNotify('ok', '焦点已切回飞书总控');
-                          await onRefresh();
-                        })}
-                      >
-                        {busy === 'home' ? '切换中…' : '回到总控'}
-                      </button>
-                    )}
                     {typeof openSession === 'function' && (
                       <button
                         type="button"
@@ -517,7 +473,8 @@ export function BotView({ connection, snapshot, openSession, onRefresh, onNotify
                       <button
                         type="button"
                         className="fim-btn fim-btn-sm fim-btn-ghost"
-                        disabled={busy === 'rebuild-control'}
+                        disabled={isBusy('rebuild-control')}
+                        title={`将按已保存配置重建飞书总控会话${dirty ? '（未保存草稿不会生效）' : ''}`}
                         onClick={() => setConfirmRebuild(true)}
                       >
                         重建总控
@@ -527,15 +484,16 @@ export function BotView({ connection, snapshot, openSession, onRefresh, onNotify
                         <button
                           type="button"
                           className="fim-btn fim-btn-sm fim-btn-danger"
-                          disabled={busy === 'rebuild-control'}
+                          disabled={isBusy('rebuild-control')}
+                          title={`将按已保存配置重建飞书总控会话${dirty ? '（未保存草稿不会生效）' : ''}`}
                           onClick={() => run('rebuild-control', async () => {
-                            await callRpc(connection, 'bridge.manage', { action: 'ensure_control', forceNew: true });
+                            const res = await callRpc(connection, 'bridge.manage', { action: 'ensure_control', forceNew: true });
+                            await patchBridgeFromRes(res);
                             setConfirmRebuild(false);
-                            onNotify('ok', '已按当前配置重建飞书总控会话');
-                            await onRefresh();
+                            onNotify('ok', `已按已保存配置重建飞书总控会话${dirty ? '（未保存草稿不会生效）' : ''}`);
                           })}
                         >
-                          {busy === 'rebuild-control' ? '重建中…' : '确认重建'}
+                          {isBusy('rebuild-control') ? '重建中…' : '确认重建'}
                         </button>
                         <button
                           type="button"
@@ -555,7 +513,7 @@ export function BotView({ connection, snapshot, openSession, onRefresh, onNotify
           <div className="fim-kv-item" style={{ gridColumn: '1 / -1' }}>
             <span className="fim-kv-label" style={{ display: 'inline-flex', alignItems: 'center', gap: 5 }}>
               <span>当前焦点会话</span>
-              <Tip align="left" text="仅对当前焦点会话启用 Web 与飞书双向实时同步；非焦点会话静默不打扰" />
+              <Tip align="left" text="按发起端分流：仅飞书侧发起的焦点回合（含飞书触发的总控派发与焦点分身回合）在飞书与 Web 双端输出，Web 端发起的回合仅留在 Web 端" />
             </span>
             <span className="fim-kv-val" style={{ justifyContent: 'space-between', width: '100%' }}>
               <span className="fim-row" style={{ gap: 6, minWidth: 0 }}>
@@ -577,14 +535,16 @@ export function BotView({ connection, snapshot, openSession, onRefresh, onNotify
                     <button
                       type="button"
                       className="fim-btn fim-btn-sm fim-btn-soft"
-                      disabled={busy === 'home'}
+                      disabled={isBusy('home')}
                       onClick={() => run('home', async () => {
-                        await callRpc(connection, 'bridge.manage', { action: 'home' });
+                        const res = await callRpc(connection, 'bridge.manage', { action: 'home' });
+                        const nextActive = res?.bridge?.activeSessionId ?? res?.activeSessionId ?? controlSessionId;
+                        const nextSessions = sessions.map((item) => ({ ...item, isFocused: item.sessionId === nextActive }));
+                        await patchBridgeFromRes(res, { extraSessions: nextSessions });
                         onNotify('ok', '焦点已切回飞书总控');
-                        await onRefresh();
                       })}
                     >
-                      回到总控
+                      {isBusy('home') ? '切换中…' : '回到总控'}
                     </button>
                   )}
                   {typeof openSession === 'function' && (
@@ -617,7 +577,7 @@ export function BotView({ connection, snapshot, openSession, onRefresh, onNotify
           <span className="fim-section-label">
             <Icon name="bot" size={12} />
             <span>总控会话</span>
-            <Tip align="left" text="仅影响单例总控会话，预设固定为 feishu-control 不可变更；留空直接跟随 DSH 全局默认（不继承下方业务会话模板）。标题与模型会即时同步到现有总控，工作区变更需重建总控生效" />
+            <Tip align="left" text="仅影响单例总控会话，预设固定为 feishu-control 不可变更；留空直接跟随 DSH 全局默认（不继承下方业务会话模板）。标题会即时同步到现有总控，工作区变更需重建总控生效" />
           </span>
 
           <div className="fim-grid-2">
@@ -665,29 +625,9 @@ export function BotView({ connection, snapshot, openSession, onRefresh, onNotify
             </div>
           </div>
 
-          <div className="fim-grid-2">
-            <div className="fim-field">
-              <span className="fim-label">模型</span>
-              <Select
-                value={form.controlModelKey}
-                options={controlModelOptions}
-                onChange={(v) => set('controlModelKey', v)}
-                searchable
-                ariaLabel="总控模型"
-              />
-            </div>
-
-            <div className="fim-field">
-              <span className="fim-label">思考强度</span>
-              <Select
-                value={form.controlReasoningEffort}
-                options={controlEffortOptions}
-                onChange={(v) => set('controlReasoningEffort', v)}
-                searchable={false}
-                ariaLabel="总控思考强度"
-              />
-            </div>
-          </div>
+          <span className="fim-muted" style={{ fontSize: 12 }}>
+            模型与思考强度跟随 DSH 默认，可在 Web 会话或飞书 <code>/会话</code> 卡片中随时切换。
+          </span>
 
           {controlWorkspaceChanged && (
             <div className="fim-muted" style={{ fontSize: 12, color: 'var(--fim-brand)' }}>
@@ -720,7 +660,7 @@ export function BotView({ connection, snapshot, openSession, onRefresh, onNotify
 
             <div className="fim-field">
               <span className="fim-label">
-                处理中表情 <Tip text="收到私聊消息开始处理时自动贴上飞书表情回应，回合结束后移除" />
+                处理中表情 <Tip text="收到私聊消息开始处理时自动贴上飞书表情回应，回合结束后移除；个人分身派发也会复用此开关与表情" />
               </span>
               <div style={{ display: 'flex', alignItems: 'center', gap: 10, minHeight: 'var(--fim-h)', width: '100%' }}>
                 <Switch
@@ -752,7 +692,7 @@ export function BotView({ connection, snapshot, openSession, onRefresh, onNotify
                 padding: '8px 12px',
                 borderRadius: 10,
                 border: '1px solid var(--fim-border)',
-                background: 'var(--fim-surface-2, var(--fim-surface))',
+                background: 'var(--fim-subtle, var(--fim-surface))',
                 gap: 8,
               }}
             >
@@ -840,7 +780,7 @@ export function BotView({ connection, snapshot, openSession, onRefresh, onNotify
                   <button
                     type="button"
                     className="fim-btn fim-btn-sm fim-btn-ghost"
-                    disabled={busy === 'save' || busy === 'save-rebuild'}
+                    disabled={isBusy('save') || isBusy('save-rebuild')}
                     onClick={resetForm}
                   >
                     重置
@@ -850,21 +790,21 @@ export function BotView({ connection, snapshot, openSession, onRefresh, onNotify
                   <button
                     type="button"
                     className="fim-btn fim-btn-sm fim-btn-soft"
-                    disabled={busy === 'save' || busy === 'save-rebuild'}
+                    disabled={isBusy('save') || isBusy('save-rebuild')}
                     onClick={() => submitConfig({ rebuildControl: true })}
                   >
-                    <Icon name="refresh" size={12.5} className={busy === 'save-rebuild' ? 'fim-spin' : ''} />
-                    <span>{busy === 'save-rebuild' ? '重建中…' : '保存并重建总控'}</span>
+                    <Icon name="refresh" size={12.5} className={isBusy('save-rebuild') ? 'fim-spin' : ''} />
+                    <span>{isBusy('save-rebuild') ? '重建中…' : '保存并重建总控'}</span>
                   </button>
                 )}
                 {dirty && (
                   <button
                     type="submit"
                     className="fim-btn fim-btn-sm fim-btn-primary"
-                    disabled={busy === 'save' || busy === 'save-rebuild'}
+                    disabled={isBusy('save') || isBusy('save-rebuild')}
                   >
                     <Icon name="save" size={13} />
-                    <span>{busy === 'save' ? '保存中…' : '保存配置'}</span>
+                    <span>{isBusy('save') ? '保存中…' : '保存配置'}</span>
                   </button>
                 )}
               </div>
@@ -1033,10 +973,10 @@ export function BotView({ connection, snapshot, openSession, onRefresh, onNotify
                 <button
                   type="submit"
                   className="fim-btn fim-btn-sm fim-btn-primary"
-                  disabled={busy === 'create-session'}
+                  disabled={isBusy('create-session')}
                 >
                   <Icon name="check" size={12.5} />
-                  <span>{busy === 'create-session' ? '创建中…' : '创建会话'}</span>
+                  <span>{isBusy('create-session') ? '创建中…' : '创建会话'}</span>
                 </button>
               </div>
             </div>
@@ -1056,7 +996,7 @@ export function BotView({ connection, snapshot, openSession, onRefresh, onNotify
               const folder = folderName(s.cwd);
               const timeStr = formatActiveTime(s.updatedAt);
               const metaText = [folder, timeStr ? `活跃 ${timeStr}` : ''].filter(Boolean).join(' · ');
-              const avatarWarn = s.isAvatar && s.avatarSuspended && s.avatarSuspendReason !== 'owner_initiated';
+              const avatarWarn = s.isAvatar && s.avatarSuspended;
               const confirmingArchive = confirmArchiveId === s.sessionId;
 
               return (
@@ -1086,18 +1026,20 @@ export function BotView({ connection, snapshot, openSession, onRefresh, onNotify
                       <button
                         type="button"
                         className={`fim-btn fim-btn-sm ${focused ? 'fim-btn-ghost' : 'fim-btn-soft'}`}
-                        disabled={focused || busy === `focus:${s.sessionId}`}
+                        disabled={focused || isBusy(`focus:${s.sessionId}`)}
                         onClick={() => run(`focus:${s.sessionId}`, async () => {
-                          await callRpc(connection, 'bridge.manage', {
+                          const res = await callRpc(connection, 'bridge.manage', {
                             action: 'focus',
                             sessionId: s.sessionId,
                             title: s.title,
                           });
+                          const nextActive = res?.bridge?.activeSessionId ?? s.sessionId;
+                          const nextSessions = sessions.map((item) => ({ ...item, isFocused: item.sessionId === nextActive }));
+                          await patchBridgeFromRes(res, { extraSessions: nextSessions });
                           onNotify('ok', `已切换焦点至：${s.title || s.sessionId}`);
-                          await onRefresh();
                         })}
                       >
-                        {busy === `focus:${s.sessionId}` ? '切换中…' : (focused ? '已聚焦' : '设为焦点')}
+                        {isBusy(`focus:${s.sessionId}`) ? '切换中…' : (focused ? '已聚焦' : '设为焦点')}
                       </button>
 
                       {typeof openSession === 'function' && (
@@ -1116,7 +1058,7 @@ export function BotView({ connection, snapshot, openSession, onRefresh, onNotify
                           <button
                             type="button"
                             className="fim-btn fim-btn-sm fim-btn-ghost"
-                            disabled={busy === `archive:${s.sessionId}`}
+                            disabled={isBusy(`archive:${s.sessionId}`)}
                             onClick={() => setConfirmArchiveId(s.sessionId)}
                           >
                             归档
@@ -1126,18 +1068,22 @@ export function BotView({ connection, snapshot, openSession, onRefresh, onNotify
                             <button
                               type="button"
                               className="fim-btn fim-btn-sm fim-btn-danger"
-                              disabled={busy === `archive:${s.sessionId}`}
+                              disabled={isBusy(`archive:${s.sessionId}`)}
                               onClick={() => run(`archive:${s.sessionId}`, async () => {
-                                await callRpc(connection, 'bridge.manage', {
+                                const res = await callRpc(connection, 'bridge.manage', {
                                   action: 'archive_session',
                                   sessionId: s.sessionId,
                                 });
+                                const nextActive = res?.bridge?.activeSessionId ?? activeSessionId;
+                                const nextSessions = sessions
+                                  .filter((item) => item.sessionId !== s.sessionId)
+                                  .map((item) => ({ ...item, isFocused: item.sessionId === nextActive }));
+                                await patchBridgeFromRes(res, { extraSessions: nextSessions });
                                 setConfirmArchiveId(null);
                                 onNotify('ok', `已归档：${s.title || s.sessionId}`);
-                                await onRefresh();
                               })}
                             >
-                              {busy === `archive:${s.sessionId}` ? '归档中…' : '确认归档'}
+                              {isBusy(`archive:${s.sessionId}`) ? '归档中…' : '确认归档'}
                             </button>
                             <button
                               type="button"
