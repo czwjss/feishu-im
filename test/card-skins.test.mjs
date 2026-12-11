@@ -991,3 +991,53 @@ test('feishu_im.send scheme A: uploads local Markdown images via bot, promotes s
     await rm(outsideDir, { recursive: true, force: true });
   }
 });
+
+test('feishu_im.send skips implicit skin on quoted replies unless skin is explicit or replyInThread is true', async () => {
+  const replies = [];
+  let resolveCount = 0;
+  const core = {
+    configStore: {
+      app: { appId: 'cli_reply' },
+      cards: { defaultSkin: 'whale-tailtoss' },
+      resolveAdminOpenId: () => 'ou_admin',
+    },
+    userAuth: { status: () => ({ authorized: true, user: { openId: 'ou_owner' } }) },
+    paths: { inboxDir: tmpdir() },
+    skins: {
+      get: (id) => getCardSkin(id),
+      resolveSkin: async (id) => {
+        resolveCount += 1;
+        return sampleResolvedSkin(id, 'img_skin_reply');
+      },
+    },
+    client: {
+      call: async (fn) => fn({
+        im: {
+          v1: {
+            message: {
+              reply: async (req) => {
+                replies.push(JSON.parse(req.data.content));
+                return { data: { message_id: `om_r_${replies.length}`, chat_id: 'oc_1' } };
+              },
+            },
+          },
+        },
+      }, {}),
+    },
+  };
+  const im = createFeishuTools({ core }).find((t) => t.name === 'feishu_im');
+  const ctx = { session: { id: 'sess_1' }, permission: { mode: 'default' } };
+
+  await im.execute({ action: 'send', replyToMessageId: 'om_parent', content: '引用回复内容' }, ctx);
+  assert.equal(resolveCount, 0);
+  assert.equal(replies[0].body.elements[0].tag, 'markdown');
+  assert.equal(replies[0].config.style, undefined);
+
+  await im.execute({ action: 'send', replyToMessageId: 'om_parent', skin: 'whale-tailtoss', content: '显式皮肤引用' }, ctx);
+  assert.equal(resolveCount, 1);
+  assert.equal(replies[1].body.elements[0].tag, 'interactive_container');
+
+  await im.execute({ action: 'send', replyToMessageId: 'om_parent', replyInThread: true, content: '话题回复内容' }, ctx);
+  assert.equal(resolveCount, 2);
+  assert.equal(replies[2].body.elements[0].tag, 'interactive_container');
+});

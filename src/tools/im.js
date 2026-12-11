@@ -593,7 +593,9 @@ export function createImTool({ core, harness = null, avatarSendTracker = null, a
           targetChatId = await resolveP2pChatIdByOpenId(core, args.openId, env.signal);
         }
 
-        const requestedSkinId = format === 'card'
+        // Quoted replies render Feishu's fixed white reply header above the card body; skip implicit skin unless explicitly requested.
+        const skipDefaultSkinForQuote = Boolean(args.replyToMessageId && !args.replyInThread && !(typeof args.skin === 'string' && args.skin.trim()));
+        const requestedSkinId = format === 'card' && !skipDefaultSkinForQuote
           ? resolveEffectiveCardSkinId({
             explicitSkin: args.skin,
             isAvatar: isAvatarSession,
