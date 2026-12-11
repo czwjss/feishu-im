@@ -1351,9 +1351,9 @@ test('console RPC hardening: clear cancels flows, health skips no-op save, custo
   };
   const env = await setupConsoleEnv({ avatar: fakeAvatar });
   try {
-    // Default version fallback is 0.2.0
+    // Default version fallback is 0.3.0
     const defaultSvc = createControlService({ core: env.core, connectors: { router: env.router, harness: env.harness } });
-    assert.equal((await defaultSvc.getSystemStatus()).version, '0.2.0');
+    assert.equal((await defaultSvc.getSystemStatus()).version, '0.3.0');
 
     // Setup app and check launcherUrls includes distinct allWithoutSendAsUser
     const up = await env.handler(RPC_METHODS.APP_UPDATE, { appId: 'cli_h1', appSecret: 'sec_h1' });

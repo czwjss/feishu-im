@@ -1,6 +1,6 @@
 {
   "name": "@czwjss/feishu-im",
-  "version": "0.2.0",
+  "version": "0.3.0",
   "type": "module",
   "description": "DeepSeek Harness 飞书插件（内置技能 + 统一双身份工具 + feishu-control 私聊遥控 + 个人分身被动值守 + JSX 管理中控台）",
   "exports": {
