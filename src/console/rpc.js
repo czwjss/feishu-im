@@ -649,6 +649,7 @@ export function createControlService({
       });
     }
     await connectors?.router?.handleSessionArchived?.(sid);
+    await connectors?.avatar?.detachArchivedSession?.(sid);
     return { sessionId: sid, archived: true, bridge: getBridgeStatus() };
   };
 

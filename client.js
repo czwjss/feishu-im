@@ -3290,7 +3290,7 @@ ${c.chatId}` }, c.title || "\u672A\u547D\u540D\u4F1A\u8BDD")), /* @__PURE__ */ i
         onClick: () => run(`create:${c.chatId}`, async () => {
           const res = await callRpc(connection, "avatar.manage", { action: "create_session", chatId: c.chatId });
           await patchAvatarFromRes(res);
-          onNotify("ok", res?.created === false ? "\u5206\u8EAB\u4F1A\u8BDD\u5DF2\u5B58\u5728" : "\u5DF2\u521B\u5EFA\u5206\u8EAB\u4F1A\u8BDD");
+          onNotify("ok", res?.created === false ? "\u5206\u8EAB\u4F1A\u8BDD\u5DF2\u5B58\u5728" : "\u5DF2\u521B\u5EFA\u5E76\u6301\u4E45\u5316\u5206\u8EAB\u4F1A\u8BDD");
         })
       },
       /* @__PURE__ */ import_react4.default.createElement(Icon, { name: "plus", size: 12 }),

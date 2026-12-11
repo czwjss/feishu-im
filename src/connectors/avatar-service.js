@@ -40,6 +40,42 @@ export function createAvatarService({
   rescheduleAdaptive,
   stop,
 }) {
+  const detachingSessions = new Set();
+
+  async function detachArchivedSession(sessionId, { emit = true } = {}) {
+    const cleanSid = typeof sessionId === 'string' ? sessionId.trim() : '';
+    if (!cleanSid || detachingSessions.has(cleanSid)) return false;
+    const found = store.findChatBySession(cleanSid);
+    if (!found || dispatcher.isScheduledOrActive?.(found.chatId)) return false;
+    const { chatId } = found;
+    detachingSessions.add(cleanSid);
+    try {
+      const cleared = await store.withChatLock(chatId, async () => {
+        const cur = store.state.chats[chatId];
+        if (!cur || cur.sessionId !== cleanSid || dispatcher.isScheduledOrActive?.(chatId)) return false;
+        await store.updateChatState(chatId, () => ({ sessionId: null }), { immediate: true });
+        return true;
+      });
+      if (cleared) {
+        dispatcher.forgetSession?.(cleanSid);
+        if (emit) emitStateChange({ type: 'session_detached', chatId, sessionId: null });
+      }
+      return cleared;
+    } finally {
+      detachingSessions.delete(cleanSid);
+    }
+  }
+
+  function liveSessionIdOf(st) {
+    const sid = st?.sessionId ?? null;
+    if (!sid) return null;
+    if (dispatcher.isSessionArchived?.(sid)) {
+      void detachArchivedSession(sid, { emit: false }).catch(() => undefined);
+      return null;
+    }
+    return sid;
+  }
+
   function metaForChat(chatId, st) {
     const group = store.config.groups[chatId];
     if (group) {
@@ -86,7 +122,7 @@ export function createAvatarService({
       configured,
       worker: cfg.chatWorkers?.[chatId] ?? null,
       skin: cfg.chatSkins && Object.hasOwn(cfg.chatSkins, chatId) ? cfg.chatSkins[chatId] : null,
-      sessionId: st?.sessionId ?? null,
+      sessionId: liveSessionIdOf(st),
       pendingCount,
       lastPollAt: tel?.lastPollAt ?? null,
       lastSuccessPollAt: tel?.lastSuccessPollAt ?? null,
@@ -323,7 +359,7 @@ export function createAvatarService({
   function sessionStatus(sessionId) {
     const cleanSid = typeof sessionId === 'string' ? sessionId.trim() : '';
     const st = cleanSid ? store.findChatBySession(cleanSid) : null;
-    if (!st) {
+    if (!st || !liveSessionIdOf(st)) {
       return { isAvatarSession: false, configured: false, enabled: false, chat: null };
     }
     const configured = store.isChatConfigured(st.chatId);
@@ -592,17 +628,23 @@ export function createAvatarService({
     const cleanId = typeof chatId === 'string' ? chatId.trim() : '';
     if (!cleanId) throw Object.assign(new Error('缺少 chatId'), { code: 'bad-request' });
     const { group, existing } = assertChatConfigured(cleanId, '创建会话');
+    const prevSessionId = liveSessionIdOf(existing);
     const seed = {
       chatId: cleanId,
       chatType: group ? 'group' : (existing?.chatType || 'p2p'),
-      title: existing?.title || group?.title || '',
+      title: (group?.title || existing?.title || '').trim(),
       cursorMs: existing?.cursorMs || now(),
     };
-    const { sessionId, created } = await dispatcher.ensureSession(seed);
-    if (created) {
-      emitStateChange({ type: 'session_created', chatId: cleanId, sessionId });
+    const emitCreated = (sid) => emitStateChange({ type: 'session_created', chatId: cleanId, sessionId: sid });
+    try {
+      const { sessionId, title, created } = await dispatcher.ensureSession(seed, { persistWithPrompt: true });
+      if (created) emitCreated(sessionId);
+      return { sessionId, title, created, avatar: status() };
+    } catch (err) {
+      const nextSessionId = liveSessionIdOf(store.state.chats[cleanId]);
+      if (nextSessionId && nextSessionId !== prevSessionId) emitCreated(nextSessionId);
+      throw err;
     }
-    return { sessionId, created, avatar: status() };
   }
 
   async function suspendChat(target, { reason = AVATAR_SUSPEND_REASONS.MANUAL } = {}) {
@@ -767,6 +809,7 @@ export function createAvatarService({
     updateChatWorker,
     updateChatSkin,
     createSession,
+    detachArchivedSession,
     suspendChat,
     resumeChat,
     resumeAllSuspended,

@@ -12,7 +12,7 @@
  *   `runWithAvatarOutboundGuard` to verify neither the source Avatar session chat nor the
  *   target chat has been suspended (and that preflight freshness verification succeeded).
  */
-import { createHash } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 import {
   fetchMessageImagePart,
   fetchQuotedMessageSummary,
@@ -222,6 +222,7 @@ export class AvatarDispatcher {
   #retryAttempts = new Map();       // chatId -> consecutive failure count
   #ownerSpokeWatermark = new Map(); // chatId -> Feishu server ownerSpokeAt snapshot at latest dispatch
   #pendingInitialContext = new Set(); // sessionId strings awaiting first successful prompt()
+  #pinnedInitTitles = new Map();    // sessionId -> contact/group name re-applied after manual init turn ends
   #activeReactions = new Map();     // chatId -> { seq, sessionId, requestId, messageId, reactionId, cleared }
   #reactionSeq = 0;
   #turnReactionSeq = new Map();     // sessionId -> reaction token seq active when turn/start fired
@@ -293,13 +294,26 @@ export class AvatarDispatcher {
     return this.#store.config;
   }
 
-  /** Whether `sessionId` belongs to a managed Avatar Worker session. */
+  isSessionArchived(sessionId) {
+    return Boolean(sessionId && this.#harness?.isSessionArchived?.(sessionId));
+  }
+
+  forgetSession(sessionId) {
+    if (!sessionId) return;
+    this.#pendingInitialContext.delete(sessionId);
+    this.#pinnedInitTitles.delete(sessionId);
+  }
+
+  /** Whether `sessionId` belongs to a live (unarchived or still-running) managed Avatar Worker session. */
   isAvatarSession(sessionId) {
-    return Boolean(this.#store.findChatBySession(sessionId));
+    return Boolean(this.chatIdForSession(sessionId));
   }
 
   chatIdForSession(sessionId) {
-    return this.#store.findChatBySession(sessionId)?.chatId ?? '';
+    const st = this.#store.findChatBySession(sessionId);
+    if (!st) return '';
+    if (this.isSessionArchived(st.sessionId) && !this.#activeRequestBySession.has(sessionId)) return '';
+    return st.chatId;
   }
 
   isChatSuspended(chatId) {
@@ -358,6 +372,11 @@ export class AvatarDispatcher {
         seq: turnSeq,
         requestId: eventReqId,
       });
+      const pinnedTitle = this.#pinnedInitTitles.get(sessionId);
+      if (pinnedTitle) {
+        this.#pinnedInitTitles.delete(sessionId);
+        void this.#harness.renameSession(sessionId, pinnedTitle).catch(() => undefined);
+      }
       return;
     }
     if (event.type !== 'user/message' || event.surfaceOp !== 'append' || !this.isAvatarSession(sessionId)) return;
@@ -853,7 +872,7 @@ export class AvatarDispatcher {
 
   async applyLiveWorkerConfig(chatId) {
     const st = this.#store.state.chats[chatId];
-    if (!st?.sessionId) return;
+    if (!st?.sessionId || this.isSessionArchived(st.sessionId)) return;
     await applyLiveWorkerConfig({
       harness: this.#harness,
       sessionId: st.sessionId,
@@ -862,23 +881,27 @@ export class AvatarDispatcher {
     });
   }
 
-  async ensureSession(entry) {
+  async ensureSession(entry, { persistWithPrompt = false } = {}) {
     if (!this.#harness?.available) {
       throw Object.assign(new Error('当前宿主会话服务不可用，无法创建分身会话'), { code: 'unavailable' });
     }
-    return this.#ensureWorkerSession(entry);
+    return this.#ensureWorkerSession(entry, { persistWithPrompt });
   }
 
-  async #ensureWorkerSession(entry, { forceNew = false } = {}) {
+  async #ensureWorkerSession(entry, { forceNew = false, persistWithPrompt = false } = {}) {
     return this.#store.withChatLock(entry.chatId, async () => {
       const stored = this.#store.state.chats[entry.chatId];
+      const chatType = entry.chatType || stored?.chatType || 'p2p';
+      const resolvedTitle = (chatType === 'group'
+        ? (entry.title || stored?.title || '')
+        : (stored?.title || entry.title || '')).trim();
       const current = stored
-        ? { ...stored, chatType: entry.chatType || stored.chatType, title: stored.title || entry.title || '' }
-        : entry;
-      if (!forceNew && current.sessionId && !this.#harness.isSessionArchived(current.sessionId)) {
-        return { sessionId: current.sessionId, created: false };
+        ? { ...stored, chatType, title: resolvedTitle }
+        : { ...entry, chatType, title: resolvedTitle };
+      if (!forceNew && current.sessionId && !this.isSessionArchived(current.sessionId)) {
+        return { sessionId: current.sessionId, title: resolvedTitle, created: false };
       }
-      const label = current.title || current.chatId.slice(-6);
+      const label = resolvedTitle || current.chatId.slice(-6);
       const sessionId = await provisionWorkerSession({
         harness: this.#harness,
         dshHome: this.#core.paths?.home,
@@ -886,16 +909,33 @@ export class AvatarDispatcher {
         title: label,
       });
       if (current.sessionId && current.sessionId !== sessionId) {
-        this.#pendingInitialContext.delete(current.sessionId);
+        this.forgetSession(current.sessionId);
       }
       this.#pendingInitialContext.add(sessionId);
       await this.#store.updateChatState(current.chatId, (prev) => ({
-        chatType: current.chatType || prev.chatType,
-        title: prev.title || current.title || '',
+        chatType,
+        title: resolvedTitle || prev.title || '',
         ...(prev.cursorMs || !current.cursorMs ? {} : { cursorMs: current.cursorMs }),
         sessionId,
       }), { immediate: true });
-      return { sessionId, created: true };
+      if (persistWithPrompt) {
+        const kindLabel = chatType === 'group' ? '群聊' : '私聊';
+        const initText = `已为飞书${kindLabel}「${label}」手动创建分身会话以完成持久化。请勿调用任何工具，也不要向飞书发送任何消息，仅简短回复“会话已就绪”。`;
+        this.#pinnedInitTitles.set(sessionId, label);
+        try {
+          await this.#harness.prompt(sessionId, initText, {
+            mode: 'queue',
+            requestId: `feishu-console-init-${randomUUID()}`,
+          });
+        } catch (err) {
+          this.#pinnedInitTitles.delete(sessionId);
+          throw new Error(`分身会话已创建（${sessionId}），但发送初始化消息失败: ${err?.message ?? String(err)}`);
+        }
+        await this.#harness.renameSession(sessionId, label).catch((err) => {
+          this.#logger.warn?.(`[feishu-im] failed to rename avatar session (${sessionId}):`, err?.message ?? String(err));
+        });
+      }
+      return { sessionId, title: label, created: true };
     });
   }
 
@@ -1095,7 +1135,7 @@ export class AvatarDispatcher {
 
       const liveEntry = this.#store.state.chats[chatId] ?? entry;
       const prevSessionId = liveEntry.sessionId || '';
-      const willCreate = !prevSessionId || this.#harness.isSessionArchived(prevSessionId);
+      const willCreate = !prevSessionId || this.isSessionArchived(prevSessionId);
       const pendingSync = liveEntry.pendingContextSync ?? null;
       const needsContext = willCreate || this.#pendingInitialContext.has(prevSessionId) || Boolean(pendingSync);
 
@@ -1279,6 +1319,7 @@ export class AvatarDispatcher {
     this.#retryAttempts.clear();
     this.#ownerSpokeWatermark.clear();
     this.#pendingInitialContext.clear();
+    this.#pinnedInitTitles.clear();
     this.#preflightHook = null;
     this.#resumeHook = null;
     this.#recentMessagesHook = null;

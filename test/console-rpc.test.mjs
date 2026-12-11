@@ -1513,17 +1513,25 @@ test('avatar.manage create_session provisions P2P and group sessions idempotentl
     }));
 
     const createdSessions = [];
+    const archivedIds = new Set();
+    const callLog = [];
     const harness = {
       available: true,
-      isSessionArchived: () => false,
+      isSessionArchived: (id) => archivedIds.has(id),
       ensureWorkspace: async (ws) => `ws:${ws}`,
       createSession: async (opts) => {
         await new Promise((r) => setTimeout(r, 15));
         const id = `sess_av_${createdSessions.length + 1}`;
         createdSessions.push({ id, ...opts });
+        callLog.push({ op: 'create', id });
         return id;
       },
-      renameSession: async () => {},
+      renameSession: async (id, title) => {
+        callLog.push({ op: 'rename', id, title });
+      },
+      prompt: async (id, text, opts) => {
+        callLog.push({ op: 'prompt', id, text, requestId: opts?.requestId });
+      },
       setSessionModel: async () => {},
       setSessionReasoningEffort: async () => {},
       setSessionPermissionPreset: async () => {},
@@ -1570,16 +1578,52 @@ test('avatar.manage create_session provisions P2P and group sessions idempotentl
     assert.deepEqual([r1.value.created, r2.value.created].sort(), [false, true]);
     assert.equal(createdSessions.length, 1);
     assert.equal(r1.value.avatar.chats.find((c) => c.chatId === 'oc_p2p_1')?.sessionId, 'sess_av_1');
+    const p2pOps = callLog.filter((e) => e.id === 'sess_av_1');
+    assert.deepEqual(p2pOps.map((e) => e.op), ['create', 'rename', 'prompt', 'rename']);
+    assert.equal(p2pOps[1].title, '许东泽');
+    assert.equal(p2pOps[3].title, '许东泽');
+    assert.match(p2pOps[2].requestId, /^feishu-console-init-/);
+    assert.match(p2pOps[2].text, /请勿调用任何工具/);
+
+    // Terminal event on the init turn re-applies the pinned contact title once
+    dispatcher.dispatchSessionEvent({ id: 'sess_av_1' }, { type: 'turn/end' });
+    assert.equal(callLog.filter((e) => e.id === 'sess_av_1' && e.op === 'rename').length, 3);
+    dispatcher.dispatchSessionEvent({ id: 'sess_av_1' }, { type: 'turn/end' });
+    assert.equal(callLog.filter((e) => e.id === 'sess_av_1' && e.op === 'rename').length, 3);
 
     // Configured group without prior state entry seeds chatType, title, and cursorMs
     const rg = await handler(RPC_METHODS.AVATAR_MANAGE, { action: 'create_session', chatId: 'oc_grp_new' });
     assert.equal(rg.ok, true, rg.error?.message);
     assert.equal(rg.value.sessionId, 'sess_av_2');
+    assert.equal(rg.value.title, '研发群');
     assert.equal(rg.value.created, true);
+    const grpOps = callLog.filter((e) => e.id === 'sess_av_2');
+    assert.deepEqual(grpOps.map((e) => e.op), ['create', 'rename', 'prompt', 'rename']);
+    assert.equal(grpOps[3].title, '研发群');
     assert.equal(store.state.chats.oc_grp_new.chatType, 'group');
     assert.equal(store.state.chats.oc_grp_new.title, '研发群');
     assert.equal(store.state.chats.oc_grp_new.cursorMs, 1_700_000_123_000);
     assert.equal(events.filter((e) => e.type === 'session_created').length, 2);
+
+    // Archiving a bound session clears its projected/persisted link so it can be recreated fresh
+    archivedIds.add('sess_av_1');
+    const afterArchive = await handler(RPC_METHODS.AVATAR_MANAGE, { action: 'status' });
+    assert.equal(afterArchive.ok, true);
+    assert.equal(afterArchive.value.avatar.chats.find((c) => c.chatId === 'oc_p2p_1')?.sessionId, null);
+    assert.equal(dispatcher.isAvatarSession('sess_av_1'), false);
+    assert.equal(avatar.sessionStatus('sess_av_1').isAvatarSession, false);
+    // Recreating provisions a brand-new session with the original contact title
+    const recreated = await handler(RPC_METHODS.AVATAR_MANAGE, { action: 'create_session', chatId: 'oc_p2p_1' });
+    assert.equal(recreated.ok, true, recreated.error?.message);
+    assert.equal(recreated.value.sessionId, 'sess_av_3');
+    assert.equal(recreated.value.title, '许东泽');
+    assert.equal(recreated.value.created, true);
+    // Persisted detach ensures an explicit archive clears sessionId even if later unarchived
+    archivedIds.add('sess_av_2');
+    assert.equal(await avatar.detachArchivedSession('sess_av_2'), true);
+    assert.equal(store.state.chats.oc_grp_new.sessionId, null);
+    archivedIds.delete('sess_av_2');
+    assert.equal(avatar.status().chats.find((c) => c.chatId === 'oc_grp_new')?.sessionId, null);
 
     // Unknown or unconfigured chat is rejected
     const missing = await handler(RPC_METHODS.AVATAR_MANAGE, { action: 'create_session', chatId: 'oc_unknown' });

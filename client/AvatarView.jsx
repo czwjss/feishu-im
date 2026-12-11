@@ -385,7 +385,7 @@ export function AvatarView({ connection, snapshot, openSession, onRefresh, onPat
                 onClick={() => run(`create:${c.chatId}`, async () => {
                   const res = await callRpc(connection, 'avatar.manage', { action: 'create_session', chatId: c.chatId });
                   await patchAvatarFromRes(res);
-                  onNotify('ok', res?.created === false ? '分身会话已存在' : '已创建分身会话');
+                  onNotify('ok', res?.created === false ? '分身会话已存在' : '已创建并持久化分身会话');
                 })}
               >
                 <Icon name="plus" size={12} />

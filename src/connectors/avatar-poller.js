@@ -1708,6 +1708,7 @@ export class UserAvatarPoller {
   updateChatWorker(chatId, worker) { return this.#service.updateChatWorker(chatId, worker); }
   updateChatSkin(chatId, skin) { return this.#service.updateChatSkin(chatId, skin); }
   createSession(chatId) { return this.#service.createSession(chatId); }
+  detachArchivedSession(sessionId, opts) { return this.#service.detachArchivedSession(sessionId, opts); }
   suspendChat(target, opts) { return this.#service.suspendChat(target, opts); }
   resumeChat(target, opts) {
     const cid = this.#resolveChatId(target);
