@@ -216,10 +216,32 @@ test('buildStructuredCard: compact banner, fixed-width wide badge header, two-zo
   assert.equal(rootTable.row_height, 'low');
   assert.equal(rootTable.row_max_height, undefined);
   assert.equal(rootTable.header_style.background_style, 'none');
-  const pcts = rootTable.columns.map((c) => Number(c.width.replace('%', '')));
-  assert.equal(pcts.reduce((a, b) => a + b, 0), 100);
-  assert.ok(pcts[1] > pcts[2], `expected description column (${pcts[1]}%) wider than status column (${pcts[2]}%)`);
+  const widthsPx = rootTable.columns.map((c) => Number(c.width.match(/^(\d+)px$/)?.[1]));
+  assert.equal(widthsPx.reduce((a, b) => a + b, 0), 568);
+  assert.ok(widthsPx.every((w) => w >= 80 && w <= 600));
+  assert.ok(widthsPx[1] > widthsPx[0] && widthsPx[0] > widthsPx[2], `expected proportional px widths, got ${widthsPx.join('/')}`);
   assert.ok(nativeBody.some((el) => el.tag === 'collapsible_panel'));
+  // Only the footer keeps an inner `hr`; bordered table and details breathe via margins
+  assert.equal(nativeBody.filter((el) => el.tag === 'hr').length, 1);
+  // Inline title elevates to heading-3; tone dot only renders for success/warning/danger
+  assert.equal(nativeBody[0].text_size, 'heading-3');
+  assert.ok(!nativeBody[0].content.includes('●'));
+  const dangerCard = JSON.parse(buildStructuredCard({ title: '告警', tone: 'danger', content: '异常', skin: defaultSkin }).contentJson);
+  assert.equal(dangerCard.body.elements[2].text_size, 'heading-3');
+  assert.match(dangerCard.body.elements[2].content, /^<font color='red'>●<\/font> \*\*告警\*\*/);
+  const infoCard = JSON.parse(buildStructuredCard({ title: '同步', tone: 'info', content: '正常', skin: defaultSkin }).contentJson);
+  assert.ok(!infoCard.body.elements[2].content.includes('●'));
+  // Unskinned fields share the same rounded interactive_container grid with 8px spacing
+  const plainFieldsCard = JSON.parse(buildStructuredCard({
+    content: '素卡',
+    fields: [{ label: '项1', value: '值1' }, { label: '项2', value: '值2' }],
+  }).contentJson);
+  const plainFieldRow = plainFieldsCard.body.elements[1];
+  assert.equal(plainFieldRow.horizontal_spacing, '8px');
+  assert.equal(plainFieldRow.flex_mode, 'bisect');
+  assert.equal(plainFieldRow.columns[0].elements[0].tag, 'interactive_container');
+  assert.equal(plainFieldRow.columns[0].elements[0].background_style, 'grey');
+  assert.equal(plainFieldRow.columns[0].elements[0].corner_radius, '6px');
 
   // >= 4-column table stays on 'default' (fill is globally disabled)
   const wideTable = JSON.parse(buildStructuredCard({
@@ -747,5 +769,225 @@ test('skin write no-op guards, cards normalization, and control persona stay con
     assert.match(CONTROL_PERSONA_PROMPT, /avatar_chat_skin/);
   } finally {
     await rm(dir, { recursive: true, force: true });
+  }
+});
+
+test('embedded GFM tables in content promote in-place to native single-line tables and complex cards auto-widen to default', async () => {
+  const skin = sampleResolvedSkin('whale-tailtoss', 'img_default_whale');
+  const interleavedInput = {
+    title: '么么狐确实是少配了一天',
+    tone: 'warning',
+    tags: ['配置漏配'],
+    content: [
+      '是的，少了一天：12-10 开不了新轮。',
+      '',
+      '| **活动（分组）** | 期次 | 可触发日 |',
+      '| :--- | :---: | ---: |',
+      '| 拯救么么狐（G1） | 12-07 10:00<br>12-10 08:00 | 7、8、9（3 天） |',
+      '| 赏金 \\| `G2 | G3` | 12-09 10:00 ~ 12-11 | 7、8、9、10（4 天） |',
+      '',
+      '根因：改期次时漏改么么狐。',
+    ].join('\n'),
+    details: [
+      { title: '配置依据', content: '| 键 | 值 |\n| --- | --- |\n| k | v |' },
+    ],
+  };
+
+  const card = JSON.parse(buildStructuredCard({ ...interleavedInput, skin }).contentJson);
+  assert.equal(card.config.width_mode, 'default');
+  const body = card.body.elements.slice(2);
+  assert.equal(body[0].tag, 'markdown'); // inline heading
+  assert.equal(body[1].tag, 'markdown'); // leading prose
+  assert.match(body[1].content, /少了一天/);
+  assert.equal(body[2].tag, 'table'); // promoted native table in-place
+  assert.equal(body[2].row_height, 'low');
+  assert.equal(body[2].header_style.background_style, 'none');
+  assert.deepEqual(body[2].columns.map((c) => c.display_name), ['活动（分组）', '期次', '可触发日']);
+  assert.deepEqual(body[2].columns.map((c) => c.horizontal_align), ['left', 'center', 'right']);
+  assert.equal(body[2].columns.reduce((sum, c) => sum + parseInt(c.width, 10), 0), 568);
+  assert.equal(body[2].rows[0].c1, '12-07 10:00 12-10 08:00');
+  assert.equal(body[2].rows[1].c0, '赏金 | `G2 | G3`');
+  assert.equal(body[3].tag, 'markdown'); // trailing prose preserved after table
+  assert.match(body[3].content, /根因/);
+  // Table inside collapsible_panel stays Markdown to avoid Feishu 200621
+  assert.equal(body[4].tag, 'collapsible_panel');
+  assert.equal(body[4].elements[0].tag, 'markdown');
+
+  // applyCardSkin requests matching 'default' banner variant for complex/embedded-table cards
+  const requested = [];
+  const fakeSkins = {
+    get: (id) => getCardSkin(id),
+    resolveSkin: async (id, { variant }) => {
+      requested.push(variant);
+      return { ...getCardSkin(id), bannerImageKey: `img_${variant}` };
+    },
+  };
+  await applyCardSkin(fakeSkins, 'whale-tailtoss', interleavedInput, buildStructuredCard(interleavedInput));
+  assert.deepEqual(requested, ['default']);
+
+  // Fenced code blocks containing pipe syntax stay markdown while widening to default
+  const fenced = JSON.parse(buildStructuredCard({
+    content: '```md\n| a | b |\n| - | - |\n| 1 | 2 |\n```',
+    skin,
+  }).contentJson);
+  assert.equal(fenced.config.width_mode, 'default');
+  assert.equal(fenced.body.elements.some((e) => e.tag === 'table'), false);
+  // Longer closing fence (```` closing ```) still terminates the block per CommonMark
+  const longerClose = JSON.parse(buildStructuredCard({
+    content: '```\ncode\n````\n| a | b |\n| - | - |\n| 1 | 2 |',
+    skin,
+  }).contentJson);
+  assert.equal(longerClose.body.elements.some((e) => e.tag === 'table'), true);
+
+  // Auto-width thresholds: long prose, >=5 lines, and >=4 fields widen; short replies stay compact; explicit compact honored
+  assert.equal(JSON.parse(buildStructuredCard({ content: '短回复。', skin }).contentJson).config.width_mode, 'compact');
+  assert.equal(JSON.parse(buildStructuredCard({ content: '字'.repeat(105), skin }).contentJson).config.width_mode, 'default');
+  assert.equal(JSON.parse(buildStructuredCard({ content: '1\n2\n3\n4\n5', skin }).contentJson).config.width_mode, 'default');
+  assert.equal(JSON.parse(buildStructuredCard({
+    content: '汇总',
+    fields: [{ label: 'A', value: '1' }, { label: 'B', value: '2' }, { label: 'C', value: '3' }, { label: 'D', value: '4' }],
+    skin,
+  }).contentJson).config.width_mode, 'default');
+  assert.equal(JSON.parse(buildStructuredCard({ content: '字'.repeat(150), widthMode: 'compact', skin }).contentJson).config.width_mode, 'compact');
+});
+
+test('feishu_im.send scheme A: uploads local Markdown images via bot, promotes standalone img, enforces sandbox & limits', async () => {
+  const dir = await mkdtemp(join(tmpdir(), 'feishu-embed-img-'));
+  const outsideDir = await mkdtemp(join(tmpdir(), 'feishu-embed-out-'));
+  try {
+    // Minimal valid 16-byte PNG header
+    const pngBytes = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0, 0, 0, 0, 0, 0, 0, 0]);
+    for (let i = 1; i <= 6; i += 1) {
+      await writeFile(join(dir, `p${i}.png`), pngBytes);
+    }
+    await writeFile(join(dir, 'fake.png'), 'not really a png');
+    const outsidePng = join(outsideDir, 'secret.png');
+    await writeFile(outsidePng, pngBytes);
+
+    const uploads = [];
+    const sent = [];
+    const resolveSkins = [];
+    let guardAllowed = true;
+    let isAuto = false;
+
+    const core = {
+      configStore: { app: { appId: 'cli_embed', brand: 'feishu' }, cards: { defaultSkin: 'whale-tailtoss' } },
+      skins: {
+        get: (id) => getCardSkin(id),
+        resolveSkin: async (id, { variant }) => {
+          resolveSkins.push({ id, variant });
+          return { ...getCardSkin(id), bannerImageKey: `img_skin_${variant}` };
+        },
+      },
+      client: {
+        call: async (fn, opts) => fn({
+          im: {
+            v1: {
+              image: {
+                create: async () => {
+                  uploads.push(opts.identity);
+                  return { data: { image_key: `img_v3_up_${uploads.length}` } };
+                },
+              },
+              message: {
+                create: async (req) => {
+                  sent.push(JSON.parse(req.data.content));
+                  return { data: { message_id: `om_${sent.length}`, chat_id: req.data.receive_id } };
+                },
+              },
+            },
+          },
+        }, {}),
+      },
+    };
+    const avatarSendTracker = {
+      isAvatarSession: () => isAuto,
+      isAutoTurn: () => isAuto,
+      chatIdForSession: () => 'oc_av',
+      avatarConfig: { skin: 'none', chatSkins: {} },
+      guardAvatarOutbound: async () => (guardAllowed ? { allowed: true } : { allowed: false, reason: 'owner_takeover' }),
+      withOutboundLocks: async (_c, fn) => fn(),
+      beginSelfSend: () => {},
+      releaseSelfSend: () => {},
+      recordSelfMessage: async () => {},
+    };
+
+    const im = createFeishuTools({ core, avatarSendTracker }).find((t) => t.name === 'feishu_im');
+    const ctx = { agent: { session: { id: 'sess_img', cwd: dir, sandboxMode: 'workspace-write' } } };
+
+    // Deduplicates ./p1.png and p1.png, uploads once via bot, promotes standalone img + caption, ignores code/https
+    const ok = await im.execute({
+      action: 'send',
+      chatId: 'oc_1',
+      content: [
+        '先看架构图：',
+        '![架构总览](./p1.png)',
+        '同图再引用 `![code](./missing.png)` 与 ![外链](https://example.com/a.png)：',
+        '![](p1.png)',
+      ].join('\n'),
+    }, ctx);
+    assert.equal(ok.ok, true);
+    assert.deepEqual(uploads, ['bot']);
+    assert.deepEqual(resolveSkins, [{ id: 'whale-tailtoss', variant: 'default' }]);
+    const card = sent[0];
+    assert.equal(card.config.width_mode, 'default');
+    const body = card.body.elements.slice(2);
+    assert.equal(body[0].tag, 'markdown');
+    assert.equal(body[1].tag, 'img');
+    assert.equal(body[1].img_key, 'img_v3_up_1');
+    assert.equal(body[1].scale_type, 'fit_horizontal');
+    assert.equal(body[1].corner_radius, '6px');
+    assert.equal(body[1].preview, true);
+    assert.equal(body[2].tag, 'markdown');
+    assert.equal(body[2].text_size, 'notation');
+    assert.equal(body[2].content, `<font color='grey'>架构总览</font>`);
+    assert.match(body[2].margin, /^4px /);
+    assert.equal(body[3].tag, 'markdown');
+    assert.match(body[3].content, /`!\[code\]\(\.\/missing\.png\)`/);
+    assert.match(body[3].content, /\[图片: 外链\]/);
+    // Standalone image without alt emits no caption element
+    assert.equal(body[4].tag, 'img');
+    assert.equal(body[4].img_key, 'img_v3_up_1');
+    assert.equal(body.length, 5);
+
+    // Invalid magic bytes rejected with zero upload
+    uploads.length = 0;
+    await assert.rejects(
+      () => im.execute({ action: 'send', chatId: 'oc_1', content: '![坏图](./fake.png)' }, ctx),
+      (err) => err?.code === 'unsupported_image_type' || String(err?.message).includes('"unsupported_image_type"'),
+    );
+    assert.equal(uploads.length, 0);
+
+    // Outside workspace rejected by sandbox with zero upload
+    await assert.rejects(
+      () => im.execute({ action: 'send', chatId: 'oc_1', content: `![越权](${outsidePng})` }, ctx),
+      (err) => String(err?.message).includes('"type":"policy"'),
+    );
+    assert.equal(uploads.length, 0);
+
+    // > 5 distinct local images rejected with zero upload
+    const sixLines = [1, 2, 3, 4, 5, 6].map((i) => `![图${i}](./p${i}.png)`).join('\n');
+    await assert.rejects(
+      () => im.execute({ action: 'send', chatId: 'oc_1', content: sixLines }, ctx),
+      (err) => err?.code === 'too_many_images' || String(err?.message).includes('"too_many_images"'),
+    );
+    assert.equal(uploads.length, 0);
+
+    // Suspended avatar auto-turn aborts before uploading
+    isAuto = true;
+    guardAllowed = false;
+    const blocked = await im.execute({ action: 'send', chatId: 'oc_av', content: '![图](./p1.png)' }, ctx);
+    assert.equal(blocked.ok, false);
+    assert.equal(uploads.length, 0);
+
+    // Inline existing img_key stays inside markdown while widening card to default
+    const skin = sampleResolvedSkin('whale-tailtoss', 'img_skin_default');
+    const inlineImgCard = JSON.parse(buildStructuredCard({ content: '如图 ![小图](img_v3_keep) 所示', skin }).contentJson);
+    assert.equal(inlineImgCard.config.width_mode, 'default');
+    assert.equal(inlineImgCard.body.elements[2].tag, 'markdown');
+    assert.match(inlineImgCard.body.elements[2].content, /!\[小图\]\(img_v3_keep\)/);
+  } finally {
+    await rm(dir, { recursive: true, force: true });
+    await rm(outsideDir, { recursive: true, force: true });
   }
 });

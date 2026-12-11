@@ -32,8 +32,6 @@ export const BUILTIN_CARD_SKINS = Object.freeze([
     mimeType: 'image/webp',
     width: 640,
     height: 56,
-    defaultWidth: 960,
-    defaultHeight: 56,
     defaultWidthMode: 'compact',
     colors: Object.freeze({
       headerBg: Object.freeze({
@@ -60,8 +58,6 @@ export const BUILTIN_CARD_SKINS = Object.freeze([
     mimeType: 'image/webp',
     width: 800,
     height: 70,
-    defaultWidth: 1200,
-    defaultHeight: 70,
     defaultWidthMode: 'compact',
     colors: Object.freeze({
       headerBg: Object.freeze({
@@ -168,6 +164,9 @@ export async function applyCardSkin(skins, skinId, cardInput, baseCard) {
   const { skinVariant } = resolveStructuredCardLayout({
     widthMode: cardInput?.widthMode,
     tableColCount,
+    content: cardInput?.content,
+    fieldsCount: Array.isArray(cardInput?.fields) ? cardInput.fields.length : 0,
+    detailsCount: Array.isArray(cardInput?.details) ? cardInput.details.length : 0,
     hasSkin: true,
     skinDefaultWidthMode: skinMeta?.defaultWidthMode ?? 'compact',
   });
@@ -279,13 +278,13 @@ export class CardSkinStore {
     this.#store.flushSync?.();
   }
 
-  async #fileSha256(filePath) {
+  async #fileSha256(filePath, existingBuffer = null) {
     const info = await stat(filePath);
     const cached = this.#digestCache.get(filePath);
     if (cached && cached.size === info.size && cached.mtimeMs === info.mtimeMs) {
       return cached.sha256;
     }
-    const buf = await readFile(filePath);
+    const buf = existingBuffer ?? await readFile(filePath);
     const sha256 = createHash('sha256').update(buf).digest('hex').slice(0, 24);
     this.#digestCache.set(filePath, { size: info.size, mtimeMs: info.mtimeMs, sha256 });
     return sha256;
@@ -377,10 +376,8 @@ export class CardSkinStore {
     const skin = this.get(skinId);
     if (!skin) return null;
     try {
-      const [buffer, sha256] = await Promise.all([
-        readFile(skin.filePath),
-        this.#fileSha256(skin.filePath),
-      ]);
+      const buffer = await readFile(skin.filePath);
+      const sha256 = await this.#fileSha256(skin.filePath, buffer);
       return {
         buffer,
         mimeType: skin.mimeType,

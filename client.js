@@ -874,13 +874,6 @@ var CONSOLE_CSS = `
   color: var(--fim-err);
   overflow-wrap: anywhere;
 }
-.fim-chat-controls {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 10px;
-  flex-wrap: wrap;
-}
 .fim-chat-head-compact {
   align-items: center;
   justify-content: flex-start;
@@ -3012,6 +3005,18 @@ var GROUP_MODE_OPTIONS = [
   { value: "keyword", label: "\u5173\u952E\u8BCD" },
   { value: "all", label: "\u5168\u90E8\u6D88\u606F" }
 ];
+var parseKeywordsInput = (raw) => String(raw ?? "").split(/[,，\s]+/).map((s) => s.trim()).filter(Boolean);
+var sameStringList = (a = [], b = []) => a.length === b.length && a.every((v, i) => v === b[i]);
+var groupToDraft = (chat) => ({
+  mode: chat?.mode || "mention",
+  keywordsText: (chat?.keywords ?? []).join(", "),
+  replyToBots: chat?.replyToBots === true
+});
+var formatGroupRuleChip = (chat) => {
+  const base = GROUP_MODE_OPTIONS.find((o) => o.value === chat?.mode)?.label ?? "\u4EC5 @\u6211";
+  const count = chat?.mode === "keyword" && (chat?.keywords?.length ?? 0) > 0 ? ` (${chat.keywords.length})` : "";
+  return `${base}${count}${chat?.replyToBots === true ? " \xB7 \u542B\u673A\u5668\u4EBA" : ""}`;
+};
 var isSuspendedChat = (c) => c?.suspended === true;
 function sameWorkerOverride(a, b) {
   const keys = ["workspace", "reasoningEffort", "permissionPreset", "agentPreset"];
@@ -3058,7 +3063,7 @@ function AvatarView({ connection, snapshot, openSession, onRefresh, onPatchSnaps
   const [showAddGroup, setShowAddGroup] = import_react4.default.useState(false);
   const [groupQuery, setGroupQuery] = import_react4.default.useState("");
   const [candidates, setCandidates] = import_react4.default.useState([]);
-  const [kwDrafts, setKwDrafts] = import_react4.default.useState({});
+  const [groupDrafts, setGroupDrafts] = import_react4.default.useState({});
   const [openWorkerId, setOpenWorkerId] = import_react4.default.useState(null);
   const [workerDrafts, setWorkerDrafts] = import_react4.default.useState({});
   const [skinDrafts, setSkinDrafts] = import_react4.default.useState({});
@@ -3157,6 +3162,12 @@ function AvatarView({ connection, snapshot, openSession, onRefresh, onPatchSnaps
       setOpenWorkerId(null);
       return;
     }
+    if (chat.chatType === "group") {
+      setGroupDrafts((prev) => ({
+        ...prev,
+        [chat.chatId]: groupToDraft(chat)
+      }));
+    }
     setWorkerDrafts((prev) => ({
       ...prev,
       [chat.chatId]: workerToDraft(chat.worker)
@@ -3166,6 +3177,12 @@ function AvatarView({ connection, snapshot, openSession, onRefresh, onPatchSnaps
       [chat.chatId]: chat.skin ?? null
     }));
     setOpenWorkerId(chat.chatId);
+  };
+  const updateGroupDraft = (chatId, patch) => {
+    setGroupDrafts((prev) => ({
+      ...prev,
+      [chatId]: { ...prev[chatId] ?? groupToDraft(null), ...patch }
+    }));
   };
   const updateChatWorkerDraft = (chatId, key, val) => {
     setWorkerDrafts((prev) => ({
@@ -3177,16 +3194,16 @@ function AvatarView({ connection, snapshot, openSession, onRefresh, onPatchSnaps
   const defaultWorkerFallbackModel = avatar?.worker?.model ?? null;
   const renderChatCard = (c) => {
     const isGroup = c.chatType === "group";
-    const kwVal = kwDrafts[c.chatId] ?? (c.keywords ?? []).join(", ");
-    const kwDirty = isGroup && c.mode === "keyword" && kwVal !== (c.keywords ?? []).join(", ");
     const overrideCount = countWorkerOverrides(c.worker);
     const hasSkinOverride = typeof c.skin === "string" && c.skin.length > 0;
     const totalOverrideCount = overrideCount + (hasSkinOverride ? 1 : 0);
     const workerSummary = [
+      isGroup ? `\u89E6\u53D1\uFF1A${formatGroupRuleChip(c)}` : "",
       summarizeWorkerOverrides(c.worker, catalogs).join(" \xB7 "),
       hasSkinOverride ? `\u76AE\u80A4\uFF1A${skinLabel(skins, c.skin)}` : ""
     ].filter(Boolean).join(" \xB7 ");
     const expanded = openWorkerId === c.chatId;
+    const groupDraft = groupDrafts[c.chatId] ?? groupToDraft(c);
     const draft = workerDrafts[c.chatId] ?? workerToDraft(c.worker);
     const skinDraft = Object.hasOwn(skinDrafts, c.chatId) ? skinDrafts[c.chatId] : c.skin ?? null;
     const suspended = c.suspended === true;
@@ -3204,7 +3221,14 @@ ${c.chatId}` }, c.title || "\u672A\u547D\u540D\u4F1A\u8BDD")), /* @__PURE__ */ i
       },
       "\u5DF2\u6302\u8D77 \xB7 ",
       suspendReasonLabel
-    ), !suspended && c.pendingCount > 0 && /* @__PURE__ */ import_react4.default.createElement("span", { className: "fim-chip fim-chip-sm", "data-tone": "brand" }, "\u5F85\u6D3E\u53D1 ", c.pendingCount, c.retryCount > 0 ? ` \xB7 \u91CD\u8BD5 ${c.retryCount}` : ""), hasSkinOverride && /* @__PURE__ */ import_react4.default.createElement("span", { className: "fim-chip fim-chip-sm", title: "\u8BE5\u4F1A\u8BDD\u5DF2\u8986\u76D6\u5206\u8EAB\u9ED8\u8BA4\u5361\u7247\u76AE\u80A4" }, skinLabel(skins, c.skin)), /* @__PURE__ */ import_react4.default.createElement("div", { className: "fim-row fim-chat-actions" }, /* @__PURE__ */ import_react4.default.createElement(
+    ), !suspended && c.pendingCount > 0 && /* @__PURE__ */ import_react4.default.createElement("span", { className: "fim-chip fim-chip-sm", "data-tone": "brand" }, "\u5F85\u6D3E\u53D1 ", c.pendingCount, c.retryCount > 0 ? ` \xB7 \u91CD\u8BD5 ${c.retryCount}` : ""), isGroup && /* @__PURE__ */ import_react4.default.createElement(
+      "span",
+      {
+        className: "fim-chip fim-chip-sm",
+        title: c.mode === "keyword" && c.keywords?.length ? `\u5173\u952E\u8BCD\uFF1A${c.keywords.join(", ")}` : "\u5728\u300C\u8BBE\u7F6E\u300D\u4E2D\u8C03\u6574\u7FA4\u89E6\u53D1\u6A21\u5F0F\u4E0E\u673A\u5668\u4EBA\u6D88\u606F\u5F00\u5173"
+      },
+      formatGroupRuleChip(c)
+    ), hasSkinOverride && /* @__PURE__ */ import_react4.default.createElement("span", { className: "fim-chip fim-chip-sm", title: "\u8BE5\u4F1A\u8BDD\u5DF2\u8986\u76D6\u5206\u8EAB\u9ED8\u8BA4\u5361\u7247\u76AE\u80A4" }, skinLabel(skins, c.skin)), /* @__PURE__ */ import_react4.default.createElement("div", { className: "fim-row fim-chat-actions" }, /* @__PURE__ */ import_react4.default.createElement(
       "button",
       {
         type: "button",
@@ -3269,72 +3293,38 @@ ${c.chatId}` }, c.title || "\u672A\u547D\u540D\u4F1A\u8BDD")), /* @__PURE__ */ i
         })
       },
       "\u79FB\u9664"
-    ))), c.lastError && /* @__PURE__ */ import_react4.default.createElement("div", { className: "fim-chat-error" }, c.lastError), isGroup && /* @__PURE__ */ import_react4.default.createElement("div", { className: "fim-chat-controls" }, /* @__PURE__ */ import_react4.default.createElement("div", { className: "fim-row", style: { gap: 10, flex: 1 } }, /* @__PURE__ */ import_react4.default.createElement(
+    ))), c.lastError && /* @__PURE__ */ import_react4.default.createElement("div", { className: "fim-chat-error" }, c.lastError), expanded && /* @__PURE__ */ import_react4.default.createElement("div", { className: "fim-chat-worker-box" }, isGroup && /* @__PURE__ */ import_react4.default.createElement(import_react4.default.Fragment, null, /* @__PURE__ */ import_react4.default.createElement("div", { className: "fim-stack", style: { gap: 8 } }, /* @__PURE__ */ import_react4.default.createElement("span", { className: "fim-section-label" }, /* @__PURE__ */ import_react4.default.createElement("span", null, "\u7FA4\u89E6\u53D1\u89C4\u5219")), /* @__PURE__ */ import_react4.default.createElement("div", { className: "fim-row", style: { gap: 10 } }, /* @__PURE__ */ import_react4.default.createElement(
       Select,
       {
         size: "sm",
-        style: { width: 112 },
-        value: c.mode,
+        style: { width: 120 },
+        value: groupDraft.mode,
         options: GROUP_MODE_OPTIONS,
         searchable: false,
+        disabled: isBusy(`cworker:${c.chatId}`),
         ariaLabel: "\u89E6\u53D1\u6A21\u5F0F",
-        onChange: (val) => run(`mode:${c.chatId}`, async () => {
-          const res = await callRpc(connection, "avatar.manage", {
-            action: "update_group",
-            chatId: c.chatId,
-            mode: val
-          });
-          await patchAvatarFromRes(res);
-        })
+        onChange: (val) => updateGroupDraft(c.chatId, { mode: val })
       }
-    ), c.mode === "keyword" && /* @__PURE__ */ import_react4.default.createElement("div", { className: "fim-row", style: { gap: 5, flex: 1, minWidth: 180, maxWidth: 320, flexWrap: "nowrap" } }, /* @__PURE__ */ import_react4.default.createElement(
+    ), groupDraft.mode === "keyword" && /* @__PURE__ */ import_react4.default.createElement(
       "input",
       {
         className: "fim-input fim-input-sm",
+        style: { flex: 1, minWidth: 180, maxWidth: 340 },
         placeholder: "\u89E6\u53D1\u5173\u952E\u8BCD\uFF0C\u9017\u53F7\u5206\u9694",
-        value: kwVal,
-        onChange: (e) => setKwDrafts((p) => ({ ...p, [c.chatId]: e.target.value }))
+        value: groupDraft.keywordsText,
+        disabled: isBusy(`cworker:${c.chatId}`),
+        onChange: (e) => updateGroupDraft(c.chatId, { keywordsText: e.target.value })
       }
-    ), kwDirty && /* @__PURE__ */ import_react4.default.createElement(
-      "button",
-      {
-        type: "button",
-        className: "fim-btn fim-btn-sm fim-btn-primary",
-        disabled: isBusy(`kw:${c.chatId}`),
-        onClick: () => run(`kw:${c.chatId}`, async () => {
-          const keywords = kwVal.split(/[,，\s]+/).map((s) => s.trim()).filter(Boolean);
-          const res = await callRpc(connection, "avatar.manage", {
-            action: "update_group",
-            chatId: c.chatId,
-            keywords
-          });
-          await patchAvatarFromRes(res);
-          setKwDrafts((prev) => {
-            if (!Object.hasOwn(prev, c.chatId)) return prev;
-            const next = { ...prev };
-            delete next[c.chatId];
-            return next;
-          });
-          onNotify("ok", "\u5173\u952E\u8BCD\u5DF2\u66F4\u65B0");
-        })
-      },
-      "\u5B58"
-    )), /* @__PURE__ */ import_react4.default.createElement(
+    ), /* @__PURE__ */ import_react4.default.createElement(
       Switch,
       {
         size: "sm",
-        checked: c.replyToBots === true,
+        checked: groupDraft.replyToBots,
+        disabled: isBusy(`cworker:${c.chatId}`),
         label: /* @__PURE__ */ import_react4.default.createElement("span", { style: { fontSize: 12 } }, "\u542B\u673A\u5668\u4EBA"),
-        onChange: (checked) => run(`bot:${c.chatId}`, async () => {
-          const res = await callRpc(connection, "avatar.manage", {
-            action: "update_group",
-            chatId: c.chatId,
-            replyToBots: checked
-          });
-          await patchAvatarFromRes(res);
-        })
+        onChange: (checked) => updateGroupDraft(c.chatId, { replyToBots: checked })
       }
-    ))), expanded && /* @__PURE__ */ import_react4.default.createElement("div", { className: "fim-chat-worker-box" }, /* @__PURE__ */ import_react4.default.createElement("div", { className: "fim-between" }, /* @__PURE__ */ import_react4.default.createElement("span", { className: "fim-section-label" }, /* @__PURE__ */ import_react4.default.createElement(Icon, { name: "sliders", size: 12 }), /* @__PURE__ */ import_react4.default.createElement("span", null, "\u5355\u4F1A\u8BDD Worker \u8986\u76D6"), /* @__PURE__ */ import_react4.default.createElement(Tip, { align: "left", text: "\u7559\u7A7A\u9879\u81EA\u52A8\u7EE7\u627F\u4E0A\u65B9\u5206\u8EAB\u300C\u9ED8\u8BA4 Worker\u300D\u6216 DSH \u9ED8\u8BA4\uFF1B\u6A21\u578B/\u601D\u8003\u5F3A\u5EA6/\u6743\u9650\u6863\u4F4D\u4F1A\u7ACB\u5373\u540C\u6B65\u5230\u5F53\u524D\u5206\u8EAB\u4F1A\u8BDD\uFF08\u82E5\u6E05\u9664\u8986\u76D6\u540E\u9ED8\u8BA4 Worker \u4E5F\u672A\u8BBE\u7F6E\u5BF9\u5E94\u9879\uFF0C\u5DF2\u521B\u5EFA\u7684\u4F1A\u8BDD\u4E0D\u4F1A\u81EA\u52A8\u56DE\u9000\u5230 DSH \u5168\u5C40\u9ED8\u8BA4\uFF09" })), totalOverrideCount > 0 && /* @__PURE__ */ import_react4.default.createElement(
+    ))), /* @__PURE__ */ import_react4.default.createElement("div", { className: "fim-divider" })), /* @__PURE__ */ import_react4.default.createElement("div", { className: "fim-between" }, /* @__PURE__ */ import_react4.default.createElement("span", { className: "fim-section-label" }, /* @__PURE__ */ import_react4.default.createElement(Icon, { name: "sliders", size: 12 }), /* @__PURE__ */ import_react4.default.createElement("span", null, "\u5355\u4F1A\u8BDD Worker \u8986\u76D6"), /* @__PURE__ */ import_react4.default.createElement(Tip, { align: "left", text: "\u7559\u7A7A\u9879\u81EA\u52A8\u7EE7\u627F\u4E0A\u65B9\u5206\u8EAB\u300C\u9ED8\u8BA4 Worker\u300D\u6216 DSH \u9ED8\u8BA4\uFF1B\u6A21\u578B/\u601D\u8003\u5F3A\u5EA6/\u6743\u9650\u6863\u4F4D\u4F1A\u7ACB\u5373\u540C\u6B65\u5230\u5F53\u524D\u5206\u8EAB\u4F1A\u8BDD\uFF08\u82E5\u6E05\u9664\u8986\u76D6\u540E\u9ED8\u8BA4 Worker \u4E5F\u672A\u8BBE\u7F6E\u5BF9\u5E94\u9879\uFF0C\u5DF2\u521B\u5EFA\u7684\u4F1A\u8BDD\u4E0D\u4F1A\u81EA\u52A8\u56DE\u9000\u5230 DSH \u5168\u5C40\u9ED8\u8BA4\uFF09" })), totalOverrideCount > 0 && /* @__PURE__ */ import_react4.default.createElement(
       "button",
       {
         type: "button",
@@ -3388,16 +3378,30 @@ ${c.chatId}` }, c.title || "\u672A\u547D\u540D\u4F1A\u8BDD")), /* @__PURE__ */ i
         className: "fim-btn fim-btn-sm fim-btn-primary",
         disabled: isBusy(`cworker:${c.chatId}`),
         onClick: () => run(`cworker:${c.chatId}`, async () => {
+          const nextKeywords = isGroup ? parseKeywordsInput(groupDraft.keywordsText) : [];
+          const modeChanged = isGroup && groupDraft.mode !== (c.mode || "mention");
+          const kwChanged = isGroup && groupDraft.mode === "keyword" && !sameStringList(nextKeywords, c.keywords ?? []);
+          const botsChanged = isGroup && groupDraft.replyToBots !== (c.replyToBots === true);
+          const groupChanged = modeChanged || kwChanged || botsChanged;
           const nextWorker = draftToWorkerPayload(draft);
           const prevWorker = draftToWorkerPayload(workerToDraft(c.worker));
           const workerChanged = !sameWorkerOverride(nextWorker, prevWorker);
           const skinChanged = skinDraft !== (c.skin ?? null);
-          if (!workerChanged && !skinChanged) {
+          if (!groupChanged && !workerChanged && !skinChanged) {
             setOpenWorkerId(null);
             return;
           }
           let lastRes = null;
           try {
+            if (groupChanged) {
+              lastRes = await callRpc(connection, "avatar.manage", {
+                action: "update_group",
+                chatId: c.chatId,
+                ...modeChanged ? { mode: groupDraft.mode } : {},
+                ...kwChanged ? { keywords: nextKeywords } : {},
+                ...botsChanged ? { replyToBots: groupDraft.replyToBots } : {}
+              });
+            }
             if (workerChanged) {
               lastRes = await callRpc(connection, "avatar.manage", {
                 action: "chat_worker",

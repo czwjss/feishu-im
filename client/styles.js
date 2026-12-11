@@ -817,13 +817,6 @@ export const CONSOLE_CSS = `
   color: var(--fim-err);
   overflow-wrap: anywhere;
 }
-.fim-chat-controls {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 10px;
-  flex-wrap: wrap;
-}
 .fim-chat-head-compact {
   align-items: center;
   justify-content: flex-start;

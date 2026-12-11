@@ -18,11 +18,17 @@
  * - `react`/`unreact`: Add or remove an emoji reaction on a message
  */
 import { createReadStream } from 'node:fs';
+import { open } from 'node:fs/promises';
 import { basename, extname } from 'node:path';
 import { randomUUID } from 'node:crypto';
 import { assertReadableFile, assertWritableFile } from '../core/sandbox.js';
 import { FeishuError } from '../core/errors.js';
-import { buildStructuredCard } from '../core/card-builder.js';
+import {
+  buildStructuredCard,
+  extractLocalMarkdownImages,
+  MAX_EMBEDDED_IMAGES,
+  replaceLocalMarkdownImages,
+} from '../core/card-builder.js';
 import { applyCardSkin, CARD_SKIN_IDS, isValidCardSkinId, NO_SKIN_ID, resolveEffectiveCardSkinId } from '../core/card-skins.js';
 import {
   extractMessageContent,
@@ -98,6 +104,62 @@ function extractCardInput(args) {
     footer: args.footer,
     widthMode: args.widthMode,
   };
+}
+
+async function assertSupportedImageMagic(filePath) {
+  const fh = await open(filePath, 'r');
+  try {
+    const headerBuf = Buffer.alloc(16);
+    const { bytesRead } = await fh.read(headerBuf, 0, 16, 0);
+    if (!sniffImageMediaType(headerBuf.subarray(0, bytesRead))) {
+      throw new FeishuError({
+        type: 'validation',
+        subtype: 'unsupported_image_type',
+        message: `内嵌图片格式不受支持或文件内容损坏（仅支持 PNG / JPEG / GIF / WebP）: ${basename(filePath)}`,
+      });
+    }
+  } finally {
+    await fh.close();
+  }
+}
+
+async function prepareEmbeddedCardImages(content, env) {
+  const refs = extractLocalMarkdownImages(content);
+  const targets = [];
+  const realPaths = [];
+  const seen = new Set();
+  for (const ref of refs) {
+    const checked = await assertReadableFile(ref.filePath, {
+      workspaceDir: env.cwd || null,
+      sandboxMode: env.sandboxMode,
+      maxBytes: MAX_IMAGE_BYTES,
+    });
+    targets.push({ rawTarget: ref.rawTarget, realPath: checked.path });
+    if (seen.has(checked.path)) continue;
+    seen.add(checked.path);
+    if (seen.size > MAX_EMBEDDED_IMAGES) {
+      throw new FeishuError({
+        type: 'validation',
+        subtype: 'too_many_images',
+        message: `单张卡片最多内嵌 ${MAX_EMBEDDED_IMAGES} 张本地图片；更多图片请分条发送或整理到云文档。`,
+      });
+    }
+    await assertSupportedImageMagic(checked.path);
+    realPaths.push(checked.path);
+  }
+  return { targets, realPaths };
+}
+
+async function uploadMessageImage(core, filePath, { identity, signal, errorSuffix = '' }) {
+  const uploaded = await core.client.call(
+    (sdk, opt) => sdk.im.v1.image.create({ data: { image_type: 'message', image: createReadStream(filePath) } }, opt),
+    { identity, signal },
+  );
+  const key = String(uploaded?.data?.image_key ?? uploaded?.image_key ?? '').trim();
+  if (!key) {
+    throw new FeishuError({ type: 'api', subtype: 'upload_failed', message: `上传图片失败，未返回 image_key${errorSuffix}` });
+  }
+  return key;
 }
 
 export function isAvatarAutoTurnSession(avatarSendTracker, session) {
@@ -384,7 +446,7 @@ export function createImTool({ core, harness = null, avatarSendTracker = null, a
         replyInThread: { type: 'boolean', description: 'send 时是否以话题形式回复。' },
         // Send options (all text replies strictly use Card JSON 2.0)
         format: { type: 'string', enum: ['card', 'image', 'file'], default: 'card', description: 'send 格式，默认 card。所有文字消息一律发送 Card 2.0（不支持纯文本 text，不静默降级 post）。本地图片/文件传 image / file。' },
-        content: { type: 'string', description: '卡片主正文 / 结论 Markdown（简短 1–3 句答复只传此项即可，无需加 title）。' },
+        content: { type: 'string', description: '卡片主正文 / 结论 Markdown（简短 1–3 句答复只传此项即可，无需加 title；支持 `![说明](img_...)` 或本地 PNG/JPEG/GIF/WebP 路径自动上传内嵌，单卡最多 5 张）。' },
         title: { type: 'string', description: '可选卡片短标题（结论卡、进度同步、对比卡、转交卡使用；简短答复建议留空）。' },
         subtitle: { type: 'string', description: '可选卡片副标题（简短摘要，需配合 title 使用）。' },
         tone: { type: 'string', enum: ['neutral', 'info', 'success', 'warning', 'danger'], description: '可选顶栏语义配色（neutral 灰 / info 蓝[默认] / success 绿 / warning 橙 / danger 红，需配合 title）。' },
@@ -426,7 +488,7 @@ export function createImTool({ core, harness = null, avatarSendTracker = null, a
         },
         footer: { type: 'string', description: '可选底部灰字备注或链接行（Markdown）。' },
         suggestedReply: { type: 'string', description: '可选建议回复正文（handover 时使用；管理员可在飞书私信转交卡中一键以你的身份发出）。' },
-        widthMode: { type: 'string', enum: ['default', 'compact'], description: '可选卡片宽度（default 最大 600px / compact 紧凑 400px；已全局禁用全宽 fill。不传时无表格且启用皮肤默认 compact，含表格或未启用皮肤默认 default）。' },
+        widthMode: { type: 'string', enum: ['default', 'compact'], description: '可选卡片宽度（default 最大 600px / compact 紧凑 400px；已全局禁用全宽 fill。不传时简短有皮消息默认 compact，含表格/内嵌图/代码块/长正文/折叠面板/≥4 字段或未启用皮肤自动切 default）。' },
         skin: { type: 'string', enum: [...CARD_SKIN_IDS], description: '可选卡片视觉皮肤覆盖（仅 format=card 生效；省略时跟随当前通道/分身会话配置，传 none 可临时关闭皮肤发素卡；compact 与 default 各使用独立 35px 高单张动态顶图，标题统一留在正文区）。' },
         filePath: { type: 'string', description: '本地图片/文件路径（send 且 format=image/file 时必填）。' },
         fileName: { type: 'string', description: '上传文件展示名称。' },
@@ -509,14 +571,17 @@ export function createImTool({ core, harness = null, avatarSendTracker = null, a
           }
         }
 
-        // Validate local readable file before target lookup / network preflight to fail fast with zero HTTP calls.
+        // Validate local readable file(s) before target lookup / network preflight to fail fast with zero HTTP calls.
         let checkedMedia = null;
+        let embeddedImages = { targets: [], realPaths: [] };
         if (format === 'image' || format === 'file') {
           checkedMedia = await assertReadableFile(args.filePath, {
             workspaceDir: env.cwd || null,
             sandboxMode: env.sandboxMode,
             maxBytes: format === 'image' ? MAX_IMAGE_BYTES : MAX_FILE_BYTES,
           });
+        } else if (format === 'card' && cardInput.content) {
+          embeddedImages = await prepareEmbeddedCardImages(cardInput.content, env);
         }
 
         let targetChatId = '';
@@ -539,12 +604,25 @@ export function createImTool({ core, harness = null, avatarSendTracker = null, a
           : NO_SKIN_ID;
         const needsSkinResolve = requestedSkinId !== NO_SKIN_ID && typeof core.skins?.resolveSkin === 'function';
 
-        // Guard BEFORE uploading media or card skin banners (never waste uploads on a suspended chat).
-        if ((checkedMedia || needsSkinResolve) && isAvatarAutoTurn && typeof avatarSendTracker?.guardAvatarOutbound === 'function') {
+        // Guard BEFORE uploading media, embedded card images, or skin banners (never waste uploads on a suspended chat).
+        if ((checkedMedia || embeddedImages.realPaths.length > 0 || needsSkinResolve) && isAvatarAutoTurn && typeof avatarSendTracker?.guardAvatarOutbound === 'function') {
           const preCheck = await avatarSendTracker.guardAvatarOutbound(session, { targetChatId, preflight: true });
           if (preCheck && preCheck.allowed === false) {
             return renderAvatarBlockedResult(preCheck, { action: 'send' }, '发送');
           }
+        }
+
+        // Upload deduplicated embedded card images outside `beginSelfSend` using `bot` (`im:resource`).
+        if (embeddedImages.realPaths.length > 0) {
+          const pairs = await Promise.all(embeddedImages.realPaths.map(async (realPath) => [
+            realPath,
+            await uploadMessageImage(core, realPath, { identity: 'bot', signal: env.signal, errorSuffix: `: ${basename(realPath)}` }),
+          ]));
+          const pathToKey = new Map(pairs);
+          const targetToKey = new Map(embeddedImages.targets.map(({ rawTarget, realPath }) => [rawTarget, pathToKey.get(realPath)]));
+          cardInput = { ...cardInput, content: replaceLocalMarkdownImages(cardInput.content, targetToKey) };
+          baseCard = buildStructuredCard(cardInput);
+          payloadContent = baseCard.contentJson;
         }
 
         // Resolve optional card skin banner outside `beginSelfSend`; falls back cleanly to plain card on error/abort/overflow.
@@ -557,12 +635,7 @@ export function createImTool({ core, harness = null, avatarSendTracker = null, a
 
         // Upload media outside `beginSelfSend` so poller is not blinded during slow uploads.
         if (format === 'image') {
-          const uploaded = await core.client.call(
-            (sdk, opt) => sdk.im.v1.image.create({ data: { image_type: 'message', image: createReadStream(checkedMedia.path) } }, opt),
-            { identity, signal: env.signal },
-          );
-          uploadedImageKey = uploaded?.data?.image_key ?? uploaded?.image_key ?? '';
-          if (!uploadedImageKey) throw new FeishuError({ type: 'api', subtype: 'upload_failed', message: '上传图片失败，未返回 image_key' });
+          uploadedImageKey = await uploadMessageImage(core, checkedMedia.path, { identity, signal: env.signal });
           msgType = 'image';
           payloadContent = JSON.stringify({ image_key: uploadedImageKey });
         } else if (format === 'file') {

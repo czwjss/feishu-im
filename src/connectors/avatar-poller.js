@@ -1291,9 +1291,10 @@ export class UserAvatarPoller {
     );
     if (p2pEntries.length === 0) return;
 
+    const hasChatOverride = (chatId) => Boolean(cfg.chatWorkers?.[chatId]) || Object.hasOwn(cfg.chatSkins ?? {}, chatId);
     const toDelete = new Set();
     for (const st of p2pEntries) {
-      const hasOverride = Boolean(cfg.chatWorkers?.[st.chatId]) || Object.hasOwn(cfg.chatSkins ?? {}, st.chatId);
+      const hasOverride = hasChatOverride(st.chatId);
       // Immediately drop quarantined bot/self P2P entries (even if previously suspended) when they have no Worker session.
       if (this.#botP2pCache.has(st.chatId) && !st.sessionId && st.pending.length === 0 && !hasOverride) {
         toDelete.add(st.chatId);
@@ -1316,8 +1317,7 @@ export class UserAvatarPoller {
     if (remaining.length > MAX_P2P_STATE_ENTRIES) {
       remaining.sort((a, b) => p2pLastTouchMs(b) - p2pLastTouchMs(a));
       for (const st of remaining.slice(MAX_P2P_STATE_ENTRIES)) {
-        const hasOverride = Boolean(cfg.chatWorkers?.[st.chatId]) || Object.hasOwn(cfg.chatSkins ?? {}, st.chatId);
-        if (!isProtectedSuspend(st) && !activeP2pIds.has(st.chatId) && st.pending.length === 0 && !hasOverride) {
+        if (!isProtectedSuspend(st) && !activeP2pIds.has(st.chatId) && st.pending.length === 0 && !hasChatOverride(st.chatId)) {
           toDelete.add(st.chatId);
         }
       }

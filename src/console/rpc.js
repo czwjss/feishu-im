@@ -32,10 +32,6 @@ import {
   normalizeCardSkinId,
   SKIN_PREVIEW_PATH,
 } from '../core/card-skins.js';
-
-function readCardsConfig(core) {
-  return { defaultSkin: normalizeCardSkinId(core?.configStore?.cards?.defaultSkin) };
-}
 import { CONTROL_SESSION_TITLE } from '../connectors/control-preset.js';
 import {
   extractRawSessionTitle,
@@ -51,6 +47,10 @@ export const RPC_ENDPOINT = 'feishu-im';
 export const RPC_PATH = `/api/${RPC_ENDPOINT}`;
 export const EVENTS_PATH = `${RPC_PATH}/events`;
 export { SKIN_PREVIEW_PATH };
+
+function readCardsConfig(core) {
+  return { defaultSkin: normalizeCardSkinId(core?.configStore?.cards?.defaultSkin) };
+}
 
 export const RPC_METHODS = Object.freeze({
   CONSOLE_SNAPSHOT: 'console.snapshot',
@@ -945,12 +945,6 @@ export function createControlService({
     return avatar.updateConfig(patch);
   };
 
-  const avatarUpdateChatSkin = async (chatId, skin) => {
-    const avatar = requireAvatar();
-    const normalized = assertValidCardSkinId(skin, { allowInherit: true, fieldName: 'skin' });
-    return avatar.updateChatSkin(chatId, normalized);
-  };
-
   const avatarUpdateChatWorker = async (chatId, worker) => {
     const avatar = requireAvatar();
     const nextWorker = worker && typeof worker === 'object' ? { ...worker } : null;
@@ -1037,7 +1031,7 @@ export function createControlService({
     avatarUpdateGroup: async (chatId, patch = {}) => requireAvatar().updateGroup(chatId, patch),
     avatarRemoveGroup: async (chatId) => requireAvatar().removeGroup(chatId),
     avatarUpdateChatWorker,
-    avatarUpdateChatSkin,
+    avatarUpdateChatSkin: async (chatId, skin) => requireAvatar().updateChatSkin(chatId, skin),
   };
 }
 

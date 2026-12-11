@@ -599,10 +599,7 @@ export function skinLabel(skins, skinId) {
   return hit?.name || skinId;
 }
 
-/**
- * Visual miniature-card radio selector backed by `/api/feishu-im/skin-preview?id=...`.
- * Supports light/dark live preview toggle, roving keyboard focus, and wireframe fallback on load error.
- */
+/** Visual miniature-card radio selector backed by `/api/feishu-im/skin-preview?id=...`. */
 export function SkinPicker({
   skins = [],
   value = 'none',

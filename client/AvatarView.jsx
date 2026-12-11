@@ -41,6 +41,22 @@ const GROUP_MODE_OPTIONS = [
   { value: 'all', label: '全部消息' },
 ];
 
+const parseKeywordsInput = (raw) => String(raw ?? '').split(/[,，\s]+/).map((s) => s.trim()).filter(Boolean);
+
+const sameStringList = (a = [], b = []) => a.length === b.length && a.every((v, i) => v === b[i]);
+
+const groupToDraft = (chat) => ({
+  mode: chat?.mode || 'mention',
+  keywordsText: (chat?.keywords ?? []).join(', '),
+  replyToBots: chat?.replyToBots === true,
+});
+
+const formatGroupRuleChip = (chat) => {
+  const base = GROUP_MODE_OPTIONS.find((o) => o.value === chat?.mode)?.label ?? '仅 @我';
+  const count = chat?.mode === 'keyword' && (chat?.keywords?.length ?? 0) > 0 ? ` (${chat.keywords.length})` : '';
+  return `${base}${count}${chat?.replyToBots === true ? ' · 含机器人' : ''}`;
+};
+
 const isSuspendedChat = (c) => c?.suspended === true;
 
 function sameWorkerOverride(a, b) {
@@ -93,7 +109,7 @@ export function AvatarView({ connection, snapshot, openSession, onRefresh, onPat
   const [showAddGroup, setShowAddGroup] = React.useState(false);
   const [groupQuery, setGroupQuery] = React.useState('');
   const [candidates, setCandidates] = React.useState([]);
-  const [kwDrafts, setKwDrafts] = React.useState({});
+  const [groupDrafts, setGroupDrafts] = React.useState({});
   const [openWorkerId, setOpenWorkerId] = React.useState(null);
   const [workerDrafts, setWorkerDrafts] = React.useState({});
   const [skinDrafts, setSkinDrafts] = React.useState({});
@@ -204,6 +220,12 @@ export function AvatarView({ connection, snapshot, openSession, onRefresh, onPat
       setOpenWorkerId(null);
       return;
     }
+    if (chat.chatType === 'group') {
+      setGroupDrafts((prev) => ({
+        ...prev,
+        [chat.chatId]: groupToDraft(chat),
+      }));
+    }
     setWorkerDrafts((prev) => ({
       ...prev,
       [chat.chatId]: workerToDraft(chat.worker),
@@ -213,6 +235,13 @@ export function AvatarView({ connection, snapshot, openSession, onRefresh, onPat
       [chat.chatId]: chat.skin ?? null,
     }));
     setOpenWorkerId(chat.chatId);
+  };
+
+  const updateGroupDraft = (chatId, patch) => {
+    setGroupDrafts((prev) => ({
+      ...prev,
+      [chatId]: { ...(prev[chatId] ?? groupToDraft(null)), ...patch },
+    }));
   };
 
   const updateChatWorkerDraft = (chatId, key, val) => {
@@ -227,16 +256,16 @@ export function AvatarView({ connection, snapshot, openSession, onRefresh, onPat
 
   const renderChatCard = (c) => {
     const isGroup = c.chatType === 'group';
-    const kwVal = kwDrafts[c.chatId] ?? (c.keywords ?? []).join(', ');
-    const kwDirty = isGroup && c.mode === 'keyword' && kwVal !== (c.keywords ?? []).join(', ');
     const overrideCount = countWorkerOverrides(c.worker);
     const hasSkinOverride = typeof c.skin === 'string' && c.skin.length > 0;
     const totalOverrideCount = overrideCount + (hasSkinOverride ? 1 : 0);
     const workerSummary = [
+      isGroup ? `触发：${formatGroupRuleChip(c)}` : '',
       summarizeWorkerOverrides(c.worker, catalogs).join(' · '),
       hasSkinOverride ? `皮肤：${skinLabel(skins, c.skin)}` : '',
     ].filter(Boolean).join(' · ');
     const expanded = openWorkerId === c.chatId;
+    const groupDraft = groupDrafts[c.chatId] ?? groupToDraft(c);
     const draft = workerDrafts[c.chatId] ?? workerToDraft(c.worker);
     const skinDraft = Object.hasOwn(skinDrafts, c.chatId) ? skinDrafts[c.chatId] : (c.skin ?? null);
     const suspended = c.suspended === true;
@@ -270,6 +299,14 @@ export function AvatarView({ connection, snapshot, openSession, onRefresh, onPat
           {!suspended && c.pendingCount > 0 && (
             <span className="fim-chip fim-chip-sm" data-tone="brand">
               待派发 {c.pendingCount}{c.retryCount > 0 ? ` · 重试 ${c.retryCount}` : ''}
+            </span>
+          )}
+          {isGroup && (
+            <span
+              className="fim-chip fim-chip-sm"
+              title={c.mode === 'keyword' && c.keywords?.length ? `关键词：${c.keywords.join(', ')}` : '在「设置」中调整群触发模式与机器人消息开关'}
+            >
+              {formatGroupRuleChip(c)}
             </span>
           )}
           {hasSkinOverride && (
@@ -357,79 +394,47 @@ export function AvatarView({ connection, snapshot, openSession, onRefresh, onPat
 
         {c.lastError && <div className="fim-chat-error">{c.lastError}</div>}
 
-        {isGroup && (
-          <div className="fim-chat-controls">
-            <div className="fim-row" style={{ gap: 10, flex: 1 }}>
-              <Select
-                size="sm"
-                style={{ width: 112 }}
-                value={c.mode}
-                options={GROUP_MODE_OPTIONS}
-                searchable={false}
-                ariaLabel="触发模式"
-                onChange={(val) => run(`mode:${c.chatId}`, async () => {
-                  const res = await callRpc(connection, 'avatar.manage', {
-                    action: 'update_group',
-                    chatId: c.chatId,
-                    mode: val,
-                  });
-                  await patchAvatarFromRes(res);
-                })}
-              />
-              {c.mode === 'keyword' && (
-                <div className="fim-row" style={{ gap: 5, flex: 1, minWidth: 180, maxWidth: 320, flexWrap: 'nowrap' }}>
-                  <input
-                    className="fim-input fim-input-sm"
-                    placeholder="触发关键词，逗号分隔"
-                    value={kwVal}
-                    onChange={(e) => setKwDrafts((p) => ({ ...p, [c.chatId]: e.target.value }))}
-                  />
-                  {kwDirty && (
-                    <button
-                      type="button"
-                      className="fim-btn fim-btn-sm fim-btn-primary"
-                      disabled={isBusy(`kw:${c.chatId}`)}
-                      onClick={() => run(`kw:${c.chatId}`, async () => {
-                        const keywords = kwVal.split(/[,，\s]+/).map((s) => s.trim()).filter(Boolean);
-                        const res = await callRpc(connection, 'avatar.manage', {
-                          action: 'update_group',
-                          chatId: c.chatId,
-                          keywords,
-                        });
-                        await patchAvatarFromRes(res);
-                        setKwDrafts((prev) => {
-                          if (!Object.hasOwn(prev, c.chatId)) return prev;
-                          const next = { ...prev };
-                          delete next[c.chatId];
-                          return next;
-                        });
-                        onNotify('ok', '关键词已更新');
-                      })}
-                    >
-                      存
-                    </button>
-                  )}
-                </div>
-              )}
-              <Switch
-                size="sm"
-                checked={c.replyToBots === true}
-                label={<span style={{ fontSize: 12 }}>含机器人</span>}
-                onChange={(checked) => run(`bot:${c.chatId}`, async () => {
-                  const res = await callRpc(connection, 'avatar.manage', {
-                    action: 'update_group',
-                    chatId: c.chatId,
-                    replyToBots: checked,
-                  });
-                  await patchAvatarFromRes(res);
-                })}
-              />
-            </div>
-          </div>
-        )}
-
         {expanded && (
           <div className="fim-chat-worker-box">
+            {isGroup && (
+              <>
+                <div className="fim-stack" style={{ gap: 8 }}>
+                  <span className="fim-section-label">
+                    <span>群触发规则</span>
+                  </span>
+                  <div className="fim-row" style={{ gap: 10 }}>
+                    <Select
+                      size="sm"
+                      style={{ width: 120 }}
+                      value={groupDraft.mode}
+                      options={GROUP_MODE_OPTIONS}
+                      searchable={false}
+                      disabled={isBusy(`cworker:${c.chatId}`)}
+                      ariaLabel="触发模式"
+                      onChange={(val) => updateGroupDraft(c.chatId, { mode: val })}
+                    />
+                    {groupDraft.mode === 'keyword' && (
+                      <input
+                        className="fim-input fim-input-sm"
+                        style={{ flex: 1, minWidth: 180, maxWidth: 340 }}
+                        placeholder="触发关键词，逗号分隔"
+                        value={groupDraft.keywordsText}
+                        disabled={isBusy(`cworker:${c.chatId}`)}
+                        onChange={(e) => updateGroupDraft(c.chatId, { keywordsText: e.target.value })}
+                      />
+                    )}
+                    <Switch
+                      size="sm"
+                      checked={groupDraft.replyToBots}
+                      disabled={isBusy(`cworker:${c.chatId}`)}
+                      label={<span style={{ fontSize: 12 }}>含机器人</span>}
+                      onChange={(checked) => updateGroupDraft(c.chatId, { replyToBots: checked })}
+                    />
+                  </div>
+                </div>
+                <div className="fim-divider" />
+              </>
+            )}
             <div className="fim-between">
               <span className="fim-section-label">
                 <Icon name="sliders" size={12} />
@@ -504,16 +509,30 @@ export function AvatarView({ connection, snapshot, openSession, onRefresh, onPat
                 className="fim-btn fim-btn-sm fim-btn-primary"
                 disabled={isBusy(`cworker:${c.chatId}`)}
                 onClick={() => run(`cworker:${c.chatId}`, async () => {
+                  const nextKeywords = isGroup ? parseKeywordsInput(groupDraft.keywordsText) : [];
+                  const modeChanged = isGroup && groupDraft.mode !== (c.mode || 'mention');
+                  const kwChanged = isGroup && groupDraft.mode === 'keyword' && !sameStringList(nextKeywords, c.keywords ?? []);
+                  const botsChanged = isGroup && groupDraft.replyToBots !== (c.replyToBots === true);
+                  const groupChanged = modeChanged || kwChanged || botsChanged;
                   const nextWorker = draftToWorkerPayload(draft);
                   const prevWorker = draftToWorkerPayload(workerToDraft(c.worker));
                   const workerChanged = !sameWorkerOverride(nextWorker, prevWorker);
                   const skinChanged = skinDraft !== (c.skin ?? null);
-                  if (!workerChanged && !skinChanged) {
+                  if (!groupChanged && !workerChanged && !skinChanged) {
                     setOpenWorkerId(null);
                     return;
                   }
                   let lastRes = null;
                   try {
+                    if (groupChanged) {
+                      lastRes = await callRpc(connection, 'avatar.manage', {
+                        action: 'update_group',
+                        chatId: c.chatId,
+                        ...(modeChanged ? { mode: groupDraft.mode } : {}),
+                        ...(kwChanged ? { keywords: nextKeywords } : {}),
+                        ...(botsChanged ? { replyToBots: groupDraft.replyToBots } : {}),
+                      });
+                    }
                     if (workerChanged) {
                       lastRes = await callRpc(connection, 'avatar.manage', {
                         action: 'chat_worker',

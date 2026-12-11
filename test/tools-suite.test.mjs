@@ -670,7 +670,7 @@ test('feishu_im: messaging, media, idempotency, and outbound guards', async () =
     }, ctx);
     const nestedCard = JSON.parse(lastCreate.data.content);
     assert.ok(
-      nestedCard.body.elements[0].columns[0].elements[0].content.includes('通知 <at user_id="ou_7">李四</at> [图片: x]'),
+      nestedCard.body.elements[0].columns[0].elements[0].elements[0].content.includes('通知 <at user_id="ou_7">李四</at> [图片: x]'),
     );
     assert.equal(
       nestedCard.body.elements[1].elements[0].content,

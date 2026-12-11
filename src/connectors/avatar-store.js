@@ -12,7 +12,7 @@
  * critical sections so concurrent operations never clobber each other's state.
  */
 import { assertNonControlPreset, JsonStore } from '../core/store.js';
-import { assertValidCardSkinId, isValidCardSkinId, NO_SKIN_ID, normalizeCardSkinId } from '../core/card-skins.js';
+import { assertValidCardSkinId, NO_SKIN_ID, normalizeCardSkinId } from '../core/card-skins.js';
 import { normalizeWorkerDefaults, normalizeWorkerOverride } from './worker-session.js';
 
 export const AVATAR_DEFAULT_POLL_MS = 15_000;
@@ -103,8 +103,8 @@ function normalizeConfig(raw) {
   if (s.chatSkins && typeof s.chatSkins === 'object') {
     for (const [id, entry] of Object.entries(s.chatSkins)) {
       const cleanId = cleanStr(id);
-      if (!cleanId || !isValidCardSkinId(entry)) continue;
-      chatSkins[cleanId] = normalizeCardSkinId(entry);
+      const skinId = normalizeCardSkinId(entry, '');
+      if (cleanId && skinId) chatSkins[cleanId] = skinId;
     }
   }
   return Object.freeze({
