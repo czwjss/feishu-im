@@ -1118,16 +1118,16 @@ test('avatar takeover: suspends monitoring, clears pending, blocks auto replies,
     await env.poller.pollOnce({ forceAll: true });
     assert.equal(liveMessagePolls, pollsBefore, 'suspended chat must not issue any message fetch calls');
 
-    // 4. Resume by sessionId (simulating DSH session window action) -> anchors cursor & resumedAt to latest
-    //    Feishu server message (`om_col_before_resume` at clock - 200) and records `pendingContextSync`,
-    //    so messages created before/at resume never replay or re-suspend!
+    // 4. Resume by sessionId (simulating DSH session window action) -> anchors cursor & resumedAt right after
+    //    the Owner's latest message (`om_owner_before_resume` at clock - 500) and records `pendingContextSync`,
+    //    so the Owner's message never re-suspends while trailing peer messages are caught up on the next poll.
     await env.poller.resumeChat({ sessionId: liveSid });
     assert.equal(env.store.isChatSuspended('oc_p2p_live'), false);
-    assert.equal(env.store.state.chats.oc_p2p_live.resumedAt, clock - 200);
+    assert.equal(env.store.state.chats.oc_p2p_live.resumedAt, clock - 500);
     assert.deepEqual(env.store.state.chats.oc_p2p_live.pendingContextSync, {
       reason: 'resume',
       fromMs: 1_700_000_010_000,
-      toMs: clock - 200,
+      toMs: clock - 500,
     });
     liveMessages = [
       ...preResumeMsgs,
@@ -1141,8 +1141,11 @@ test('avatar takeover: suspends monitoring, clears pending, blocks auto replies,
     ];
     const afterResume = await env.poller.pollOnce({ forceAll: true });
     assert.equal(env.store.isChatSuspended('oc_p2p_live'), false, 'owner message before resume must NOT re-suspend');
-    assert.equal(afterResume.queuedMessages, 1, 'only messages created at/after resume should be queued');
-    assert.deepEqual(env.store.state.chats.oc_p2p_live.pending.map((m) => m.messageId), ['om_col_after_resume']);
+    assert.equal(afterResume.queuedMessages, 2, 'peer messages after owner last reply should be caught up');
+    assert.deepEqual(
+      env.store.state.chats.oc_p2p_live.pending.map((m) => m.messageId),
+      ['om_col_before_resume', 'om_col_after_resume'],
+    );
 
     // 5. Turning directEnabled=false clears P2P pending and resume() must NOT re-schedule P2P
     await env.poller.updateConfig({ directEnabled: false });
@@ -1377,7 +1380,7 @@ test('avatar resume & suspend reasons: owner_takeover/manual unification, legacy
     releasePoll();
     await Promise.all([pollPromise, resumePromise]);
     assert.equal(env.store.isChatSuspended('oc_race'), false, 'resumeChat must win after locked poll finishes');
-    assert.equal(descCalls[0].page_size, 1);
+    assert.equal(descCalls[0].page_size, 50);
 
     // 2. Direct resumedAt bump mid-HTTP-await -> #pollChat recomputes effectiveFloor after await
     holdFirstAsc = true;
@@ -1407,15 +1410,15 @@ test('avatar resume & suspend reasons: owner_takeover/manual unification, legacy
       message_id: 'om_srv_anchor_fast',
       create_time: String(serverT + 500),
       msg_type: 'text',
-      deleted: true, // even deleted messages carry authoritative server create_time
+      deleted: true, // deleted Owner messages are ignored so anchor keeps prior serverT rather than skewed local clock
       sender: { id: 'ou_owner', sender_type: 'user' },
       body: { content: '{}' },
     };
     await env.poller.resumeChat('oc_race');
-    assert.equal(env.store.state.chats.oc_race.resumedAt, serverT + 500);
-    // Manual suspend local clock (serverT+5000) > server anchor (serverT+500): fromMs clamped cleanly
+    assert.equal(env.store.state.chats.oc_race.resumedAt, serverT);
+    // Manual suspend local clock (serverT+5000) > anchor (serverT): fromMs clamped cleanly
     assert.equal(env.store.state.chats.oc_race.pendingContextSync.fromMs, serverT);
-    assert.equal(env.store.state.chats.oc_race.pendingContextSync.toMs, serverT + 500);
+    assert.equal(env.store.state.chats.oc_race.pendingContextSync.toMs, serverT);
     ascItems = [
       latestServerItem,
       {
@@ -1447,10 +1450,19 @@ test('avatar resume & suspend reasons: owner_takeover/manual unification, legacy
     await env.poller.pollOnce({ forceAll: true });
     assert.equal(env.store.isChatSuspended('oc_race'), false, 'slow local clock must not re-suspend on anchored owner msg');
 
-    // 5. Fallback to local now when chat history returns empty, and preservePending option (P2-4)
+    // 5. Empty history preserves existing server cursor (only falls back to local now when no baseline cursor exists), plus preservePending
     clock = 1_700_000_100_000;
     latestServerItem = null;
     await env.store.updateChatState('oc_race', () => ({
+      suspendedAt: clock - 1_000,
+      suspendReason: 'manual',
+    }));
+    await env.poller.resumeChat('oc_race');
+    assert.equal(env.store.state.chats.oc_race.resumedAt, srvLate);
+    await env.store.updateChatState('oc_race', () => ({
+      cursorMs: 0,
+      resumedAt: null,
+      ownerSpokeAt: null,
       suspendedAt: clock - 1_000,
       suspendReason: 'manual',
     }));
@@ -2139,13 +2151,14 @@ test('avatar auto-resume: default 10m window, active chat slides deadline, quiet
     assert.equal(env.store.isChatSuspended('oc_man'), false);
     assert.equal(env.store.state.chats.oc_man.pendingContextSync?.reason, 'resume');
 
-    // Advance 10m past slid timestamp -> oc_tk auto-resumes and preserves original takeover timestamp in pendingContextSync.fromMs
+    // Advance 10m past slid timestamp -> oc_tk auto-resumes anchored at owner's last message so peer's mid-suspend msg is caught up
     clock = activeMsgMs + 10 * MIN;
     const second = await env.poller.autoResumeExpired();
     assert.deepEqual(second, { resumedCount: 1, extendedCount: 0 });
     assert.equal(env.store.isChatSuspended('oc_tk'), false);
-    assert.equal(env.store.state.chats.oc_tk.resumedAt, activeMsgMs);
+    assert.equal(env.store.state.chats.oc_tk.resumedAt, 1_700_000_000_000);
     assert.equal(env.store.state.chats.oc_tk.pendingContextSync.fromMs, 1_700_000_000_000);
+    assert.equal(env.store.state.chats.oc_tk.pendingContextSync.toMs, 1_700_000_000_000);
     assert.equal(events.at(-1).type, 'resumed');
     assert.equal(events.at(-1).reason, 'auto_resume');
 
@@ -2326,11 +2339,11 @@ test('avatar optimization: monotonic prefix early-stop (P2P + groups + proven-qu
     assert.equal(r1.polledChats, 12);
 
     // Cycle 2 (idle, unchanged order): early-stops after K=2 on P2P, K=2 on ordered groups, plus 1 unlisted group = 5
-    // Also place suspended oc_p6 behind K=2 boundary (headMs <= clock - 12m): auto-resumes with 0 ByCreateTimeDesc calls!
+    // Also place suspended oc_p6 behind K=2 boundary (boundMs === clock - 12m <= cursorMs): auto-resumes with 0 ByCreateTimeDesc calls!
     await env.store.updateChatState('oc_p6', () => ({
       chatType: 'p2p',
-      cursorMs: clock - 15 * MIN,
-      suspendedAt: clock - 15 * MIN,
+      cursorMs: clock - 12 * MIN,
+      suspendedAt: clock - 12 * MIN,
       suspendReason: 'owner_takeover',
     }));
     polledInCycle.length = 0;
@@ -2605,5 +2618,164 @@ test('avatar poller & service regressions: headOnly owner takeover, truncated pr
   } finally {
     poller.dispose();
     await rm(dir, { recursive: true, force: true });
+  }
+});
+
+test('avatar resume catch-up: anchors after latest owner reply across manual, bulk, auto-resume, same-batch takeover, same-ms tie, early-stop bypass, and 3x50 truncation', async () => {
+  const MIN = 60_000;
+  let clock = 1_700_000_000_000;
+  const groupOrder = ['oc_g_top1', 'oc_g_top2', 'oc_g_catch'];
+  const msgsByChat = new Map();
+  let descPagesForTrunc = [];
+  const env = await setupAvatarEnv({
+    nowFn: () => clock,
+    requestImpl: async (req) => {
+      if (req.path === '/open-apis/im/v1/chats' && req.params?.types === 'group') {
+        return { data: { items: groupOrder.map((chat_id) => ({ chat_id, name: chat_id, chat_status: 'normal' })) } };
+      }
+      if (req.path === '/open-apis/im/v1/messages') {
+        const cid = req.params.container_id;
+        if (cid === 'oc_g_trunc' && req.params.sort_type === 'ByCreateTimeDesc') {
+          const idx = Number(req.params.page_token || '0');
+          const items = descPagesForTrunc[idx] ?? [];
+          const hasMore = idx + 1 < descPagesForTrunc.length;
+          return { data: { items, has_more: hasMore, ...(hasMore ? { page_token: String(idx + 1) } : {}) } };
+        }
+        const startMs = Number(req.params.start_time || '0') * 1000;
+        const list = (msgsByChat.get(cid) ?? []).filter((m) => Number(m.create_time) >= startMs);
+        list.sort((a, b) => (
+          req.params.sort_type === 'ByCreateTimeDesc'
+            ? Number(b.create_time) - Number(a.create_time)
+            : Number(a.create_time) - Number(b.create_time)
+        ));
+        return { data: { items: list, has_more: false } };
+      }
+      return { data: { items: [] } };
+    },
+  });
+
+  const mentionMsg = (id, ms, text, senderId = 'ou_col') => ({
+    message_id: id,
+    create_time: String(ms),
+    msg_type: 'text',
+    sender: { id: senderId, sender_type: 'user', sender_name: senderId === 'ou_owner' ? '张明' : '同事' },
+    mentions: [{ key: '@_user_1', id: { open_id: 'ou_owner' }, name: '张明' }],
+    body: { content: JSON.stringify({ text: `@_user_1 ${text}` }) },
+  });
+  const plainMsg = (id, ms, text, senderId = 'ou_col') => ({
+    message_id: id,
+    create_time: String(ms),
+    msg_type: 'text',
+    sender: { id: senderId, sender_type: 'user', sender_name: senderId === 'ou_owner' ? '张明' : '同事' },
+    body: { content: JSON.stringify({ text }) },
+  });
+
+  try {
+    await env.poller.addGroup({ chatId: 'oc_g_top1', title: 'top1', mode: 'mention' });
+    await env.poller.addGroup({ chatId: 'oc_g_top2', title: 'top2', mode: 'mention' });
+    await env.poller.addGroup({ chatId: 'oc_g_catch', title: 'catch', mode: 'mention' });
+    await env.poller.updateConfig({ enabled: true, directEnabled: false, excludeMuted: false, autoResumeAfterMs: 10 * MIN });
+
+    // Seed baseline order & headSigs so K=2 early-stop is active on oc_g_top1 + oc_g_top2.
+    await env.store.updateChatState('oc_g_top1', () => ({ chatType: 'group', cursorMs: clock - 12 * MIN, cursorIds: ['om_t1'], recentIds: ['om_t1'] }));
+    await env.store.updateChatState('oc_g_top2', () => ({ chatType: 'group', cursorMs: clock - 12 * MIN, cursorIds: ['om_t2'], recentIds: ['om_t2'] }));
+    await env.poller.pollOnce();
+
+    // 1. Same-batch owner takeover leaves trailing peer mention unrecorded; manual resume bypasses K=2 early-stop and filters by mention mode.
+    msgsByChat.set('oc_g_catch', [
+      plainMsg('om_own_1', clock + 1_000, '我来处理', 'ou_owner'),
+      plainMsg('om_chatter_1', clock + 2_000, '收到'),
+      mentionMsg('om_mention_1', clock + 3_000, '帮我再确认下'),
+    ]);
+    await env.poller.pollOnce({ forceAll: true });
+    assert.equal(env.store.isChatSuspended('oc_g_catch'), true);
+    assert.equal(env.store.state.chats.oc_g_catch.cursorMs, clock + 1_000);
+    assert.equal(env.store.state.chats.oc_g_catch.recentIds.includes('om_mention_1'), false);
+
+    // Owner posts a second reply mid-suspend; only mentions after om_own_2 (not om_mention_1) are caught up.
+    msgsByChat.get('oc_g_catch').push(
+      plainMsg('om_own_2', clock + 4_000, '补充一句', 'ou_owner'),
+      plainMsg('om_chatter_2', clock + 5_000, '路过闲聊'),
+      mentionMsg('om_mention_2', clock + 6_000, '那线上版本呢'),
+    );
+    await env.poller.resumeChat('oc_g_catch');
+    assert.equal(env.store.state.chats.oc_g_catch.resumedAt, clock + 4_000);
+    // Regular pollOnce (NOT forceAll): must still bypass K=2 early-stop to poll oc_g_catch once.
+    const rManual = await env.poller.pollOnce();
+    assert.equal(env.store.isChatSuspended('oc_g_catch'), false);
+    assert.equal(rManual.queuedMessages, 1);
+    assert.deepEqual(env.store.state.chats.oc_g_catch.pending.map((m) => m.messageId), ['om_mention_2']);
+
+    // 2. Same-millisecond tie between owner reply and peer mention keeps only owner ID in cursorIds.
+    const tieMs = clock + 10_000;
+    await env.store.updateChatState('oc_g_catch', () => ({ pending: [], firstPendingAt: null }));
+    await env.poller.suspendChat('oc_g_catch');
+    msgsByChat.get('oc_g_catch').push(
+      plainMsg('om_own_tie', tieMs, '同毫秒回复', 'ou_owner'),
+      mentionMsg('om_col_tie', tieMs, '同毫秒追问'),
+    );
+    await env.poller.resumeChat('oc_g_catch');
+    assert.equal(env.store.state.chats.oc_g_catch.resumedAt, tieMs);
+    assert.deepEqual(env.store.state.chats.oc_g_catch.cursorIds, ['om_own_tie']);
+    await env.poller.pollOnce();
+    assert.deepEqual(env.store.state.chats.oc_g_catch.pending.map((m) => m.messageId), ['om_col_tie']);
+
+    // 3. Manual suspend without new owner message keeps prior cursorMs (catches up only messages sent after pause, not already-processed ones).
+    await env.store.updateChatState('oc_g_catch', () => ({ pending: [], firstPendingAt: null }));
+    await env.poller.suspendChat('oc_g_catch');
+    msgsByChat.get('oc_g_catch').push(mentionMsg('om_during_manual', clock + 12_000, '挂起期间来信'));
+    await env.poller.resumeAllSuspended();
+    assert.equal(env.store.state.chats.oc_g_catch.resumedAt, tieMs);
+    await env.poller.pollOnce();
+    assert.deepEqual(env.store.state.chats.oc_g_catch.pending.map((m) => m.messageId), ['om_during_manual']);
+
+    // 4. Auto-resume with boundMs > cursorMs probes server, anchors at owner's last reply, and bypasses early-stop on the next cycle.
+    const autoBase = clock + 20_000;
+    await env.store.updateChatState('oc_g_top1', () => ({ chatType: 'group', cursorMs: autoBase + 5 * MIN, cursorIds: ['om_t1b'], recentIds: ['om_t1b'] }));
+    await env.store.updateChatState('oc_g_top2', () => ({ chatType: 'group', cursorMs: autoBase + 5 * MIN, cursorIds: ['om_t2b'], recentIds: ['om_t2b'] }));
+    await env.store.updateChatState('oc_g_catch', () => ({
+      cursorMs: autoBase,
+      cursorIds: ['om_own_auto'],
+      recentIds: ['om_own_auto'],
+      resumedAt: autoBase,
+      ownerSpokeAt: autoBase,
+      suspendedAt: autoBase,
+      suspendReason: AVATAR_SUSPEND_REASONS.OWNER_TAKEOVER,
+      pending: [],
+      firstPendingAt: null,
+    }));
+    msgsByChat.set('oc_g_catch', [
+      plainMsg('om_own_auto', autoBase, '先这样', 'ou_owner'),
+      mentionMsg('om_auto_follow', autoBase + 2 * MIN, '还有个问题'),
+    ]);
+    clock = autoBase + 16 * MIN;
+    await env.poller.pollOnce(); // establishes headSigs for top1/top2 and auto-resumes oc_g_catch
+    assert.equal(env.store.isChatSuspended('oc_g_catch'), false);
+    assert.equal(env.store.state.chats.oc_g_catch.resumedAt, autoBase);
+    const rAutoCatch = await env.poller.pollOnce();
+    assert.equal(rAutoCatch.queuedMessages, 1);
+    assert.deepEqual(env.store.state.chats.oc_g_catch.pending.map((m) => m.messageId), ['om_auto_follow']);
+
+    // 5. Truncated 3x50 scan with no owner message bounds anchor to oldestScannedMs + 1.
+    await env.poller.addGroup({ chatId: 'oc_g_trunc', title: 'trunc', mode: 'mention' });
+    const truncStart = clock - 500_000;
+    await env.store.updateChatState('oc_g_trunc', () => ({
+      cursorMs: truncStart,
+      resumedAt: truncStart,
+      ownerSpokeAt: truncStart,
+      suspendedAt: truncStart,
+      suspendReason: AVATAR_SUSPEND_REASONS.OWNER_TAKEOVER,
+    }));
+    const makePage = (offset) => Array.from({ length: 50 }, (_, i) => {
+      const seq = 200 - (offset + i);
+      return plainMsg(`om_tr_${seq}`, truncStart + seq * 1_000, `msg ${seq}`);
+    });
+    descPagesForTrunc = [makePage(0), makePage(50), makePage(100), makePage(150)];
+    await env.poller.resumeChat('oc_g_trunc');
+    // Oldest scanned item across 3 pages is seq = 51 -> anchorMs = truncStart + 51_000 + 1.
+    assert.equal(env.store.state.chats.oc_g_trunc.resumedAt, truncStart + 51_001);
+    assert.deepEqual(env.store.state.chats.oc_g_trunc.cursorIds, []);
+  } finally {
+    await env.cleanup();
   }
 });

@@ -191,6 +191,7 @@ export class UserAvatarPoller {
   #parentSenderCache = new Map(); // messageId -> senderOpenId
   #prevOrder = new Map();         // 'p2p' | 'group' -> chatId[] from last clean cycle
   #headSigs = new Map();          // chatId -> { ms, idsKey } from latest successful poll
+  #forcePollIds = new Set();      // resumed chats with trailing messages that must bypass early-stop once
   #lastFullSweepAt = 0;
   #lastActivitySignalAt = 0;
   #pollConcurrency = POLL_CONCURRENCY_BASE;
@@ -238,7 +239,12 @@ export class UserAvatarPoller {
       recordRateLimit: (err) => this.#recordRateLimit(err),
       setTelemetry: (chatId, patch) => this.#setTelemetry(chatId, patch),
       resolveChatId: (target) => this.#resolveChatId(target),
+      maxResumeScanPages: MAX_POLL_PAGES,
       notifyDispatcherSuspended: (chatId) => this.#notifyDispatcherSuspended(chatId),
+      onChatsResumed: ({ chatIds = [], forcePollIds = [] } = {}) => {
+        for (const id of chatIds) this.#headSigs.delete(id);
+        for (const id of forcePollIds) this.#forcePollIds.add(id);
+      },
       emitStateChange: (event) => this.#emitStateChange(event),
       rescheduleAdaptive: ({ immediate = false } = {}) => {
         const now = this.#now();
@@ -398,6 +404,7 @@ export class UserAvatarPoller {
   }
 
   async #notifyDispatcherSuspended(chatId) {
+    this.#forcePollIds.delete(chatId);
     if (typeof this.#dispatcher.onChatSuspended === 'function') {
       await Promise.resolve(this.#dispatcher.onChatSuspended(chatId)).catch(() => undefined);
     } else {
@@ -433,6 +440,7 @@ export class UserAvatarPoller {
       this.#muteCache.warning = null;
       this.#prevOrder.clear();
       this.#headSigs.clear();
+      this.#forcePollIds.clear();
       this.#lastFullSweepAt = 0;
       this.#lastActivitySignalAt = 0;
       this.#pollConcurrency = POLL_CONCURRENCY_BASE;
@@ -1143,6 +1151,7 @@ export class UserAvatarPoller {
 
         const pollOne = async (target) => {
           if (shouldStop()) return null;
+          const wasForced = this.#forcePollIds.delete(target.chatId);
           try {
             const res = await this.#pollChat(target, ownerOpenId, { signal: cycleAbort.signal });
             if (!res.skipped) {
@@ -1151,6 +1160,9 @@ export class UserAvatarPoller {
             }
             return res.skipped ? null : res;
           } catch (err) {
+            if (wasForced && !this.#store.isChatSuspended(target.chatId)) {
+              this.#forcePollIds.add(target.chatId);
+            }
             if (isRateLimitError(err)) {
               rateLimited = true;
               this.#recordRateLimit(err);
@@ -1183,7 +1195,7 @@ export class UserAvatarPoller {
           const unshiftedDue = [];
           ordered.forEach((target, orderIdx) => {
             if (!dueSet.has(target.chatId)) return;
-            if (shifted.has(target.chatId)) mustPoll.push(target);
+            if (shifted.has(target.chatId) || this.#forcePollIds.has(target.chatId)) mustPoll.push(target);
             else unshiftedDue.push({ target, orderIdx });
           });
           if (mustPoll.length > 0) {
@@ -1484,12 +1496,8 @@ export class UserAvatarPoller {
           continue;
         }
 
-        // Once Owner took over in this batch, advance cursor/dedup for any trailing items without queueing.
+        // Once Owner took over in this batch, leave trailing messages unrecorded so resume catches up after the Owner's last reply.
         if (suspendedByOwner) {
-          seenSet.add(msgId);
-          newRecentIds.push(msgId);
-          trackCursor(createMs, msgId);
-          stateMutated = true;
           continue;
         }
 
@@ -1710,18 +1718,15 @@ export class UserAvatarPoller {
   createSession(chatId) { return this.#service.createSession(chatId); }
   detachArchivedSession(sessionId, opts) { return this.#service.detachArchivedSession(sessionId, opts); }
   suspendChat(target, opts) { return this.#service.suspendChat(target, opts); }
-  resumeChat(target, opts) {
-    const cid = this.#resolveChatId(target);
-    if (cid) this.#headSigs.delete(cid);
-    return this.#service.resumeChat(target, opts);
-  }
-  resumeAllSuspended(opts) {
-    this.#headSigs.clear();
-    return this.#service.resumeAllSuspended(opts);
-  }
+  resumeChat(target, opts) { return this.#service.resumeChat(target, opts); }
+  resumeAllSuspended(opts) { return this.#service.resumeAllSuspended(opts); }
   autoResumeExpired(opts) { return this.#service.autoResumeExpired(opts); }
   removeGroup(chatId) {
-    if (chatId) this.#headSigs.delete(String(chatId).trim());
+    if (chatId) {
+      const cleanId = String(chatId).trim();
+      this.#headSigs.delete(cleanId);
+      this.#forcePollIds.delete(cleanId);
+    }
     return this.#service.removeGroup(chatId);
   }
   discoverGroups(opts) { return this.#service.discoverGroups(opts); }
@@ -1737,6 +1742,7 @@ export class UserAvatarPoller {
     this.#parentSenderCache.clear();
     this.#prevOrder.clear();
     this.#headSigs.clear();
+    this.#forcePollIds.clear();
     this.#preflightInflight.clear();
     this.#stateListeners.clear();
     this.#dispatcher.dispose();

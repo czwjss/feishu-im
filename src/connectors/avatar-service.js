@@ -14,6 +14,11 @@ import {
 } from './avatar-store.js';
 
 const VALID_SUSPEND_REASONS = new Set(Object.values(AVATAR_SUSPEND_REASONS));
+const RESUME_SCAN_PAGE_SIZE = 50;
+
+function baseResumeCursorMs(cur) {
+  return Math.max(cur?.cursorMs || 0, cur?.ownerSpokeAt || 0, cur?.resumedAt || 0);
+}
 
 function notConfiguredError(message) {
   return Object.assign(new Error(message), { code: 'not_configured' });
@@ -35,7 +40,9 @@ export function createAvatarService({
   recordRateLimit,
   setTelemetry,
   resolveChatId,
+  maxResumeScanPages = 3,
   notifyDispatcherSuspended,
+  onChatsResumed,
   emitStateChange,
   rescheduleAdaptive,
   stop,
@@ -154,53 +161,115 @@ export function createAvatarService({
     return { group, existing };
   }
 
-  async function fetchLatestMessageAnchor(chatId) {
+  /**
+   * Scan recent Feishu history newest-first (up to `maxResumeScanPages × 50` items back to
+   * `sinceMs`) so resume anchors right after the Owner's latest non-deleted, non-system message.
+   * Also returns `latestMs` / `latestIds` (any message) for auto-resume quiet-window sliding and
+   * forcing the next poll past early-stop when trailing messages await evaluation.
+   */
+  async function fetchResumeAnchor(chatId, sinceMs = 0) {
     const ts = now();
     const { backoffUntil } = getCycleMeta();
     if (!core.userAuth?.status?.()?.authorized || ts < backoffUntil) {
-      return { fromServer: false, anchorMs: ts, messageId: '', boundaryIds: [] };
+      return { fromServer: false, reachable: false, mode: 'fallback', anchorMs: ts, latestMs: 0, latestIds: [], boundaryIds: [] };
     }
+    const ownerOpenId = store.state.ownerOpenId
+      || core.userAuth?.status?.()?.user?.openId
+      || '';
+    const startSec = sinceMs > 0
+      ? String(Math.floor(Math.max(0, sinceMs - 1000) / 1000))
+      : '';
+    let latestMs = 0;
+    const latestIds = [];
+    let ownerMs = 0;
+    const ownerIds = [];
+    let oldestMs = 0;
+    let pageToken = '';
+    let truncated = false;
+    let done = false;
     try {
-      const res = await core.client.request({
-        method: 'GET',
-        path: '/open-apis/im/v1/messages',
-        params: {
-          container_id_type: 'chat',
-          container_id: chatId,
-          sort_type: 'ByCreateTimeDesc',
-          page_size: 1,
-        },
-        identity: 'user',
-      });
-      const items = Array.isArray(res?.data?.items) ? res.data.items : [];
-      let latest = null;
-      let latestMs = 0;
-      for (const item of items) {
-        const ms = parseCreateTimeMs(item?.create_time);
-        if (ms > latestMs || (ms === latestMs && !latest && item?.message_id)) {
-          latestMs = ms;
-          latest = item;
+      for (let page = 0; page < maxResumeScanPages && !done; page += 1) {
+        const res = await core.client.request({
+          method: 'GET',
+          path: '/open-apis/im/v1/messages',
+          params: {
+            container_id_type: 'chat',
+            container_id: chatId,
+            sort_type: 'ByCreateTimeDesc',
+            page_size: RESUME_SCAN_PAGE_SIZE,
+            ...(startSec ? { start_time: startSec } : {}),
+            ...(pageToken ? { page_token: pageToken } : {}),
+          },
+          identity: 'user',
+        });
+        const items = Array.isArray(res?.data?.items) ? res.data.items : [];
+        const sorted = items.length > 1
+          ? [...items].sort((a, b) => parseCreateTimeMs(b?.create_time) - parseCreateTimeMs(a?.create_time))
+          : items;
+        for (const item of sorted) {
+          const ms = parseCreateTimeMs(item?.create_time);
+          const mid = typeof item?.message_id === 'string' ? item.message_id.trim() : '';
+          const activeMsg = Boolean(mid && !item?.deleted && item?.msg_type !== 'system');
+          if (ms > 0) {
+            if (ms > latestMs) {
+              latestMs = ms;
+              latestIds.length = 0;
+              if (activeMsg) latestIds.push(mid);
+            } else if (ms === latestMs && activeMsg && !latestIds.includes(mid)) {
+              latestIds.push(mid);
+            }
+            if (oldestMs === 0 || ms < oldestMs) oldestMs = ms;
+          }
+          if (!ownerOpenId) continue;
+          if ((ownerMs > 0 && ms > 0 && ms < ownerMs) || (sinceMs > 0 && ms > 0 && ms < sinceMs)) {
+            done = true;
+            break;
+          }
+          if (!activeMsg || !(ms > 0)) continue;
+          const senderId = item?.sender?.id ?? '';
+          if (senderId && senderId === ownerOpenId) {
+            if (ms > ownerMs) {
+              ownerMs = ms;
+              ownerIds.length = 0;
+              ownerIds.push(mid);
+            } else if (ms === ownerMs && !ownerIds.includes(mid)) {
+              ownerIds.push(mid);
+            }
+          }
         }
+        if (!ownerOpenId || done || !res?.data?.has_more || !res?.data?.page_token) break;
+        if (page + 1 >= maxResumeScanPages) {
+          truncated = true;
+          break;
+        }
+        pageToken = res.data.page_token;
       }
-      if (latest && latestMs > 0) {
-        const messageId = typeof latest.message_id === 'string' ? latest.message_id.trim() : '';
-        const boundaryIds = items
-          .filter((it) => it?.message_id && parseCreateTimeMs(it.create_time) === latestMs)
-          .map((it) => String(it.message_id).trim())
-          .filter(Boolean);
+      if (!ownerOpenId) {
+        return latestMs > 0
+          ? { fromServer: true, reachable: true, mode: 'latest', anchorMs: latestMs, latestMs, latestIds, boundaryIds: latestIds }
+          : { fromServer: false, reachable: true, mode: 'keep', anchorMs: now(), latestMs: 0, latestIds: [], boundaryIds: [] };
+      }
+      if (ownerMs > 0) {
+        return { fromServer: true, reachable: true, mode: 'owner', anchorMs: ownerMs, latestMs, latestIds, boundaryIds: ownerIds };
+      }
+      if (truncated && oldestMs > 0) {
+        // Bound catch-up to the scanned window; `+1ms` avoids straddling an unscanned same-ms Owner message.
+        const canBoundToWindow = oldestMs > sinceMs;
         return {
           fromServer: true,
           reachable: true,
-          anchorMs: latestMs,
-          messageId,
-          boundaryIds: boundaryIds.length ? boundaryIds : (messageId ? [messageId] : []),
+          mode: 'truncated',
+          anchorMs: canBoundToWindow ? oldestMs + 1 : latestMs,
+          latestMs,
+          latestIds,
+          boundaryIds: canBoundToWindow ? [] : latestIds,
         };
       }
-      return { fromServer: false, reachable: true, anchorMs: now(), messageId: '', boundaryIds: [] };
+      return { fromServer: false, reachable: true, mode: 'keep', anchorMs: now(), latestMs, latestIds, boundaryIds: [] };
     } catch (err) {
       if (isRateLimitError(err)) recordRateLimit(err);
     }
-    return { fromServer: false, reachable: false, anchorMs: now(), messageId: '', boundaryIds: [] };
+    return { fromServer: false, reachable: false, mode: 'fallback', anchorMs: now(), latestMs: 0, latestIds: [], boundaryIds: [] };
   }
 
   async function applyAnchoredResume(cleanId, current, anchor, ts, { preservePending = false } = {}) {
@@ -211,13 +280,15 @@ export function createAvatarService({
     if (current) {
       wasSuspended = Boolean(current.suspendedAt);
       await store.updateChatState(cleanId, (cur) => {
-        const anchorMs = anchor.fromServer
-          ? anchor.anchorMs
-          : Math.max(cur.cursorMs || 0, anchor.anchorMs);
-        const mergedRecent = anchor.boundaryIds.length
+        const baseMs = baseResumeCursorMs(cur);
+        const anchorMs = anchor.mode === 'keep'
+          ? (baseMs > 0 ? baseMs : anchor.anchorMs)
+          : Math.max(baseMs, anchor.anchorMs);
+        const useBoundary = anchor.fromServer && anchor.anchorMs === anchorMs;
+        const mergedRecent = useBoundary && anchor.boundaryIds.length
           ? [...new Set([...cur.recentIds, ...anchor.boundaryIds])].slice(-AVATAR_MAX_RECENT_IDS)
           : cur.recentIds;
-        const nextCursorIds = anchor.fromServer
+        const nextCursorIds = useBoundary
           ? (anchorMs === cur.cursorMs
             ? [...new Set([...cur.cursorIds, ...anchor.boundaryIds])].slice(-AVATAR_MAX_CURSOR_IDS)
             : [...new Set(anchor.boundaryIds)].slice(-AVATAR_MAX_CURSOR_IDS))
@@ -227,7 +298,7 @@ export function createAvatarService({
           let fromMs = cur.ownerSpokeAt && cur.ownerSpokeAt < cur.suspendedAt
             ? cur.ownerSpokeAt
             : cur.suspendedAt;
-          if (fromMs >= anchorMs && cur.cursorMs > 0) {
+          if (fromMs > anchorMs && cur.cursorMs > 0) {
             fromMs = Math.min(cur.cursorMs, anchorMs);
           } else if (fromMs > anchorMs) {
             fromMs = null;
@@ -248,10 +319,23 @@ export function createAvatarService({
         };
       });
     }
-    setTelemetry(cleanId, { lastActivityAt: Math.max(ts, anchor.anchorMs), lastError: null });
+    const after = store.state.chats[cleanId];
+    const nextCursorMs = after?.cursorMs ?? 0;
+    const nextCursorIds = after?.cursorIds ?? [];
+    const nextRecentIds = after?.recentIds ?? [];
+    const hasTrailing = Boolean(
+      anchor.latestMs > nextCursorMs
+      || (
+        anchor.latestMs > 0
+        && anchor.latestMs === nextCursorMs
+        && anchor.latestIds.some((id) => !nextCursorIds.includes(id) && !nextRecentIds.includes(id))
+      ),
+    );
+    setTelemetry(cleanId, { lastActivityAt: Math.max(ts, anchor.latestMs || anchor.anchorMs), lastError: null });
     return {
       resumed: wasSuspended,
-      sessionId: store.state.chats[cleanId]?.sessionId ?? null,
+      hasTrailing,
+      sessionId: after?.sessionId ?? null,
     };
   }
 
@@ -259,22 +343,23 @@ export function createAvatarService({
     return store.withChatLock(cleanId, async () => {
       if (onlyIfSuspended) {
         if (!store.isChatConfigured(cleanId) || !store.state.chats[cleanId]?.suspendedAt) {
-          return { resumed: false, sessionId: null };
+          return { resumed: false, hasTrailing: false, sessionId: null };
         }
       } else {
         assertChatConfigured(cleanId, '恢复监听');
       }
 
       const ts = now();
-      const anchor = await fetchLatestMessageAnchor(cleanId);
+      const before = store.state.chats[cleanId];
+      const anchor = await fetchResumeAnchor(cleanId, baseResumeCursorMs(before));
       if (!store.isChatConfigured(cleanId)) {
-        if (onlyIfSuspended) return { resumed: false, sessionId: null };
+        if (onlyIfSuspended) return { resumed: false, hasTrailing: false, sessionId: null };
         assertChatConfigured(cleanId, '恢复监听');
       }
 
       const current = store.state.chats[cleanId];
       if (onlyIfSuspended && !current?.suspendedAt) {
-        return { resumed: false, sessionId: null };
+        return { resumed: false, hasTrailing: false, sessionId: null };
       }
 
       return applyAnchoredResume(cleanId, current, anchor, ts, { preservePending });
@@ -302,6 +387,7 @@ export function createAvatarService({
     if (candidates.length === 0) return { resumedCount: 0, extendedCount: 0 };
 
     const resumedChatIds = [];
+    const forcePollIds = [];
     const resumedSessionIds = [];
     let extendedCount = 0;
     await runWithConcurrency(candidates, getPollConcurrency(), async (cleanId) => {
@@ -317,10 +403,11 @@ export function createAvatarService({
         ) {
           return;
         }
+        const baseMs = baseResumeCursorMs(cur);
         const boundMs = provenQuietBounds?.get?.(cleanId) ?? 0;
-        const anchor = (boundMs > 0 && (now() - boundMs >= curWindowMs))
-          ? { fromServer: true, reachable: true, anchorMs: Math.max(cur.cursorMs || 0, boundMs), messageId: '', boundaryIds: [] }
-          : await fetchLatestMessageAnchor(cleanId);
+        const anchor = (boundMs > 0 && boundMs <= baseMs && (now() - boundMs >= curWindowMs))
+          ? { fromServer: false, reachable: true, mode: 'keep', anchorMs: baseMs, latestMs: 0, latestIds: [], boundaryIds: [] }
+          : await fetchResumeAnchor(cleanId, baseMs);
         if (!anchor.fromServer && !anchor.reachable) return;
         const ts = now();
         const latest = store.state.chats[cleanId];
@@ -330,20 +417,22 @@ export function createAvatarService({
         ) {
           return;
         }
-        if (anchor.fromServer && anchor.anchorMs > latest.suspendedAt && (ts - anchor.anchorMs < curWindowMs)) {
-          await store.updateChatState(cleanId, () => ({ suspendedAt: anchor.anchorMs }));
+        if (anchor.latestMs > latest.suspendedAt && (ts - anchor.latestMs < curWindowMs)) {
+          await store.updateChatState(cleanId, () => ({ suspendedAt: anchor.latestMs }));
           extendedCount += 1;
           return;
         }
         const info = await applyAnchoredResume(cleanId, latest, anchor, ts, { preservePending: false });
         if (info.resumed) {
           resumedChatIds.push(cleanId);
+          if (info.hasTrailing) forcePollIds.push(cleanId);
           if (info.sessionId) resumedSessionIds.push(info.sessionId);
         }
       });
     });
 
     if (resumedChatIds.length > 0) {
+      onChatsResumed?.({ chatIds: resumedChatIds, forcePollIds });
       emitStateChange({
         type: 'resumed',
         reason: 'auto_resume',
@@ -690,6 +779,7 @@ export function createAvatarService({
     const cleanId = resolveChatId(target);
     if (!cleanId) throw notConfiguredError('未找到对应的分身会话');
     const info = await resumeSingleChat(cleanId, { preservePending, onlyIfSuspended: false });
+    onChatsResumed?.({ chatIds: [cleanId], forcePollIds: info.hasTrailing ? [cleanId] : [] });
     if (info.resumed) {
       emitStateChange({ type: 'resumed', chatId: cleanId, sessionId: info.sessionId });
     }
@@ -702,17 +792,20 @@ export function createAvatarService({
       .map((st) => st.chatId);
 
     const resumedChatIds = [];
+    const forcePollIds = [];
     const resumedSessionIds = [];
     if (ids.length > 0) {
       await runWithConcurrency(ids, getPollConcurrency(), async (id) => {
         const info = await resumeSingleChat(id, { preservePending: false, onlyIfSuspended: true });
         if (info.resumed) {
           resumedChatIds.push(id);
+          if (info.hasTrailing) forcePollIds.push(id);
           if (info.sessionId) resumedSessionIds.push(info.sessionId);
         }
       });
     }
     if (resumedChatIds.length > 0) {
+      onChatsResumed?.({ chatIds: resumedChatIds, forcePollIds });
       emitStateChange({
         type: 'resumed',
         chatId: resumedChatIds.length === 1 ? resumedChatIds[0] : null,
