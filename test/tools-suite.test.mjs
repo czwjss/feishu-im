@@ -616,7 +616,7 @@ test('feishu_im: messaging, media, idempotency, and outbound guards', async () =
     }, ctx);
     const structured = JSON.parse(lastCreate.data.content);
     assert.equal(structured.schema, '2.0');
-    assert.equal(structured.config.width_mode, 'fill');
+    assert.equal(structured.config.width_mode, 'default');
     assert.equal('wide_screen_mode' in structured.config, false);
     assert.equal(structured.header.template, 'green');
     assert.equal(structured.header.subtitle.content, '灰度批次 A');
@@ -627,7 +627,7 @@ test('feishu_im: messaging, media, idempotency, and outbound guards', async () =
     assert.ok(structured.body.elements[0].content.includes('`<font color="#000">`'));
     assert.equal(structured.body.elements[1].tag, 'column_set');
     assert.equal(structured.body.elements[1].columns[0].width, 'weighted');
-    assert.equal(structured.body.elements[2].columns.length, 2, 'odd final row (>2 fields) padded for alignment');
+    assert.equal(structured.body.elements[2].columns.length, 1, 'odd final field row stretches full width without empty gap');
     assert.equal(structured.body.elements.find((e) => e.tag === 'table').columns.length, 4);
     assert.equal(structured.body.elements.find((e) => e.tag === 'collapsible_panel').expanded, false);
 
@@ -1626,7 +1626,7 @@ test('tools security & identity: read-only sandbox, suspended auto-turn blocks, 
   }
 });
 
-test('feishu_control: bidirectional isolation, all 27 actions, guards, and validation', async () => {
+test('feishu_control: bidirectional isolation, all 28 actions, guards, and validation', async () => {
   {
   const core = createMockCore();
   const entries = new Map();
@@ -1750,6 +1750,7 @@ test('feishu_control: bidirectional isolation, all 27 actions, guards, and valid
     avatarUpdateGroup: async (cid, patch) => { calls.push(['avatarUpdateGroup', cid, patch]); return { updated: true }; },
     avatarRemoveGroup: async (cid) => { calls.push(['avatarRemoveGroup', cid]); return { removed: true }; },
     avatarUpdateChatWorker: async (cid, worker) => { calls.push(['avatarUpdateChatWorker', cid, worker]); return { worker }; },
+    avatarUpdateChatSkin: async (cid, skin) => { calls.push(['avatarUpdateChatSkin', cid, skin]); return { skin }; },
   };
   let mode = 'workspace-write';
   const ctrl = createControlTool({
@@ -1761,7 +1762,7 @@ test('feishu_control: bidirectional isolation, all 27 actions, guards, and valid
 
   // Credential-destructive and removed skill actions strictly absent from schema enum; avatarDefault removed from schema
   const enumActions = ctrl.parameters.properties.action.enum;
-  assert.equal(enumActions.length, 27);
+  assert.equal(enumActions.length, 28);
   assert.equal(Object.hasOwn(ctrl.parameters.properties, 'avatarDefault'), false);
   for (const forbidden of ['app_clear', 'clear_app', 'user_revoke', 'revoke_user', 'app_register', 'skill_list', 'skill_bind']) {
     assert.ok(!enumActions.includes(forbidden));

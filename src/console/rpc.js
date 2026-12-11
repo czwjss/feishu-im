@@ -26,6 +26,16 @@ import {
   assertNonControlPreset,
   CONTROL_PRESET_ID,
 } from '../core/store.js';
+import {
+  assertValidCardSkinId,
+  listCardSkins,
+  normalizeCardSkinId,
+  SKIN_PREVIEW_PATH,
+} from '../core/card-skins.js';
+
+function readCardsConfig(core) {
+  return { defaultSkin: normalizeCardSkinId(core?.configStore?.cards?.defaultSkin) };
+}
 import { CONTROL_SESSION_TITLE } from '../connectors/control-preset.js';
 import {
   extractRawSessionTitle,
@@ -40,6 +50,7 @@ import {
 export const RPC_ENDPOINT = 'feishu-im';
 export const RPC_PATH = `/api/${RPC_ENDPOINT}`;
 export const EVENTS_PATH = `${RPC_PATH}/events`;
+export { SKIN_PREVIEW_PATH };
 
 export const RPC_METHODS = Object.freeze({
   CONSOLE_SNAPSHOT: 'console.snapshot',
@@ -736,6 +747,8 @@ export function createControlService({
       admin: resolveAdminInfo(),
       bot: connectors?.bot?.getStatus?.() ?? null,
       bridge: getBridgeStatus(),
+      cards: readCardsConfig(core),
+      skins: core.skins?.list?.() ?? listCardSkins(),
       userAuth: core.userAuth.status(),
       avatar: connectors?.avatar?.status?.() ?? null,
     };
@@ -801,6 +814,9 @@ export function createControlService({
     if (Object.hasOwn(input, 'permissionPreset')) {
       assertValidPermissionPreset(input.permissionPreset);
     }
+    const nextDefaultCardSkin = Object.hasOwn(input, 'defaultCardSkin')
+      ? assertValidCardSkinId(input.defaultCardSkin, { fieldName: 'defaultCardSkin' })
+      : undefined;
     const prevBridge = core.configStore.bridge ?? {};
     const bridgePatch = {};
     const fields = [
@@ -826,6 +842,9 @@ export function createControlService({
 
     if (Object.keys(bridgePatch).length > 0) {
       await core.configStore.saveBridge(bridgePatch);
+    }
+    if (nextDefaultCardSkin !== undefined && nextDefaultCardSkin !== readCardsConfig(core).defaultSkin) {
+      await core.configStore.saveCards({ defaultSkin: nextDefaultCardSkin });
     }
 
     if (Object.hasOwn(input, 'adminOpenId')) {
@@ -875,6 +894,7 @@ export function createControlService({
     const bridge = getBridgeStatus();
     return {
       bridge,
+      cards: readCardsConfig(core),
       bot: connectors?.bot?.getStatus?.() ?? null,
       admin: resolveAdminInfo(),
       app: core.configStore.app,
@@ -919,7 +939,16 @@ export function createControlService({
     delete patch.clearModel;
     for (const k of flatWorkerKeys) delete patch[k];
     if (workerPatch) patch.worker = workerPatch;
+    if (Object.hasOwn(patch, 'skin')) {
+      patch.skin = assertValidCardSkinId(patch.skin, { fieldName: 'skin' });
+    }
     return avatar.updateConfig(patch);
+  };
+
+  const avatarUpdateChatSkin = async (chatId, skin) => {
+    const avatar = requireAvatar();
+    const normalized = assertValidCardSkinId(skin, { allowInherit: true, fieldName: 'skin' });
+    return avatar.updateChatSkin(chatId, normalized);
   };
 
   const avatarUpdateChatWorker = async (chatId, worker) => {
@@ -1008,6 +1037,7 @@ export function createControlService({
     avatarUpdateGroup: async (chatId, patch = {}) => requireAvatar().updateGroup(chatId, patch),
     avatarRemoveGroup: async (chatId) => requireAvatar().removeGroup(chatId),
     avatarUpdateChatWorker,
+    avatarUpdateChatSkin,
   };
 }
 
@@ -1117,6 +1147,7 @@ export function createConsoleRpcHandler({
               hasSecret: false,
               admin: svc.resolveAdminInfo(),
               bridge: svc.getBridgeStatus(),
+              cards: readCardsConfig(core),
               bot: connectors?.bot?.getStatus?.() ?? null,
               userAuth: core.userAuth?.status?.() ?? null,
               avatar: connectors?.avatar?.status?.() ?? null,
@@ -1254,6 +1285,7 @@ export function createConsoleRpcHandler({
               bridge: svc.getBridgeStatus(),
               bot: connectors.bot?.getStatus?.() ?? null,
               admin: svc.resolveAdminInfo(),
+              cards: readCardsConfig(core),
               sessions: listed.items,
             });
           }
@@ -1326,6 +1358,9 @@ export function createConsoleRpcHandler({
           }
           if (action === 'chat_worker') {
             return ok({ avatar: await svc.avatarUpdateChatWorker(input.chatId, input.worker ?? null) });
+          }
+          if (action === 'chat_skin') {
+            return ok({ avatar: await svc.avatarUpdateChatSkin(input.chatId, input.skin ?? null) });
           }
           if (action === 'remove_group') {
             return ok({ avatar: await svc.avatarRemoveGroup(input.chatId) });
@@ -1589,4 +1624,49 @@ export function installConsoleEvents(
     releaseSourcesIfIdle();
     return unregister?.();
   };
+}
+
+/**
+ * Register a read-only authenticated endpoint at `/api/feishu-im/skin-preview?id=<skinId>`
+ * streaming built-in animated WebP assets so `client.js` never embeds binary data URIs.
+ */
+export function installConsoleSkinPreview(ctx, skinStore) {
+  if (typeof ctx?.connection?.fetch?.register !== 'function' || !skinStore) {
+    return () => {};
+  }
+  return ctx.connection.fetch.register({
+    path: SKIN_PREVIEW_PATH,
+    methods: ['GET'],
+    requestBody: 'buffered',
+    async fetch(request) {
+      if (request.method !== 'GET') {
+        return new Response('method not allowed', { status: 405 });
+      }
+      const url = new URL(request.url, 'http://localhost');
+      const id = cleanStr(url.searchParams.get('id'));
+      if (!id) {
+        return new Response('missing skin id', { status: 400 });
+      }
+      const asset = await skinStore.readPreview(id);
+      if (!asset) {
+        return new Response('skin not found', { status: 404 });
+      }
+      const commonHeaders = {
+        ETag: asset.etag,
+        'Cache-Control': 'private, no-cache',
+        'X-Content-Type-Options': 'nosniff',
+      };
+      if (request.headers.get('if-none-match') === asset.etag) {
+        return new Response(null, { status: 304, headers: commonHeaders });
+      }
+      return new Response(asset.buffer, {
+        status: 200,
+        headers: {
+          'Content-Type': asset.mimeType,
+          'Content-Length': String(asset.buffer.byteLength),
+          ...commonHeaders,
+        },
+      });
+    },
+  });
 }

@@ -23,6 +23,7 @@ import { randomUUID } from 'node:crypto';
 import { assertReadableFile, assertWritableFile } from '../core/sandbox.js';
 import { FeishuError } from '../core/errors.js';
 import { buildStructuredCard } from '../core/card-builder.js';
+import { applyCardSkin, CARD_SKIN_IDS, isValidCardSkinId, NO_SKIN_ID, resolveEffectiveCardSkinId } from '../core/card-skins.js';
 import {
   extractMessageContent,
   normalizeMentions,
@@ -80,12 +81,12 @@ const FILE_TYPE_MAP = Object.freeze({
 
 const READ_ACTIONS = new Set(['chats', 'members', 'search', 'history', 'get', 'read_image']);
 
-function buildCardPayload(args) {
+function extractCardInput(args) {
   const text = typeof args.content === 'string' ? args.content : '';
   if (text.length > MAX_SEND_TEXT_LENGTH) {
     throw new FeishuError({ type: 'validation', subtype: 'text_too_long', message: `消息超过 ${MAX_SEND_TEXT_LENGTH} 字符上限` });
   }
-  return buildStructuredCard({
+  return {
     content: text,
     title: args.title,
     subtitle: args.subtitle,
@@ -96,7 +97,7 @@ function buildCardPayload(args) {
     details: args.details,
     footer: args.footer,
     widthMode: args.widthMode,
-  });
+  };
 }
 
 export function isAvatarAutoTurnSession(avatarSendTracker, session) {
@@ -425,7 +426,8 @@ export function createImTool({ core, harness = null, avatarSendTracker = null, a
         },
         footer: { type: 'string', description: '可选底部灰字备注或链接行（Markdown）。' },
         suggestedReply: { type: 'string', description: '可选建议回复正文（handover 时使用；管理员可在飞书私信转交卡中一键以你的身份发出）。' },
-        widthMode: { type: 'string', enum: ['default', 'compact', 'fill'], description: '可选卡片宽度（default 最大 600px / compact 紧凑 400px / fill 撑满；不传时 ≥4 列表格自动 fill）。' },
+        widthMode: { type: 'string', enum: ['default', 'compact'], description: '可选卡片宽度（default 最大 600px / compact 紧凑 400px；已全局禁用全宽 fill。不传时无表格且启用皮肤默认 compact，含表格或未启用皮肤默认 default）。' },
+        skin: { type: 'string', enum: [...CARD_SKIN_IDS], description: '可选卡片视觉皮肤覆盖（仅 format=card 生效；省略时跟随当前通道/分身会话配置，传 none 可临时关闭皮肤发素卡；compact 与 default 各使用独立 35px 高单张动态顶图，标题统一留在正文区）。' },
         filePath: { type: 'string', description: '本地图片/文件路径（send 且 format=image/file 时必填）。' },
         fileName: { type: 'string', description: '上传文件展示名称。' },
         idempotencyKey: { type: 'string', description: '可选幂等 uuid（50 字符以内）。' },
@@ -460,6 +462,8 @@ export function createImTool({ core, harness = null, avatarSendTracker = null, a
 
         let msgType;
         let payloadContent;
+        let cardInput = null;
+        let baseCard = null;
         let uploadedImageKey = '';
         let uploadedFileKey = '';
 
@@ -469,8 +473,17 @@ export function createImTool({ core, harness = null, avatarSendTracker = null, a
         } else if (format === 'file') {
           if (!args.filePath) throw new FeishuError({ type: 'validation', subtype: 'missing_param', message: '发送文件必须提供 filePath' });
         } else if (format === 'card') {
+          if (args.skin !== undefined && !isValidCardSkinId(args.skin)) {
+            throw new FeishuError({
+              type: 'validation',
+              subtype: 'invalid_param',
+              message: `无效的 skin: "${args.skin}"（仅支持 ${CARD_SKIN_IDS.join(' / ')}）`,
+            });
+          }
           msgType = 'interactive';
-          payloadContent = buildCardPayload(args).contentJson;
+          cardInput = extractCardInput(args);
+          baseCard = buildStructuredCard(cardInput);
+          payloadContent = baseCard.contentJson;
         } else {
           throw new FeishuError({
             type: 'validation',
@@ -515,12 +528,31 @@ export function createImTool({ core, harness = null, avatarSendTracker = null, a
           targetChatId = await resolveP2pChatIdByOpenId(core, args.openId, env.signal);
         }
 
-        // Guard BEFORE uploading image/file (never waste up to 30MB uploads on a suspended chat).
-        if (checkedMedia && isAvatarAutoTurn && typeof avatarSendTracker?.guardAvatarOutbound === 'function') {
+        const requestedSkinId = format === 'card'
+          ? resolveEffectiveCardSkinId({
+            explicitSkin: args.skin,
+            isAvatar: isAvatarSession,
+            chatId: targetChatId || sourceChatId,
+            avatarConfig: avatarSendTracker?.avatarConfig ?? null,
+            cardsConfig: core.configStore?.cards ?? null,
+          })
+          : NO_SKIN_ID;
+        const needsSkinResolve = requestedSkinId !== NO_SKIN_ID && typeof core.skins?.resolveSkin === 'function';
+
+        // Guard BEFORE uploading media or card skin banners (never waste uploads on a suspended chat).
+        if ((checkedMedia || needsSkinResolve) && isAvatarAutoTurn && typeof avatarSendTracker?.guardAvatarOutbound === 'function') {
           const preCheck = await avatarSendTracker.guardAvatarOutbound(session, { targetChatId, preflight: true });
           if (preCheck && preCheck.allowed === false) {
             return renderAvatarBlockedResult(preCheck, { action: 'send' }, '发送');
           }
+        }
+
+        // Resolve optional card skin banner outside `beginSelfSend`; falls back cleanly to plain card on error/abort/overflow.
+        let appliedSkinId = NO_SKIN_ID;
+        if (needsSkinResolve) {
+          const styled = await applyCardSkin(core.skins, requestedSkinId, cardInput, baseCard);
+          payloadContent = styled.contentJson;
+          appliedSkinId = styled.skinId;
         }
 
         // Upload media outside `beginSelfSend` so poller is not blinded during slow uploads.
@@ -580,7 +612,16 @@ export function createImTool({ core, harness = null, avatarSendTracker = null, a
             ? `已回复消息 ${args.replyToMessageId}（message_id=${data.message_id ?? 'unknown'}）`
             : `已发送 ${msgType} 消息（message_id=${data.message_id ?? 'unknown'}）`;
           return renderToolResult(
-            { ok: true, action: 'send', identity, msgType, messageId: data.message_id, chatId: data.chat_id ?? target?.receive_id, threadId: args.replyToMessageId ? data.thread_id : undefined },
+            {
+              ok: true,
+              action: 'send',
+              identity,
+              msgType,
+              ...(format === 'card' && appliedSkinId !== NO_SKIN_ID ? { skin: appliedSkinId } : {}),
+              messageId: data.message_id,
+              chatId: data.chat_id ?? target?.receive_id,
+              threadId: args.replyToMessageId ? data.thread_id : undefined,
+            },
             summary,
           );
         };

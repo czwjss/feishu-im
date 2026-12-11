@@ -21,6 +21,7 @@ import { mkdir, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { BRANDS } from '../core/store.js';
 import { buildStructuredCard } from '../core/card-builder.js';
+import { applyCardSkin, resolveEffectiveCardSkinId } from '../core/card-skins.js';
 import {
   fetchQuotedMessageSummary,
   sanitizeCardMarkdown,
@@ -1588,7 +1589,14 @@ export class BotConnector {
           if (draft.sending || draft.replied) return;
           draft.sending = true;
           try {
-            const { contentJson } = buildStructuredCard({ content: draft.suggestedReply });
+            const cardInput = { content: draft.suggestedReply };
+            const baseCard = buildStructuredCard(cardInput);
+            const skinId = resolveEffectiveCardSkinId({
+              isAvatar: true,
+              chatId: draft.chatId,
+              avatarConfig: this.#avatarStore?.config ?? null,
+            });
+            const { contentJson } = await applyCardSkin(this.#core.skins, skinId, cardInput, baseCard);
             const uuid = randomUUID();
             const doSend = async () => {
               const res = await this.#core.client.call(

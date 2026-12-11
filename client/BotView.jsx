@@ -5,6 +5,7 @@ import {
   Icon,
   Segmented,
   Select,
+  SkinPicker,
   StatusChip,
   Switch,
   Tip,
@@ -42,7 +43,7 @@ function folderName(cwd) {
   return cwd.trim().split('/').filter(Boolean).pop() || cwd.trim();
 }
 
-function toConfigForm(bridge, app) {
+function toConfigForm(bridge, app, cards) {
   return {
     ...workerToDraft({
       workspace: bridge?.workspace,
@@ -54,6 +55,7 @@ function toConfigForm(bridge, app) {
     busyMode: bridge?.busyMode ?? 'queue',
     reactionEnabled: bridge?.reactionEnabled !== false,
     reactionEmoji: bridge?.reactionEmoji ?? 'Typing',
+    defaultCardSkin: cards?.defaultSkin ?? 'none',
     adminOpenId: app?.adminOpenId ?? '',
     controlWorkspace: bridge?.controlWorkspace ?? '',
     controlTitle: bridge?.controlTitle ?? '',
@@ -86,6 +88,8 @@ function buildWorkspaceList(workspaces = []) {
 const EMPTY_BOT = Object.freeze({ state: 'unconfigured' });
 const EMPTY_BRIDGE = Object.freeze({ enabled: true, busyMode: 'queue', reactionEnabled: true, reactionEmoji: 'Typing' });
 const EMPTY_ADMIN = Object.freeze({ adminOpenId: '', resolvedAdminOpenId: '', source: 'none' });
+const EMPTY_CARDS = Object.freeze({ defaultSkin: 'none' });
+const EMPTY_SKINS = Object.freeze([]);
 const EMPTY_CATALOGS = Object.freeze({
   sessions: [],
   workspaces: [],
@@ -100,6 +104,8 @@ export function BotView({ connection, snapshot, openSession, onRefresh, onPatchS
   const bot = snapshot?.bot ?? EMPTY_BOT;
   const bridge = snapshot?.bridge ?? EMPTY_BRIDGE;
   const admin = snapshot?.admin ?? EMPTY_ADMIN;
+  const cards = snapshot?.cards ?? EMPTY_CARDS;
+  const skins = Array.isArray(snapshot?.skins) ? snapshot.skins : EMPTY_SKINS;
   const catalogs = snapshot?.catalogs ?? EMPTY_CATALOGS;
 
   const bridgeEnabled = bridge?.enabled !== false;
@@ -139,7 +145,7 @@ export function BotView({ connection, snapshot, openSession, onRefresh, onPatchS
     [baseWorkspaces],
   );
 
-  const [form, setForm] = React.useState(() => toConfigForm(bridge, app));
+  const [form, setForm] = React.useState(() => toConfigForm(bridge, app, cards));
   const [dirty, setDirty] = React.useState(false);
   const [customWsMode, setCustomWsMode] = React.useState(() => {
     const cur = String(bridge?.controlWorkspace ?? '').trim();
@@ -161,10 +167,10 @@ export function BotView({ connection, snapshot, openSession, onRefresh, onPatchS
 
   React.useEffect(() => {
     if (dirty) return;
-    setForm(toConfigForm(bridge, app));
+    setForm(toConfigForm(bridge, app, cards));
     const cur = String(bridge?.controlWorkspace ?? '').trim();
     setCustomWsMode(Boolean(cur && !knownWorkspacePaths.has(cur)));
-  }, [bridge, app, dirty, knownWorkspacePaths]);
+  }, [bridge, app, cards, dirty, knownWorkspacePaths]);
 
   const set = (k, v) => {
     setForm((prev) => ({ ...prev, [k]: v }));
@@ -172,7 +178,7 @@ export function BotView({ connection, snapshot, openSession, onRefresh, onPatchS
   };
 
   const resetForm = () => {
-    setForm(toConfigForm(bridge, app));
+    setForm(toConfigForm(bridge, app, cards));
     const cur = String(bridge?.controlWorkspace ?? '').trim();
     setCustomWsMode(Boolean(cur && !knownWorkspacePaths.has(cur)));
     setDirty(false);
@@ -201,7 +207,7 @@ export function BotView({ connection, snapshot, openSession, onRefresh, onPatchS
   const patchBridgeFromRes = async (res, { extraSessions = null, forceRefresh = false } = {}) => {
     if (!forceRefresh && res && onPatchSnapshot) {
       const patch = {};
-      for (const k of ['bridge', 'bot', 'admin', 'app', 'sessions']) {
+      for (const k of ['bridge', 'bot', 'admin', 'app', 'cards', 'sessions']) {
         if (Object.hasOwn(res, k)) patch[k] = res[k];
       }
       if (Array.isArray(extraSessions)) patch.sessions = extraSessions;
@@ -290,6 +296,7 @@ export function BotView({ connection, snapshot, openSession, onRefresh, onPatchS
         busyMode: form.busyMode,
         reactionEnabled: form.reactionEnabled,
         reactionEmoji: form.reactionEmoji.trim() || 'Typing',
+        defaultCardSkin: form.defaultCardSkin || 'none',
         ...(app ? { adminOpenId: form.adminOpenId.trim() } : {}),
         controlWorkspace: cw || null,
         clearControlWorkspace: !cw,
@@ -680,6 +687,26 @@ export function BotView({ connection, snapshot, openSession, onRefresh, onPatchS
               </div>
             </div>
           </div>
+
+          {skins.length > 0 && (
+            <div className="fim-field">
+              <span className="fim-label">
+                业务消息默认皮肤
+                <Tip
+                  align="left"
+                  text="仅作用于非分身会话通过 feishu_im 发送的 Card 2.0 消息（流式回复、菜单/审批卡不变，个人分身在「分身」页独立配置、互不回退）；compact（400×35）与 default（600×35）各配独立单张动态顶图，标题统一在正文区整行展示"
+                />
+              </span>
+              <SkinPicker
+                compact
+                skins={skins}
+                value={form.defaultCardSkin}
+                onChange={(v) => set('defaultCardSkin', v || 'none')}
+                disabled={isBusy('save') || isBusy('save-rebuild')}
+                ariaLabel="业务消息默认卡片皮肤"
+              />
+            </div>
+          )}
 
           <div className="fim-divider" />
 

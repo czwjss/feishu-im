@@ -1293,13 +1293,14 @@ export class UserAvatarPoller {
 
     const toDelete = new Set();
     for (const st of p2pEntries) {
+      const hasOverride = Boolean(cfg.chatWorkers?.[st.chatId]) || Object.hasOwn(cfg.chatSkins ?? {}, st.chatId);
       // Immediately drop quarantined bot/self P2P entries (even if previously suspended) when they have no Worker session.
-      if (this.#botP2pCache.has(st.chatId) && !st.sessionId && st.pending.length === 0 && !cfg.chatWorkers?.[st.chatId]) {
+      if (this.#botP2pCache.has(st.chatId) && !st.sessionId && st.pending.length === 0 && !hasOverride) {
         toDelete.add(st.chatId);
         continue;
       }
       // Protect suspended (`owner_takeover` & `manual`) entries — deleting them would silently resume!
-      if (isProtectedSuspend(st) || st.pending.length > 0 || cfg.chatWorkers?.[st.chatId]) continue;
+      if (isProtectedSuspend(st) || st.pending.length > 0 || hasOverride) continue;
       if (!st.suspendedAt && !st.sessionId && st.recentIds.length === 0 && !st.lastDispatchAt) {
         toDelete.add(st.chatId);
         continue;
@@ -1315,7 +1316,8 @@ export class UserAvatarPoller {
     if (remaining.length > MAX_P2P_STATE_ENTRIES) {
       remaining.sort((a, b) => p2pLastTouchMs(b) - p2pLastTouchMs(a));
       for (const st of remaining.slice(MAX_P2P_STATE_ENTRIES)) {
-        if (!isProtectedSuspend(st) && !activeP2pIds.has(st.chatId) && st.pending.length === 0 && !cfg.chatWorkers?.[st.chatId]) {
+        const hasOverride = Boolean(cfg.chatWorkers?.[st.chatId]) || Object.hasOwn(cfg.chatSkins ?? {}, st.chatId);
+        if (!isProtectedSuspend(st) && !activeP2pIds.has(st.chatId) && st.pending.length === 0 && !hasOverride) {
           toDelete.add(st.chatId);
         }
       }
@@ -1704,6 +1706,7 @@ export class UserAvatarPoller {
   }
   updateGroup(chatId, patch) { return this.#service.updateGroup(chatId, patch); }
   updateChatWorker(chatId, worker) { return this.#service.updateChatWorker(chatId, worker); }
+  updateChatSkin(chatId, skin) { return this.#service.updateChatSkin(chatId, skin); }
   suspendChat(target, opts) { return this.#service.suspendChat(target, opts); }
   resumeChat(target, opts) {
     const cid = this.#resolveChatId(target);

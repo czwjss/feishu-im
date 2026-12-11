@@ -5,6 +5,7 @@
  * manual suspend/resume anchoring, group discovery, and read models.
  */
 import { assertNonControlPreset } from '../core/store.js';
+import { assertValidCardSkinId } from '../core/card-skins.js';
 import {
   AVATAR_MAX_CURSOR_IDS,
   AVATAR_MAX_GROUPS,
@@ -84,6 +85,7 @@ export function createAvatarService({
       replyToBots: meta.replyToBots,
       configured,
       worker: cfg.chatWorkers?.[chatId] ?? null,
+      skin: cfg.chatSkins && Object.hasOwn(cfg.chatSkins, chatId) ? cfg.chatSkins[chatId] : null,
       sessionId: st?.sessionId ?? null,
       pendingCount,
       lastPollAt: tel?.lastPollAt ?? null,
@@ -390,6 +392,8 @@ export function createAvatarService({
       debounceMs: cfg.debounceMs,
       maxWaitMs: cfg.maxWaitMs,
       autoResumeAfterMs: cfg.autoResumeAfterMs,
+      skin: cfg.skin,
+      chatSkins: cfg.chatSkins,
       worker: cfg.worker,
       authorized: auth.authorized === true,
       ownerOpenId: auth.user?.openId ?? null,
@@ -407,6 +411,9 @@ export function createAvatarService({
     if (patch.worker && typeof patch.worker === 'object' && Object.hasOwn(patch.worker, 'agentPreset')) {
       assertNonControlPreset(patch.worker.agentPreset);
     }
+    const nextSkin = patch.skin !== undefined
+      ? assertValidCardSkinId(patch.skin, { fieldName: 'skin' })
+      : undefined;
     const auth = core.userAuth.status();
     const ts = now();
 
@@ -424,6 +431,7 @@ export function createAvatarService({
       if (patch.debounceMs !== undefined) next.debounceMs = patch.debounceMs;
       if (patch.maxWaitMs !== undefined) next.maxWaitMs = patch.maxWaitMs;
       if (patch.autoResumeAfterMs !== undefined) next.autoResumeAfterMs = patch.autoResumeAfterMs;
+      if (nextSkin !== undefined) next.skin = nextSkin;
       if (patch.worker && typeof patch.worker === 'object') {
         next.worker = { ...prev.worker, ...patch.worker };
       }
@@ -557,6 +565,29 @@ export function createAvatarService({
     return status();
   }
 
+  async function updateChatSkin(chatId, skin) {
+    const cleanId = typeof chatId === 'string' ? chatId.trim() : '';
+    if (!cleanId) throw Object.assign(new Error('缺少 chatId'), { code: 'bad-request' });
+    const normalized = assertValidCardSkinId(skin, { allowInherit: true, fieldName: 'skin' });
+    const prevSkins = store.config.chatSkins ?? {};
+    const hadOverride = Object.hasOwn(prevSkins, cleanId);
+    if ((normalized === null && !hadOverride) || (hadOverride && prevSkins[cleanId] === normalized)) {
+      return status();
+    }
+    await store.updateConfig((prev) => {
+      const chatSkins = { ...(prev.chatSkins ?? {}) };
+      if (normalized === null) delete chatSkins[cleanId];
+      else chatSkins[cleanId] = normalized;
+      return { ...prev, chatSkins };
+    });
+    emitStateChange({
+      type: 'config_updated',
+      chatId: cleanId,
+      sessionId: store.state.chats[cleanId]?.sessionId ?? null,
+    });
+    return status();
+  }
+
   async function suspendChat(target, { reason = AVATAR_SUSPEND_REASONS.MANUAL } = {}) {
     const cleanId = resolveChatId(target);
     if (!cleanId) throw notConfiguredError('未找到对应的分身会话');
@@ -645,7 +676,9 @@ export function createAvatarService({
       delete groups[cleanId];
       const chatWorkers = { ...(prev.chatWorkers ?? {}) };
       delete chatWorkers[cleanId];
-      return { ...prev, groups, chatWorkers };
+      const chatSkins = { ...(prev.chatSkins ?? {}) };
+      delete chatSkins[cleanId];
+      return { ...prev, groups, chatWorkers, chatSkins };
     });
     const prevSessionId = await store.withChatLock(cleanId, async () => {
       const existing = store.state.chats[cleanId];
@@ -715,6 +748,7 @@ export function createAvatarService({
     addGroup,
     updateGroup,
     updateChatWorker,
+    updateChatSkin,
     suspendChat,
     resumeChat,
     resumeAllSuspended,

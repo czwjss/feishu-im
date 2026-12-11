@@ -64,6 +64,7 @@ export function resolvePaths(config = {}) {
     bridgeState: resolve(config.bridgeStatePath ?? join(root, 'bridge-state.json')),
     avatarConfig: resolve(config.avatarConfigPath ?? join(root, 'avatar-config.json')),
     avatarState: resolve(config.avatarStatePath ?? join(root, 'avatar-state.json')),
+    skinCache: resolve(config.skinCachePath ?? join(root, 'skin-cache.json')),
     inboxDir: resolve(config.inboxDir ?? join(root, 'inbox')),
   });
 }
@@ -313,12 +314,20 @@ export function resolveAdminOpenId(app, userAuth = null) {
   return resolveAdmin(app, userAuth).openId;
 }
 
+export function normalizeCardsConfig(value) {
+  const src = value && typeof value === 'object' ? value : {};
+  return Object.freeze({
+    defaultSkin: cleanString(src.defaultSkin) ?? 'none',
+  });
+}
+
 function normalizeConfigDoc(value) {
   const src = value && typeof value === 'object' ? value : {};
   return Object.freeze({
     version: CONFIG_VERSION,
     app: normalizeAppConfig(src.app),
     bridge: normalizeBridgeConfig(src.bridge),
+    cards: normalizeCardsConfig(src.cards),
   });
 }
 
@@ -343,6 +352,7 @@ export class AppConfigStore {
   get path() { return this.#store.path; }
   get app() { return this.#store.value.app; }
   get bridge() { return this.#store.value.bridge; }
+  get cards() { return this.#store.value.cards; }
   get document() { return this.#store.value; }
 
   resolveAdmin(userAuth = null) {
@@ -397,6 +407,19 @@ export class AppConfigStore {
     return doc.bridge;
   }
 
+  async saveCards(patch = {}) {
+    const fields = definedFields(patch);
+    const doc = await this.#store.update((prev) => ({
+      ...prev,
+      version: CONFIG_VERSION,
+      cards: {
+        ...prev.cards,
+        ...fields,
+      },
+    }));
+    return doc.cards;
+  }
+
   async resolveSecret() {
     const app = this.app;
     if (!app || !this.#credentials) return null;
@@ -418,6 +441,7 @@ export class AppConfigStore {
         version: CONFIG_VERSION,
         app: null,
         bridge: normalizeBridgeConfig(null),
+        cards: normalizeCardsConfig(null),
       }));
     });
   }

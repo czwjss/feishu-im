@@ -9,6 +9,7 @@ import { AppRegistrationService } from './app-register.js';
 import { UserAuthService, UserTokenStore } from './auth-user.js';
 import { FeishuCoreClient } from './client.js';
 import { ContactNameCache } from './contact-cache.js';
+import { CardSkinStore } from './card-skins.js';
 
 export * from './store.js';
 export * from './scopes.js';
@@ -17,6 +18,7 @@ export * from './sandbox.js';
 export * from './app-register.js';
 export * from './auth-user.js';
 export * from './client.js';
+export * from './card-skins.js';
 export { ContactNameCache } from './contact-cache.js';
 
 export async function createCoreRuntime({
@@ -48,6 +50,12 @@ export async function createCoreRuntime({
   });
 
   const contactCache = new ContactNameCache({ client });
+  const skins = await new CardSkinStore({
+    path: paths.skinCache,
+    configStore,
+    client,
+    logger,
+  }).load();
 
   const registration = new AppRegistrationService({
     configStore,
@@ -57,6 +65,7 @@ export async function createCoreRuntime({
     onRegistered: async (saved, result) => {
       client.invalidate();
       contactCache.clear();
+      skins.invalidate();
       if (typeof onRegistered === 'function') {
         await onRegistered(saved, result);
       }
@@ -72,12 +81,14 @@ export async function createCoreRuntime({
     registration,
     client,
     contactCache,
+    skins,
     resolveAdmin: () => configStore.resolveAdmin(userAuth),
     resolveAdminOpenId: () => configStore.resolveAdminOpenId(userAuth),
     dispose() {
       registration.dispose();
       userAuth.dispose();
       contactCache.clear();
+      skins.dispose();
       client.invalidate();
     },
   };

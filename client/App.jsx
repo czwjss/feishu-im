@@ -59,7 +59,7 @@ export function ConsoleApp({ connection, openSession, onAvatarChanged, subscribe
   const onPatchSnapshot = React.useCallback((patch) => {
     if (!patch || typeof patch !== 'object') return;
     if (Object.hasOwn(patch, 'avatar')) avatarSeqRef.current += 1;
-    if (['bridge', 'bot', 'admin', 'sessions', 'catalogs'].some((k) => Object.hasOwn(patch, k))) {
+    if (['bridge', 'bot', 'admin', 'cards', 'sessions', 'catalogs'].some((k) => Object.hasOwn(patch, k))) {
       bridgeSeqRef.current += 1;
     }
     if (['app', 'hasSecret', 'userAuth', 'registration', 'launcherUrls'].some((k) => Object.hasOwn(patch, k))) {
@@ -175,6 +175,7 @@ export function ConsoleApp({ connection, openSession, onAvatarChanged, subscribe
                   ...(Object.hasOwn(res, 'bridge') ? { bridge: res.bridge } : {}),
                   ...(Object.hasOwn(res, 'bot') ? { bot: res.bot } : {}),
                   ...(Object.hasOwn(res, 'admin') ? { admin: res.admin } : {}),
+                  ...(Object.hasOwn(res, 'cards') ? { cards: res.cards } : {}),
                   catalogs: nextCatalogs,
                 };
               });

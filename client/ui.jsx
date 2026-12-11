@@ -592,3 +592,132 @@ export function CopyButton({ text, title = '复制' }) {
     </button>
   );
 }
+
+export function skinLabel(skins, skinId) {
+  if (!skinId || skinId === 'none') return '默认无皮肤';
+  const hit = Array.isArray(skins) ? skins.find((s) => s?.id === skinId) : null;
+  return hit?.name || skinId;
+}
+
+/**
+ * Visual miniature-card radio selector backed by `/api/feishu-im/skin-preview?id=...`.
+ * Supports light/dark live preview toggle, roving keyboard focus, and wireframe fallback on load error.
+ */
+export function SkinPicker({
+  skins = [],
+  value = 'none',
+  onChange,
+  disabled = false,
+  allowInherit = false,
+  inheritLabel = '跟随默认',
+  inheritDescription = '继承分身默认卡片皮肤',
+  compact = false,
+  ariaLabel = '卡片皮肤',
+}) {
+  const [failedUrls, setFailedUrls] = React.useState(() => ({}));
+
+  const options = React.useMemo(() => {
+    const base = Array.isArray(skins) && skins.length > 0
+      ? skins
+      : [{ id: 'none', name: '默认无皮肤', description: '飞书原生声明式 Card 2.0 样式', previewUrl: null, swatch: null }];
+    if (!allowInherit) return base;
+    return [
+      {
+        id: '',
+        name: inheritLabel,
+        description: inheritDescription,
+        previewUrl: null,
+        colors: null,
+        swatch: null,
+        isInherit: true,
+      },
+      ...base,
+    ];
+  }, [allowInherit, inheritDescription, inheritLabel, skins]);
+
+  const rawSelectedId = allowInherit && (value === null || value === undefined || value === '')
+    ? ''
+    : (typeof value === 'string' && value ? value : 'none');
+  const selectedId = options.some((o) => o.id === rawSelectedId)
+    ? rawSelectedId
+    : (allowInherit ? '' : 'none');
+
+  return (
+    <div
+      className="fim-skin-grid"
+      data-compact={compact ? 'true' : undefined}
+      role="radiogroup"
+      aria-label={ariaLabel}
+    >
+      {options.map((opt) => {
+        const active = selectedId === opt.id;
+        const showImg = Boolean(opt.previewUrl && !failedUrls[opt.previewUrl]);
+        const bodyBg = opt.isInherit ? undefined : '#ffffff';
+        const bannerBg = opt.colors?.headerBg?.light_mode || undefined;
+        return (
+          <button
+            key={opt.id || '__inherit__'}
+            type="button"
+            role="radio"
+            aria-checked={active}
+            className="fim-skin-card"
+            data-active={active ? 'true' : undefined}
+            disabled={disabled}
+            onClick={() => {
+              if (disabled || selectedId === opt.id) return;
+              onChange?.(opt.isInherit ? null : opt.id);
+            }}
+          >
+            <span
+              className="fim-skin-thumb"
+              data-kind={opt.isInherit ? 'inherit' : (showImg ? 'image' : 'plain')}
+              style={bodyBg ? { background: bodyBg } : undefined}
+            >
+              {opt.isInherit ? (
+                <span>继承上级设置</span>
+              ) : showImg ? (
+                <>
+                  <span className="fim-skin-banner" style={bannerBg ? { background: bannerBg } : undefined}>
+                    <img
+                      src={opt.previewUrl}
+                      alt={opt.name}
+                      loading="lazy"
+                      onError={() => setFailedUrls((prev) => (prev[opt.previewUrl] ? prev : { ...prev, [opt.previewUrl]: true }))}
+                    />
+                  </span>
+                  <span className="fim-skin-mock-body" aria-hidden="true">
+                    <span />
+                    <span />
+                  </span>
+                </>
+              ) : (
+                <span className="fim-skin-wireframe" aria-hidden="true">
+                  <span style={opt.swatch?.accent ? { background: opt.swatch.accent, opacity: 0.72 } : undefined} />
+                  <span />
+                  <span />
+                </span>
+              )}
+              {active && (
+                <span className="fim-skin-check" aria-hidden="true">
+                  <Icon name="check" size={10} />
+                </span>
+              )}
+            </span>
+            <span className="fim-skin-head">
+              <span className="fim-skin-name" title={opt.name}>{opt.name}</span>
+              {opt.swatch && (
+                <span className="fim-skin-swatches" aria-hidden="true">
+                  <span className="fim-skin-dot" style={{ background: opt.swatch.light }} />
+                  <span className="fim-skin-dot" style={{ background: opt.swatch.dark }} />
+                </span>
+              )}
+            </span>
+            {opt.description && (
+              <span className="fim-skin-desc" title={opt.description}>{opt.description}</span>
+            )}
+          </button>
+        );
+      })}
+    </div>
+  );
+}

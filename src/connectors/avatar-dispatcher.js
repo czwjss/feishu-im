@@ -289,6 +289,10 @@ export class AvatarDispatcher {
     return Boolean(this.#store.config.enabled);
   }
 
+  get avatarConfig() {
+    return this.#store.config;
+  }
+
   /** Whether `sessionId` belongs to a managed Avatar Worker session. */
   isAvatarSession(sessionId) {
     return Boolean(this.#store.findChatBySession(sessionId));

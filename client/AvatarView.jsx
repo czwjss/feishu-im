@@ -3,6 +3,7 @@ import { callRpc } from './rpc.js';
 import {
   Icon,
   Select,
+  SkinPicker,
   StatusChip,
   Switch,
   Tip,
@@ -10,6 +11,7 @@ import {
   countWorkerOverrides,
   draftToWorkerPayload,
   formatActiveTime,
+  skinLabel,
   summarizeWorkerOverrides,
   workerToDraft,
 } from './ui.jsx';
@@ -41,6 +43,18 @@ const GROUP_MODE_OPTIONS = [
 
 const isSuspendedChat = (c) => c?.suspended === true;
 
+function sameWorkerOverride(a, b) {
+  const keys = ['workspace', 'reasoningEffort', 'permissionPreset', 'agentPreset'];
+  for (const k of keys) {
+    if ((a?.[k] ?? null) !== (b?.[k] ?? null)) return false;
+  }
+  const ma = a?.model ?? null;
+  const mb = b?.model ?? null;
+  if (!ma && !mb) return true;
+  if (!ma || !mb) return false;
+  return (ma.provider ?? null) === (mb.provider ?? null) && (ma.model ?? null) === (mb.model ?? null);
+}
+
 const EMPTY_CATALOGS = Object.freeze({
   workspaces: [],
   models: [],
@@ -49,9 +63,11 @@ const EMPTY_CATALOGS = Object.freeze({
   agentPresets: [],
 });
 const EMPTY_CHATS = Object.freeze([]);
+const EMPTY_SKINS = Object.freeze([]);
 
 export function AvatarView({ connection, snapshot, openSession, onRefresh, onPatchSnapshot, onNotify }) {
   const avatar = snapshot?.avatar ?? null;
+  const skins = Array.isArray(snapshot?.skins) ? snapshot.skins : EMPTY_SKINS;
   const catalogs = snapshot?.catalogs ?? EMPTY_CATALOGS;
   const authorized = avatar?.authorized === true;
   const chats = avatar?.chats ?? EMPTY_CHATS;
@@ -80,6 +96,7 @@ export function AvatarView({ connection, snapshot, openSession, onRefresh, onPat
   const [kwDrafts, setKwDrafts] = React.useState({});
   const [openWorkerId, setOpenWorkerId] = React.useState(null);
   const [workerDrafts, setWorkerDrafts] = React.useState({});
+  const [skinDrafts, setSkinDrafts] = React.useState({});
   const [busyKeys, setBusyKeys] = React.useState(() => new Set());
   const isBusy = (key) => busyKeys.has(key);
 
@@ -191,6 +208,10 @@ export function AvatarView({ connection, snapshot, openSession, onRefresh, onPat
       ...prev,
       [chat.chatId]: workerToDraft(chat.worker),
     }));
+    setSkinDrafts((prev) => ({
+      ...prev,
+      [chat.chatId]: chat.skin ?? null,
+    }));
     setOpenWorkerId(chat.chatId);
   };
 
@@ -209,9 +230,15 @@ export function AvatarView({ connection, snapshot, openSession, onRefresh, onPat
     const kwVal = kwDrafts[c.chatId] ?? (c.keywords ?? []).join(', ');
     const kwDirty = isGroup && c.mode === 'keyword' && kwVal !== (c.keywords ?? []).join(', ');
     const overrideCount = countWorkerOverrides(c.worker);
-    const workerSummary = summarizeWorkerOverrides(c.worker, catalogs).join(' · ');
+    const hasSkinOverride = typeof c.skin === 'string' && c.skin.length > 0;
+    const totalOverrideCount = overrideCount + (hasSkinOverride ? 1 : 0);
+    const workerSummary = [
+      summarizeWorkerOverrides(c.worker, catalogs).join(' · '),
+      hasSkinOverride ? `皮肤：${skinLabel(skins, c.skin)}` : '',
+    ].filter(Boolean).join(' · ');
     const expanded = openWorkerId === c.chatId;
     const draft = workerDrafts[c.chatId] ?? workerToDraft(c.worker);
+    const skinDraft = Object.hasOwn(skinDrafts, c.chatId) ? skinDrafts[c.chatId] : (c.skin ?? null);
     const suspended = c.suspended === true;
     const chatConfigured = c.configured !== false;
     const suspendReasonLabel = c.suspendReason === 'manual' ? '手动挂起' : '本人接管';
@@ -245,11 +272,16 @@ export function AvatarView({ connection, snapshot, openSession, onRefresh, onPat
               待派发 {c.pendingCount}{c.retryCount > 0 ? ` · 重试 ${c.retryCount}` : ''}
             </span>
           )}
+          {hasSkinOverride && (
+            <span className="fim-chip fim-chip-sm" title="该会话已覆盖分身默认卡片皮肤">
+              {skinLabel(skins, c.skin)}
+            </span>
+          )}
 
           <div className="fim-row fim-chat-actions">
             <button
               type="button"
-              className={`fim-btn fim-btn-sm ${expanded || overrideCount > 0 ? 'fim-btn-soft' : 'fim-btn-ghost'}`}
+              className={`fim-btn fim-btn-sm ${expanded || totalOverrideCount > 0 ? 'fim-btn-soft' : 'fim-btn-ghost'}`}
               title={workerSummary || undefined}
               onClick={() => toggleChatWorker(c)}
             >
@@ -404,16 +436,25 @@ export function AvatarView({ connection, snapshot, openSession, onRefresh, onPat
                 <span>单会话 Worker 覆盖</span>
                 <Tip align="left" text="留空项自动继承上方分身「默认 Worker」或 DSH 默认；模型/思考强度/权限档位会立即同步到当前分身会话（若清除覆盖后默认 Worker 也未设置对应项，已创建的会话不会自动回退到 DSH 全局默认）" />
               </span>
-              {overrideCount > 0 && (
+              {totalOverrideCount > 0 && (
                 <button
                   type="button"
                   className="fim-btn fim-btn-sm fim-btn-ghost"
                   disabled={isBusy(`cworker:${c.chatId}`)}
                   onClick={() => run(`cworker:${c.chatId}`, async () => {
-                    const res = await callRpc(connection, 'avatar.manage', { action: 'chat_worker', chatId: c.chatId, worker: null });
-                    await patchAvatarFromRes(res);
-                    setOpenWorkerId(null);
-                    onNotify('ok', '已恢复跟随默认 Worker');
+                    let lastRes = null;
+                    try {
+                      if (overrideCount > 0) {
+                        lastRes = await callRpc(connection, 'avatar.manage', { action: 'chat_worker', chatId: c.chatId, worker: null });
+                      }
+                      if (hasSkinOverride) {
+                        lastRes = await callRpc(connection, 'avatar.manage', { action: 'chat_skin', chatId: c.chatId, skin: null });
+                      }
+                      setOpenWorkerId(null);
+                      onNotify('ok', '已恢复跟随分身默认配置');
+                    } finally {
+                      if (lastRes) await patchAvatarFromRes(lastRes);
+                    }
                   })}
                 >
                   恢复默认
@@ -431,6 +472,29 @@ export function AvatarView({ connection, snapshot, openSession, onRefresh, onPat
               defaultLabel="跟随默认 Worker"
             />
 
+            {skins.length > 0 && (
+              <>
+                <div className="fim-divider" />
+                <div className="fim-field">
+                  <span className="fim-section-label">
+                    <span>单会话卡片皮肤</span>
+                    <Tip align="left" text="选择「跟随分身默认」继承上方分身默认皮肤；显式选择「默认无皮肤」可仅对该会话关闭皮肤" />
+                  </span>
+                  <SkinPicker
+                    compact
+                    allowInherit
+                    inheritLabel="跟随分身默认"
+                    inheritDescription={`当前默认：${skinLabel(skins, avatar?.skin)}`}
+                    skins={skins}
+                    value={skinDraft}
+                    onChange={(val) => setSkinDrafts((prev) => ({ ...prev, [c.chatId]: val }))}
+                    disabled={isBusy(`cworker:${c.chatId}`)}
+                    ariaLabel="单会话卡片皮肤"
+                  />
+                </div>
+              </>
+            )}
+
             <div className="fim-row" style={{ justifyContent: 'flex-end' }}>
               <button type="button" className="fim-btn fim-btn-sm fim-btn-ghost" onClick={() => setOpenWorkerId(null)}>
                 取消
@@ -440,15 +504,35 @@ export function AvatarView({ connection, snapshot, openSession, onRefresh, onPat
                 className="fim-btn fim-btn-sm fim-btn-primary"
                 disabled={isBusy(`cworker:${c.chatId}`)}
                 onClick={() => run(`cworker:${c.chatId}`, async () => {
-                  const payload = draftToWorkerPayload(draft);
-                  const res = await callRpc(connection, 'avatar.manage', {
-                    action: 'chat_worker',
-                    chatId: c.chatId,
-                    worker: payload,
-                  });
-                  await patchAvatarFromRes(res);
-                  setOpenWorkerId(null);
-                  onNotify('ok', '单会话 Worker 配置已生效');
+                  const nextWorker = draftToWorkerPayload(draft);
+                  const prevWorker = draftToWorkerPayload(workerToDraft(c.worker));
+                  const workerChanged = !sameWorkerOverride(nextWorker, prevWorker);
+                  const skinChanged = skinDraft !== (c.skin ?? null);
+                  if (!workerChanged && !skinChanged) {
+                    setOpenWorkerId(null);
+                    return;
+                  }
+                  let lastRes = null;
+                  try {
+                    if (workerChanged) {
+                      lastRes = await callRpc(connection, 'avatar.manage', {
+                        action: 'chat_worker',
+                        chatId: c.chatId,
+                        worker: nextWorker,
+                      });
+                    }
+                    if (skinChanged) {
+                      lastRes = await callRpc(connection, 'avatar.manage', {
+                        action: 'chat_skin',
+                        chatId: c.chatId,
+                        skin: skinDraft,
+                      });
+                    }
+                    setOpenWorkerId(null);
+                    onNotify('ok', '单会话配置已生效');
+                  } finally {
+                    if (lastRes) await patchAvatarFromRes(lastRes);
+                  }
                 })}
               >
                 <Icon name="save" size={12.5} />
@@ -572,6 +656,35 @@ export function AvatarView({ connection, snapshot, openSession, onRefresh, onPat
             />
           </div>
         </div>
+
+        {skins.length > 0 && (
+          <div className="fim-stack" style={{ gap: 8 }}>
+            <div className="fim-divider" />
+            <div className="fim-between">
+              <span className="fim-section-label">
+                <span>默认卡片皮肤</span>
+                <Tip
+                  align="left"
+                  text="仅作用于分身会话的 Card 2.0 回复与转交卡「按建议回复」（与非分身业务会话配置独立、互不回退）；可在下方单会话「设置」中单独覆盖或关闭"
+                />
+              </span>
+              <span className="fim-chip fim-chip-sm" data-tone={avatar?.skin && avatar.skin !== 'none' ? 'brand' : undefined}>
+                {skinLabel(skins, avatar?.skin)}
+              </span>
+            </div>
+            <SkinPicker
+              compact
+              skins={skins}
+              value={avatar?.skin ?? 'none'}
+              disabled={isBusy('cfg')}
+              onChange={(nextSkin) => toggleConfig(
+                { skin: nextSkin || 'none' },
+                `分身默认皮肤已切换为「${skinLabel(skins, nextSkin)}」`,
+              )}
+              ariaLabel="分身默认卡片皮肤"
+            />
+          </div>
+        )}
 
         {showAdvanced && (
           <form className="fim-drawer" onSubmit={saveAdvanced}>

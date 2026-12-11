@@ -964,6 +964,183 @@ var CONSOLE_CSS = `
   border: 1px solid rgba(51, 112, 255, 0.24);
   animation: fim-fade-in .15s ease;
 }
+
+/* \u2500\u2500\u2500 Card Skin Picker \u2500\u2500\u2500 */
+.fim-skin-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(188px, 1fr));
+  gap: 10px;
+}
+.fim-skin-grid[data-compact="true"] {
+  grid-template-columns: repeat(auto-fill, minmax(162px, 1fr));
+  gap: 8px;
+}
+.fim-root .fim-skin-card {
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+  padding: 8px;
+  text-align: left;
+  border-radius: var(--fim-radius-md);
+  border: 1px solid var(--fim-border-strong);
+  background: var(--fim-surface);
+  color: var(--fim-fg);
+  box-shadow: var(--fim-shadow-sm);
+  min-width: 0;
+}
+.fim-root .fim-skin-card:hover:not(:disabled) {
+  border-color: var(--fim-border-hover);
+  background: var(--fim-subtle);
+}
+.fim-root .fim-skin-card[data-active="true"] {
+  border-color: var(--fim-brand);
+  background: var(--fim-brand-soft);
+  box-shadow: 0 0 0 2px var(--fim-brand-ring);
+}
+.fim-root .fim-skin-card:focus-visible {
+  outline: none;
+  box-shadow: 0 0 0 3px var(--fim-brand-ring);
+}
+.fim-root .fim-skin-card:disabled {
+  opacity: 0.55;
+  cursor: not-allowed;
+}
+.fim-skin-thumb {
+  position: relative;
+  height: 58px;
+  border-radius: 7px;
+  overflow: hidden;
+  border: 1px solid var(--fim-border-strong);
+  display: flex;
+  flex-direction: column;
+  justify-content: center;
+  background: var(--fim-bg);
+}
+.fim-skin-grid[data-compact="true"] .fim-skin-thumb {
+  height: 50px;
+}
+.fim-skin-thumb[data-kind="image"] {
+  justify-content: flex-start;
+}
+.fim-skin-thumb[data-kind="plain"] {
+  align-items: center;
+}
+.fim-skin-thumb[data-kind="inherit"] {
+  border-style: dashed;
+  align-items: center;
+  color: var(--fim-muted);
+  font-size: 11.5px;
+  gap: 5px;
+}
+.fim-skin-banner {
+  flex: none;
+  height: 30px;
+  width: 100%;
+  overflow: hidden;
+}
+.fim-skin-grid[data-compact="true"] .fim-skin-banner {
+  height: 26px;
+}
+.fim-skin-banner img {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  object-position: right bottom;
+  display: block;
+}
+.fim-skin-mock-body {
+  flex: 1;
+  display: flex;
+  flex-direction: column;
+  justify-content: center;
+  gap: 4px;
+  padding: 0 9px;
+}
+.fim-skin-mock-body span {
+  display: block;
+  height: 4px;
+  border-radius: 999px;
+  width: 72%;
+  background: rgba(15, 23, 42, 0.16);
+}
+.fim-skin-mock-body span:last-child {
+  width: 46%;
+  opacity: 0.7;
+}
+.fim-skin-wireframe {
+  width: 76%;
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+}
+.fim-skin-wireframe span {
+  display: block;
+  height: 4.5px;
+  border-radius: 999px;
+  background: rgba(15, 23, 42, 0.14);
+}
+.fim-skin-wireframe span:first-child {
+  width: 48%;
+  height: 5.5px;
+}
+.fim-skin-wireframe span:last-child {
+  width: 68%;
+}
+.fim-skin-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  min-width: 0;
+}
+.fim-skin-name {
+  font-size: 12.5px;
+  font-weight: 600;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.fim-skin-grid[data-compact="true"] .fim-skin-name {
+  font-size: 12px;
+}
+.fim-skin-swatches {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  flex: none;
+}
+.fim-skin-dot {
+  width: 10px;
+  height: 10px;
+  border-radius: 50%;
+  border: 1px solid rgba(15, 23, 42, 0.2);
+}
+.fim-skin-desc {
+  font-size: 11px;
+  line-height: 1.35;
+  color: var(--fim-muted);
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+}
+.fim-skin-grid[data-compact="true"] .fim-skin-desc {
+  -webkit-line-clamp: 1;
+}
+.fim-skin-check {
+  position: absolute;
+  top: 4px;
+  left: 4px;
+  width: 16px;
+  height: 16px;
+  border-radius: 50%;
+  background: var(--fim-brand);
+  color: #ffffff;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  box-shadow: 0 1px 4px rgba(15, 23, 42, 0.28);
+}
 `;
 
 // client/ui.jsx
@@ -1448,6 +1625,93 @@ function CopyButton({ text, title = "\u590D\u5236" }) {
     /* @__PURE__ */ import_react.default.createElement(Icon, { name: copied ? "check" : "copy", size: 13, style: copied ? { color: "var(--fim-ok)" } : void 0 })
   );
 }
+function skinLabel(skins, skinId) {
+  if (!skinId || skinId === "none") return "\u9ED8\u8BA4\u65E0\u76AE\u80A4";
+  const hit = Array.isArray(skins) ? skins.find((s) => s?.id === skinId) : null;
+  return hit?.name || skinId;
+}
+function SkinPicker({
+  skins = [],
+  value = "none",
+  onChange,
+  disabled = false,
+  allowInherit = false,
+  inheritLabel = "\u8DDF\u968F\u9ED8\u8BA4",
+  inheritDescription = "\u7EE7\u627F\u5206\u8EAB\u9ED8\u8BA4\u5361\u7247\u76AE\u80A4",
+  compact = false,
+  ariaLabel = "\u5361\u7247\u76AE\u80A4"
+}) {
+  const [failedUrls, setFailedUrls] = import_react.default.useState(() => ({}));
+  const options = import_react.default.useMemo(() => {
+    const base = Array.isArray(skins) && skins.length > 0 ? skins : [{ id: "none", name: "\u9ED8\u8BA4\u65E0\u76AE\u80A4", description: "\u98DE\u4E66\u539F\u751F\u58F0\u660E\u5F0F Card 2.0 \u6837\u5F0F", previewUrl: null, swatch: null }];
+    if (!allowInherit) return base;
+    return [
+      {
+        id: "",
+        name: inheritLabel,
+        description: inheritDescription,
+        previewUrl: null,
+        colors: null,
+        swatch: null,
+        isInherit: true
+      },
+      ...base
+    ];
+  }, [allowInherit, inheritDescription, inheritLabel, skins]);
+  const rawSelectedId = allowInherit && (value === null || value === void 0 || value === "") ? "" : typeof value === "string" && value ? value : "none";
+  const selectedId = options.some((o) => o.id === rawSelectedId) ? rawSelectedId : allowInherit ? "" : "none";
+  return /* @__PURE__ */ import_react.default.createElement(
+    "div",
+    {
+      className: "fim-skin-grid",
+      "data-compact": compact ? "true" : void 0,
+      role: "radiogroup",
+      "aria-label": ariaLabel
+    },
+    options.map((opt) => {
+      const active = selectedId === opt.id;
+      const showImg = Boolean(opt.previewUrl && !failedUrls[opt.previewUrl]);
+      const bodyBg = opt.isInherit ? void 0 : "#ffffff";
+      const bannerBg = opt.colors?.headerBg?.light_mode || void 0;
+      return /* @__PURE__ */ import_react.default.createElement(
+        "button",
+        {
+          key: opt.id || "__inherit__",
+          type: "button",
+          role: "radio",
+          "aria-checked": active,
+          className: "fim-skin-card",
+          "data-active": active ? "true" : void 0,
+          disabled,
+          onClick: () => {
+            if (disabled || selectedId === opt.id) return;
+            onChange?.(opt.isInherit ? null : opt.id);
+          }
+        },
+        /* @__PURE__ */ import_react.default.createElement(
+          "span",
+          {
+            className: "fim-skin-thumb",
+            "data-kind": opt.isInherit ? "inherit" : showImg ? "image" : "plain",
+            style: bodyBg ? { background: bodyBg } : void 0
+          },
+          opt.isInherit ? /* @__PURE__ */ import_react.default.createElement("span", null, "\u7EE7\u627F\u4E0A\u7EA7\u8BBE\u7F6E") : showImg ? /* @__PURE__ */ import_react.default.createElement(import_react.default.Fragment, null, /* @__PURE__ */ import_react.default.createElement("span", { className: "fim-skin-banner", style: bannerBg ? { background: bannerBg } : void 0 }, /* @__PURE__ */ import_react.default.createElement(
+            "img",
+            {
+              src: opt.previewUrl,
+              alt: opt.name,
+              loading: "lazy",
+              onError: () => setFailedUrls((prev) => prev[opt.previewUrl] ? prev : { ...prev, [opt.previewUrl]: true })
+            }
+          )), /* @__PURE__ */ import_react.default.createElement("span", { className: "fim-skin-mock-body", "aria-hidden": "true" }, /* @__PURE__ */ import_react.default.createElement("span", null), /* @__PURE__ */ import_react.default.createElement("span", null))) : /* @__PURE__ */ import_react.default.createElement("span", { className: "fim-skin-wireframe", "aria-hidden": "true" }, /* @__PURE__ */ import_react.default.createElement("span", { style: opt.swatch?.accent ? { background: opt.swatch.accent, opacity: 0.72 } : void 0 }), /* @__PURE__ */ import_react.default.createElement("span", null), /* @__PURE__ */ import_react.default.createElement("span", null)),
+          active && /* @__PURE__ */ import_react.default.createElement("span", { className: "fim-skin-check", "aria-hidden": "true" }, /* @__PURE__ */ import_react.default.createElement(Icon, { name: "check", size: 10 }))
+        ),
+        /* @__PURE__ */ import_react.default.createElement("span", { className: "fim-skin-head" }, /* @__PURE__ */ import_react.default.createElement("span", { className: "fim-skin-name", title: opt.name }, opt.name), opt.swatch && /* @__PURE__ */ import_react.default.createElement("span", { className: "fim-skin-swatches", "aria-hidden": "true" }, /* @__PURE__ */ import_react.default.createElement("span", { className: "fim-skin-dot", style: { background: opt.swatch.light } }), /* @__PURE__ */ import_react.default.createElement("span", { className: "fim-skin-dot", style: { background: opt.swatch.dark } }))),
+        opt.description && /* @__PURE__ */ import_react.default.createElement("span", { className: "fim-skin-desc", title: opt.description }, opt.description)
+      );
+    })
+  );
+}
 
 // client/AccessView.jsx
 var import_react2 = __toESM(require("react"), 1);
@@ -1889,7 +2153,7 @@ function folderName(cwd) {
   if (typeof cwd !== "string" || !cwd.trim()) return "";
   return cwd.trim().split("/").filter(Boolean).pop() || cwd.trim();
 }
-function toConfigForm(bridge, app) {
+function toConfigForm(bridge, app, cards) {
   return {
     ...workerToDraft({
       workspace: bridge?.workspace,
@@ -1901,6 +2165,7 @@ function toConfigForm(bridge, app) {
     busyMode: bridge?.busyMode ?? "queue",
     reactionEnabled: bridge?.reactionEnabled !== false,
     reactionEmoji: bridge?.reactionEmoji ?? "Typing",
+    defaultCardSkin: cards?.defaultSkin ?? "none",
     adminOpenId: app?.adminOpenId ?? "",
     controlWorkspace: bridge?.controlWorkspace ?? "",
     controlTitle: bridge?.controlTitle ?? ""
@@ -1928,6 +2193,8 @@ function buildWorkspaceList(workspaces = []) {
 var EMPTY_BOT = Object.freeze({ state: "unconfigured" });
 var EMPTY_BRIDGE = Object.freeze({ enabled: true, busyMode: "queue", reactionEnabled: true, reactionEmoji: "Typing" });
 var EMPTY_ADMIN = Object.freeze({ adminOpenId: "", resolvedAdminOpenId: "", source: "none" });
+var EMPTY_CARDS = Object.freeze({ defaultSkin: "none" });
+var EMPTY_SKINS = Object.freeze([]);
 var EMPTY_CATALOGS = Object.freeze({
   sessions: [],
   workspaces: [],
@@ -1941,6 +2208,8 @@ function BotView({ connection, snapshot, openSession, onRefresh, onPatchSnapshot
   const bot = snapshot?.bot ?? EMPTY_BOT;
   const bridge = snapshot?.bridge ?? EMPTY_BRIDGE;
   const admin = snapshot?.admin ?? EMPTY_ADMIN;
+  const cards = snapshot?.cards ?? EMPTY_CARDS;
+  const skins = Array.isArray(snapshot?.skins) ? snapshot.skins : EMPTY_SKINS;
   const catalogs = snapshot?.catalogs ?? EMPTY_CATALOGS;
   const bridgeEnabled = bridge?.enabled !== false;
   const isUserAuthAdmin = admin.source === "user_auth";
@@ -1975,7 +2244,7 @@ function BotView({ connection, snapshot, openSession, onRefresh, onPatchSnapshot
     ],
     [baseWorkspaces]
   );
-  const [form, setForm] = import_react3.default.useState(() => toConfigForm(bridge, app));
+  const [form, setForm] = import_react3.default.useState(() => toConfigForm(bridge, app, cards));
   const [dirty, setDirty] = import_react3.default.useState(false);
   const [customWsMode, setCustomWsMode] = import_react3.default.useState(() => {
     const cur = String(bridge?.controlWorkspace ?? "").trim();
@@ -1996,16 +2265,16 @@ function BotView({ connection, snapshot, openSession, onRefresh, onPatchSnapshot
   const isBusy = (key) => busyKeys.has(key);
   import_react3.default.useEffect(() => {
     if (dirty) return;
-    setForm(toConfigForm(bridge, app));
+    setForm(toConfigForm(bridge, app, cards));
     const cur = String(bridge?.controlWorkspace ?? "").trim();
     setCustomWsMode(Boolean(cur && !knownWorkspacePaths.has(cur)));
-  }, [bridge, app, dirty, knownWorkspacePaths]);
+  }, [bridge, app, cards, dirty, knownWorkspacePaths]);
   const set = (k, v) => {
     setForm((prev) => ({ ...prev, [k]: v }));
     setDirty(true);
   };
   const resetForm = () => {
-    setForm(toConfigForm(bridge, app));
+    setForm(toConfigForm(bridge, app, cards));
     const cur = String(bridge?.controlWorkspace ?? "").trim();
     setCustomWsMode(Boolean(cur && !knownWorkspacePaths.has(cur)));
     setDirty(false);
@@ -2032,7 +2301,7 @@ function BotView({ connection, snapshot, openSession, onRefresh, onPatchSnapshot
   const patchBridgeFromRes = async (res, { extraSessions = null, forceRefresh = false } = {}) => {
     if (!forceRefresh && res && onPatchSnapshot) {
       const patch = {};
-      for (const k of ["bridge", "bot", "admin", "app", "sessions"]) {
+      for (const k of ["bridge", "bot", "admin", "app", "cards", "sessions"]) {
         if (Object.hasOwn(res, k)) patch[k] = res[k];
       }
       if (Array.isArray(extraSessions)) patch.sessions = extraSessions;
@@ -2093,6 +2362,7 @@ function BotView({ connection, snapshot, openSession, onRefresh, onPatchSnapshot
         busyMode: form.busyMode,
         reactionEnabled: form.reactionEnabled,
         reactionEmoji: form.reactionEmoji.trim() || "Typing",
+        defaultCardSkin: form.defaultCardSkin || "none",
         ...app ? { adminOpenId: form.adminOpenId.trim() } : {},
         controlWorkspace: cw || null,
         clearControlWorkspace: !cw,
@@ -2340,6 +2610,23 @@ function BotView({ connection, snapshot, openSession, onRefresh, onPatchSnapshot
         "aria-label": "\u5904\u7406\u4E2D\u8868\u60C5\u540D\u79F0"
       }
     )))),
+    skins.length > 0 && /* @__PURE__ */ import_react3.default.createElement("div", { className: "fim-field" }, /* @__PURE__ */ import_react3.default.createElement("span", { className: "fim-label" }, "\u4E1A\u52A1\u6D88\u606F\u9ED8\u8BA4\u76AE\u80A4", /* @__PURE__ */ import_react3.default.createElement(
+      Tip,
+      {
+        align: "left",
+        text: "\u4EC5\u4F5C\u7528\u4E8E\u975E\u5206\u8EAB\u4F1A\u8BDD\u901A\u8FC7 feishu_im \u53D1\u9001\u7684 Card 2.0 \u6D88\u606F\uFF08\u6D41\u5F0F\u56DE\u590D\u3001\u83DC\u5355/\u5BA1\u6279\u5361\u4E0D\u53D8\uFF0C\u4E2A\u4EBA\u5206\u8EAB\u5728\u300C\u5206\u8EAB\u300D\u9875\u72EC\u7ACB\u914D\u7F6E\u3001\u4E92\u4E0D\u56DE\u9000\uFF09\uFF1Bcompact\uFF08400\xD735\uFF09\u4E0E default\uFF08600\xD735\uFF09\u5404\u914D\u72EC\u7ACB\u5355\u5F20\u52A8\u6001\u9876\u56FE\uFF0C\u6807\u9898\u7EDF\u4E00\u5728\u6B63\u6587\u533A\u6574\u884C\u5C55\u793A"
+      }
+    )), /* @__PURE__ */ import_react3.default.createElement(
+      SkinPicker,
+      {
+        compact: true,
+        skins,
+        value: form.defaultCardSkin,
+        onChange: (v) => set("defaultCardSkin", v || "none"),
+        disabled: isBusy("save") || isBusy("save-rebuild"),
+        ariaLabel: "\u4E1A\u52A1\u6D88\u606F\u9ED8\u8BA4\u5361\u7247\u76AE\u80A4"
+      }
+    )),
     /* @__PURE__ */ import_react3.default.createElement("div", { className: "fim-divider" }),
     /* @__PURE__ */ import_react3.default.createElement("div", { className: "fim-stack", style: { gap: 10 } }, /* @__PURE__ */ import_react3.default.createElement(
       "div",
@@ -2726,6 +3013,17 @@ var GROUP_MODE_OPTIONS = [
   { value: "all", label: "\u5168\u90E8\u6D88\u606F" }
 ];
 var isSuspendedChat = (c) => c?.suspended === true;
+function sameWorkerOverride(a, b) {
+  const keys = ["workspace", "reasoningEffort", "permissionPreset", "agentPreset"];
+  for (const k of keys) {
+    if ((a?.[k] ?? null) !== (b?.[k] ?? null)) return false;
+  }
+  const ma = a?.model ?? null;
+  const mb = b?.model ?? null;
+  if (!ma && !mb) return true;
+  if (!ma || !mb) return false;
+  return (ma.provider ?? null) === (mb.provider ?? null) && (ma.model ?? null) === (mb.model ?? null);
+}
 var EMPTY_CATALOGS2 = Object.freeze({
   workspaces: [],
   models: [],
@@ -2734,8 +3032,10 @@ var EMPTY_CATALOGS2 = Object.freeze({
   agentPresets: []
 });
 var EMPTY_CHATS = Object.freeze([]);
+var EMPTY_SKINS2 = Object.freeze([]);
 function AvatarView({ connection, snapshot, openSession, onRefresh, onPatchSnapshot, onNotify }) {
   const avatar = snapshot?.avatar ?? null;
+  const skins = Array.isArray(snapshot?.skins) ? snapshot.skins : EMPTY_SKINS2;
   const catalogs = snapshot?.catalogs ?? EMPTY_CATALOGS2;
   const authorized = avatar?.authorized === true;
   const chats = avatar?.chats ?? EMPTY_CHATS;
@@ -2761,6 +3061,7 @@ function AvatarView({ connection, snapshot, openSession, onRefresh, onPatchSnaps
   const [kwDrafts, setKwDrafts] = import_react4.default.useState({});
   const [openWorkerId, setOpenWorkerId] = import_react4.default.useState(null);
   const [workerDrafts, setWorkerDrafts] = import_react4.default.useState({});
+  const [skinDrafts, setSkinDrafts] = import_react4.default.useState({});
   const [busyKeys, setBusyKeys] = import_react4.default.useState(() => /* @__PURE__ */ new Set());
   const isBusy = (key) => busyKeys.has(key);
   import_react4.default.useEffect(() => {
@@ -2860,6 +3161,10 @@ function AvatarView({ connection, snapshot, openSession, onRefresh, onPatchSnaps
       ...prev,
       [chat.chatId]: workerToDraft(chat.worker)
     }));
+    setSkinDrafts((prev) => ({
+      ...prev,
+      [chat.chatId]: chat.skin ?? null
+    }));
     setOpenWorkerId(chat.chatId);
   };
   const updateChatWorkerDraft = (chatId, key, val) => {
@@ -2875,9 +3180,15 @@ function AvatarView({ connection, snapshot, openSession, onRefresh, onPatchSnaps
     const kwVal = kwDrafts[c.chatId] ?? (c.keywords ?? []).join(", ");
     const kwDirty = isGroup && c.mode === "keyword" && kwVal !== (c.keywords ?? []).join(", ");
     const overrideCount = countWorkerOverrides(c.worker);
-    const workerSummary = summarizeWorkerOverrides(c.worker, catalogs).join(" \xB7 ");
+    const hasSkinOverride = typeof c.skin === "string" && c.skin.length > 0;
+    const totalOverrideCount = overrideCount + (hasSkinOverride ? 1 : 0);
+    const workerSummary = [
+      summarizeWorkerOverrides(c.worker, catalogs).join(" \xB7 "),
+      hasSkinOverride ? `\u76AE\u80A4\uFF1A${skinLabel(skins, c.skin)}` : ""
+    ].filter(Boolean).join(" \xB7 ");
     const expanded = openWorkerId === c.chatId;
     const draft = workerDrafts[c.chatId] ?? workerToDraft(c.worker);
+    const skinDraft = Object.hasOwn(skinDrafts, c.chatId) ? skinDrafts[c.chatId] : c.skin ?? null;
     const suspended = c.suspended === true;
     const chatConfigured = c.configured !== false;
     const suspendReasonLabel = c.suspendReason === "manual" ? "\u624B\u52A8\u6302\u8D77" : "\u672C\u4EBA\u63A5\u7BA1";
@@ -2893,11 +3204,11 @@ ${c.chatId}` }, c.title || "\u672A\u547D\u540D\u4F1A\u8BDD")), /* @__PURE__ */ i
       },
       "\u5DF2\u6302\u8D77 \xB7 ",
       suspendReasonLabel
-    ), !suspended && c.pendingCount > 0 && /* @__PURE__ */ import_react4.default.createElement("span", { className: "fim-chip fim-chip-sm", "data-tone": "brand" }, "\u5F85\u6D3E\u53D1 ", c.pendingCount, c.retryCount > 0 ? ` \xB7 \u91CD\u8BD5 ${c.retryCount}` : ""), /* @__PURE__ */ import_react4.default.createElement("div", { className: "fim-row fim-chat-actions" }, /* @__PURE__ */ import_react4.default.createElement(
+    ), !suspended && c.pendingCount > 0 && /* @__PURE__ */ import_react4.default.createElement("span", { className: "fim-chip fim-chip-sm", "data-tone": "brand" }, "\u5F85\u6D3E\u53D1 ", c.pendingCount, c.retryCount > 0 ? ` \xB7 \u91CD\u8BD5 ${c.retryCount}` : ""), hasSkinOverride && /* @__PURE__ */ import_react4.default.createElement("span", { className: "fim-chip fim-chip-sm", title: "\u8BE5\u4F1A\u8BDD\u5DF2\u8986\u76D6\u5206\u8EAB\u9ED8\u8BA4\u5361\u7247\u76AE\u80A4" }, skinLabel(skins, c.skin)), /* @__PURE__ */ import_react4.default.createElement("div", { className: "fim-row fim-chat-actions" }, /* @__PURE__ */ import_react4.default.createElement(
       "button",
       {
         type: "button",
-        className: `fim-btn fim-btn-sm ${expanded || overrideCount > 0 ? "fim-btn-soft" : "fim-btn-ghost"}`,
+        className: `fim-btn fim-btn-sm ${expanded || totalOverrideCount > 0 ? "fim-btn-soft" : "fim-btn-ghost"}`,
         title: workerSummary || void 0,
         onClick: () => toggleChatWorker(c)
       },
@@ -3023,17 +3334,26 @@ ${c.chatId}` }, c.title || "\u672A\u547D\u540D\u4F1A\u8BDD")), /* @__PURE__ */ i
           await patchAvatarFromRes(res);
         })
       }
-    ))), expanded && /* @__PURE__ */ import_react4.default.createElement("div", { className: "fim-chat-worker-box" }, /* @__PURE__ */ import_react4.default.createElement("div", { className: "fim-between" }, /* @__PURE__ */ import_react4.default.createElement("span", { className: "fim-section-label" }, /* @__PURE__ */ import_react4.default.createElement(Icon, { name: "sliders", size: 12 }), /* @__PURE__ */ import_react4.default.createElement("span", null, "\u5355\u4F1A\u8BDD Worker \u8986\u76D6"), /* @__PURE__ */ import_react4.default.createElement(Tip, { align: "left", text: "\u7559\u7A7A\u9879\u81EA\u52A8\u7EE7\u627F\u4E0A\u65B9\u5206\u8EAB\u300C\u9ED8\u8BA4 Worker\u300D\u6216 DSH \u9ED8\u8BA4\uFF1B\u6A21\u578B/\u601D\u8003\u5F3A\u5EA6/\u6743\u9650\u6863\u4F4D\u4F1A\u7ACB\u5373\u540C\u6B65\u5230\u5F53\u524D\u5206\u8EAB\u4F1A\u8BDD\uFF08\u82E5\u6E05\u9664\u8986\u76D6\u540E\u9ED8\u8BA4 Worker \u4E5F\u672A\u8BBE\u7F6E\u5BF9\u5E94\u9879\uFF0C\u5DF2\u521B\u5EFA\u7684\u4F1A\u8BDD\u4E0D\u4F1A\u81EA\u52A8\u56DE\u9000\u5230 DSH \u5168\u5C40\u9ED8\u8BA4\uFF09" })), overrideCount > 0 && /* @__PURE__ */ import_react4.default.createElement(
+    ))), expanded && /* @__PURE__ */ import_react4.default.createElement("div", { className: "fim-chat-worker-box" }, /* @__PURE__ */ import_react4.default.createElement("div", { className: "fim-between" }, /* @__PURE__ */ import_react4.default.createElement("span", { className: "fim-section-label" }, /* @__PURE__ */ import_react4.default.createElement(Icon, { name: "sliders", size: 12 }), /* @__PURE__ */ import_react4.default.createElement("span", null, "\u5355\u4F1A\u8BDD Worker \u8986\u76D6"), /* @__PURE__ */ import_react4.default.createElement(Tip, { align: "left", text: "\u7559\u7A7A\u9879\u81EA\u52A8\u7EE7\u627F\u4E0A\u65B9\u5206\u8EAB\u300C\u9ED8\u8BA4 Worker\u300D\u6216 DSH \u9ED8\u8BA4\uFF1B\u6A21\u578B/\u601D\u8003\u5F3A\u5EA6/\u6743\u9650\u6863\u4F4D\u4F1A\u7ACB\u5373\u540C\u6B65\u5230\u5F53\u524D\u5206\u8EAB\u4F1A\u8BDD\uFF08\u82E5\u6E05\u9664\u8986\u76D6\u540E\u9ED8\u8BA4 Worker \u4E5F\u672A\u8BBE\u7F6E\u5BF9\u5E94\u9879\uFF0C\u5DF2\u521B\u5EFA\u7684\u4F1A\u8BDD\u4E0D\u4F1A\u81EA\u52A8\u56DE\u9000\u5230 DSH \u5168\u5C40\u9ED8\u8BA4\uFF09" })), totalOverrideCount > 0 && /* @__PURE__ */ import_react4.default.createElement(
       "button",
       {
         type: "button",
         className: "fim-btn fim-btn-sm fim-btn-ghost",
         disabled: isBusy(`cworker:${c.chatId}`),
         onClick: () => run(`cworker:${c.chatId}`, async () => {
-          const res = await callRpc(connection, "avatar.manage", { action: "chat_worker", chatId: c.chatId, worker: null });
-          await patchAvatarFromRes(res);
-          setOpenWorkerId(null);
-          onNotify("ok", "\u5DF2\u6062\u590D\u8DDF\u968F\u9ED8\u8BA4 Worker");
+          let lastRes = null;
+          try {
+            if (overrideCount > 0) {
+              lastRes = await callRpc(connection, "avatar.manage", { action: "chat_worker", chatId: c.chatId, worker: null });
+            }
+            if (hasSkinOverride) {
+              lastRes = await callRpc(connection, "avatar.manage", { action: "chat_skin", chatId: c.chatId, skin: null });
+            }
+            setOpenWorkerId(null);
+            onNotify("ok", "\u5DF2\u6062\u590D\u8DDF\u968F\u5206\u8EAB\u9ED8\u8BA4\u914D\u7F6E");
+          } finally {
+            if (lastRes) await patchAvatarFromRes(lastRes);
+          }
         })
       },
       "\u6062\u590D\u9ED8\u8BA4"
@@ -3048,22 +3368,55 @@ ${c.chatId}` }, c.title || "\u672A\u547D\u540D\u4F1A\u8BDD")), /* @__PURE__ */ i
         fallbackModel: defaultWorkerFallbackModel,
         defaultLabel: "\u8DDF\u968F\u9ED8\u8BA4 Worker"
       }
-    ), /* @__PURE__ */ import_react4.default.createElement("div", { className: "fim-row", style: { justifyContent: "flex-end" } }, /* @__PURE__ */ import_react4.default.createElement("button", { type: "button", className: "fim-btn fim-btn-sm fim-btn-ghost", onClick: () => setOpenWorkerId(null) }, "\u53D6\u6D88"), /* @__PURE__ */ import_react4.default.createElement(
+    ), skins.length > 0 && /* @__PURE__ */ import_react4.default.createElement(import_react4.default.Fragment, null, /* @__PURE__ */ import_react4.default.createElement("div", { className: "fim-divider" }), /* @__PURE__ */ import_react4.default.createElement("div", { className: "fim-field" }, /* @__PURE__ */ import_react4.default.createElement("span", { className: "fim-section-label" }, /* @__PURE__ */ import_react4.default.createElement("span", null, "\u5355\u4F1A\u8BDD\u5361\u7247\u76AE\u80A4"), /* @__PURE__ */ import_react4.default.createElement(Tip, { align: "left", text: "\u9009\u62E9\u300C\u8DDF\u968F\u5206\u8EAB\u9ED8\u8BA4\u300D\u7EE7\u627F\u4E0A\u65B9\u5206\u8EAB\u9ED8\u8BA4\u76AE\u80A4\uFF1B\u663E\u5F0F\u9009\u62E9\u300C\u9ED8\u8BA4\u65E0\u76AE\u80A4\u300D\u53EF\u4EC5\u5BF9\u8BE5\u4F1A\u8BDD\u5173\u95ED\u76AE\u80A4" })), /* @__PURE__ */ import_react4.default.createElement(
+      SkinPicker,
+      {
+        compact: true,
+        allowInherit: true,
+        inheritLabel: "\u8DDF\u968F\u5206\u8EAB\u9ED8\u8BA4",
+        inheritDescription: `\u5F53\u524D\u9ED8\u8BA4\uFF1A${skinLabel(skins, avatar?.skin)}`,
+        skins,
+        value: skinDraft,
+        onChange: (val) => setSkinDrafts((prev) => ({ ...prev, [c.chatId]: val })),
+        disabled: isBusy(`cworker:${c.chatId}`),
+        ariaLabel: "\u5355\u4F1A\u8BDD\u5361\u7247\u76AE\u80A4"
+      }
+    ))), /* @__PURE__ */ import_react4.default.createElement("div", { className: "fim-row", style: { justifyContent: "flex-end" } }, /* @__PURE__ */ import_react4.default.createElement("button", { type: "button", className: "fim-btn fim-btn-sm fim-btn-ghost", onClick: () => setOpenWorkerId(null) }, "\u53D6\u6D88"), /* @__PURE__ */ import_react4.default.createElement(
       "button",
       {
         type: "button",
         className: "fim-btn fim-btn-sm fim-btn-primary",
         disabled: isBusy(`cworker:${c.chatId}`),
         onClick: () => run(`cworker:${c.chatId}`, async () => {
-          const payload = draftToWorkerPayload(draft);
-          const res = await callRpc(connection, "avatar.manage", {
-            action: "chat_worker",
-            chatId: c.chatId,
-            worker: payload
-          });
-          await patchAvatarFromRes(res);
-          setOpenWorkerId(null);
-          onNotify("ok", "\u5355\u4F1A\u8BDD Worker \u914D\u7F6E\u5DF2\u751F\u6548");
+          const nextWorker = draftToWorkerPayload(draft);
+          const prevWorker = draftToWorkerPayload(workerToDraft(c.worker));
+          const workerChanged = !sameWorkerOverride(nextWorker, prevWorker);
+          const skinChanged = skinDraft !== (c.skin ?? null);
+          if (!workerChanged && !skinChanged) {
+            setOpenWorkerId(null);
+            return;
+          }
+          let lastRes = null;
+          try {
+            if (workerChanged) {
+              lastRes = await callRpc(connection, "avatar.manage", {
+                action: "chat_worker",
+                chatId: c.chatId,
+                worker: nextWorker
+              });
+            }
+            if (skinChanged) {
+              lastRes = await callRpc(connection, "avatar.manage", {
+                action: "chat_skin",
+                chatId: c.chatId,
+                skin: skinDraft
+              });
+            }
+            setOpenWorkerId(null);
+            onNotify("ok", "\u5355\u4F1A\u8BDD\u914D\u7F6E\u5DF2\u751F\u6548");
+          } finally {
+            if (lastRes) await patchAvatarFromRes(lastRes);
+          }
         })
       },
       /* @__PURE__ */ import_react4.default.createElement(Icon, { name: "save", size: 12.5 }),
@@ -3152,7 +3505,26 @@ ${c.chatId}` }, c.title || "\u672A\u547D\u540D\u4F1A\u8BDD")), /* @__PURE__ */ i
       disabled: !authorized || isBusy("cfg"),
       onChange: (checked) => toggleConfig({ excludeMuted: checked })
     }
-  ))), showAdvanced && /* @__PURE__ */ import_react4.default.createElement("form", { className: "fim-drawer", onSubmit: saveAdvanced }, /* @__PURE__ */ import_react4.default.createElement("div", { className: "fim-grid-2" }, /* @__PURE__ */ import_react4.default.createElement("div", { className: "fim-field" }, /* @__PURE__ */ import_react4.default.createElement("span", { className: "fim-label" }, "\u9759\u9ED8\u8F6E\u8BE2\u4E0A\u9650\uFF08\u79D2\uFF09", /* @__PURE__ */ import_react4.default.createElement(Tip, { text: "\u6301\u7EED\u6709\u6D88\u606F\u81EA\u52A8\u6309 5 \u79D2\u8F6E\u8BE2\uFF0C\u9759\u9ED8 1 \u5206\u949F\u964D\u81F3 10 \u79D2\uFF0C\u9759\u9ED8 3 \u5206\u949F\u540E\u6309\u6B64\u4E0A\u9650\u8F6E\u8BE2\uFF08\u9ED8\u8BA4 15 \u79D2\uFF0C\u8303\u56F4 5\u2013120 \u79D2\uFF09" })), /* @__PURE__ */ import_react4.default.createElement("input", { className: "fim-input", type: "number", min: "5", max: "120", value: form.pollSec, onChange: (e) => set("pollSec", e.target.value) })), /* @__PURE__ */ import_react4.default.createElement("div", { className: "fim-field" }, /* @__PURE__ */ import_react4.default.createElement("span", { className: "fim-label" }, "\u8FDE\u53D1\u9632\u6296\uFF08\u79D2\uFF09", /* @__PURE__ */ import_react4.default.createElement(Tip, { text: "\u5BF9\u65B9\u8FDE\u53D1\u591A\u6761\u6D88\u606F\u65F6\u5408\u5E76\u4E3A\u4E00\u6279\u6D3E\u53D1\uFF0C\u9ED8\u8BA4 5 \u79D2" })), /* @__PURE__ */ import_react4.default.createElement("input", { className: "fim-input", type: "number", min: "0", max: "60", value: form.debounceSec, onChange: (e) => set("debounceSec", e.target.value) })), /* @__PURE__ */ import_react4.default.createElement("div", { className: "fim-field" }, /* @__PURE__ */ import_react4.default.createElement("span", { className: "fim-label" }, "\u6700\u957F\u5408\u6279\u7B49\u5F85\uFF08\u79D2\uFF09"), /* @__PURE__ */ import_react4.default.createElement("input", { className: "fim-input", type: "number", min: "10", max: "300", value: form.maxWaitSec, onChange: (e) => set("maxWaitSec", e.target.value) })), /* @__PURE__ */ import_react4.default.createElement("div", { className: "fim-field" }, /* @__PURE__ */ import_react4.default.createElement("span", { className: "fim-label" }, "\u6302\u8D77\u81EA\u52A8\u6062\u590D\uFF08\u5206\u949F\uFF09", /* @__PURE__ */ import_react4.default.createElement(Tip, { text: "\u672C\u4EBA\u63A5\u7BA1\u6216\u624B\u52A8\u6302\u8D77\u540E\uFF0C\u5BF9\u8BDD\u9759\u9ED8\u8D85\u8FC7\u8BE5\u65F6\u957F\u81EA\u52A8\u6062\u590D\u5206\u8EAB\u76D1\u542C\uFF08\u5BF9\u8BDD\u4ECD\u6D3B\u8DC3\u65F6\u987A\u5EF6\uFF09\uFF1B\u586B 0 \u5173\u95ED\uFF0C\u9ED8\u8BA4 10 \u5206\u949F" })), /* @__PURE__ */ import_react4.default.createElement("input", { className: "fim-input", type: "number", min: "0", max: "1440", value: form.autoResumeMin, onChange: (e) => set("autoResumeMin", e.target.value) }))), /* @__PURE__ */ import_react4.default.createElement("div", { className: "fim-divider" }), /* @__PURE__ */ import_react4.default.createElement("span", { className: "fim-section-label" }, /* @__PURE__ */ import_react4.default.createElement(Icon, { name: "sliders", size: 12 }), /* @__PURE__ */ import_react4.default.createElement("span", null, "\u9ED8\u8BA4 Worker \u914D\u7F6E"), /* @__PURE__ */ import_react4.default.createElement(Tip, { align: "left", text: "\u5206\u8EAB\u72EC\u7ACB\u7684 5 \u9879\u9ED8\u8BA4 Worker \u914D\u7F6E\uFF0C\u4E0E\u300C\u9065\u63A7\u901A\u9053\u300D\u5B8C\u5168\u89E3\u8026\u3001\u4E92\u4E0D\u7EE7\u627F\uFF1B\u7559\u7A7A\u5219\u8DDF\u968F DSH \u9ED8\u8BA4" })), /* @__PURE__ */ import_react4.default.createElement(
+  ))), skins.length > 0 && /* @__PURE__ */ import_react4.default.createElement("div", { className: "fim-stack", style: { gap: 8 } }, /* @__PURE__ */ import_react4.default.createElement("div", { className: "fim-divider" }), /* @__PURE__ */ import_react4.default.createElement("div", { className: "fim-between" }, /* @__PURE__ */ import_react4.default.createElement("span", { className: "fim-section-label" }, /* @__PURE__ */ import_react4.default.createElement("span", null, "\u9ED8\u8BA4\u5361\u7247\u76AE\u80A4"), /* @__PURE__ */ import_react4.default.createElement(
+    Tip,
+    {
+      align: "left",
+      text: "\u4EC5\u4F5C\u7528\u4E8E\u5206\u8EAB\u4F1A\u8BDD\u7684 Card 2.0 \u56DE\u590D\u4E0E\u8F6C\u4EA4\u5361\u300C\u6309\u5EFA\u8BAE\u56DE\u590D\u300D\uFF08\u4E0E\u975E\u5206\u8EAB\u4E1A\u52A1\u4F1A\u8BDD\u914D\u7F6E\u72EC\u7ACB\u3001\u4E92\u4E0D\u56DE\u9000\uFF09\uFF1B\u53EF\u5728\u4E0B\u65B9\u5355\u4F1A\u8BDD\u300C\u8BBE\u7F6E\u300D\u4E2D\u5355\u72EC\u8986\u76D6\u6216\u5173\u95ED"
+    }
+  )), /* @__PURE__ */ import_react4.default.createElement("span", { className: "fim-chip fim-chip-sm", "data-tone": avatar?.skin && avatar.skin !== "none" ? "brand" : void 0 }, skinLabel(skins, avatar?.skin))), /* @__PURE__ */ import_react4.default.createElement(
+    SkinPicker,
+    {
+      compact: true,
+      skins,
+      value: avatar?.skin ?? "none",
+      disabled: isBusy("cfg"),
+      onChange: (nextSkin) => toggleConfig(
+        { skin: nextSkin || "none" },
+        `\u5206\u8EAB\u9ED8\u8BA4\u76AE\u80A4\u5DF2\u5207\u6362\u4E3A\u300C${skinLabel(skins, nextSkin)}\u300D`
+      ),
+      ariaLabel: "\u5206\u8EAB\u9ED8\u8BA4\u5361\u7247\u76AE\u80A4"
+    }
+  )), showAdvanced && /* @__PURE__ */ import_react4.default.createElement("form", { className: "fim-drawer", onSubmit: saveAdvanced }, /* @__PURE__ */ import_react4.default.createElement("div", { className: "fim-grid-2" }, /* @__PURE__ */ import_react4.default.createElement("div", { className: "fim-field" }, /* @__PURE__ */ import_react4.default.createElement("span", { className: "fim-label" }, "\u9759\u9ED8\u8F6E\u8BE2\u4E0A\u9650\uFF08\u79D2\uFF09", /* @__PURE__ */ import_react4.default.createElement(Tip, { text: "\u6301\u7EED\u6709\u6D88\u606F\u81EA\u52A8\u6309 5 \u79D2\u8F6E\u8BE2\uFF0C\u9759\u9ED8 1 \u5206\u949F\u964D\u81F3 10 \u79D2\uFF0C\u9759\u9ED8 3 \u5206\u949F\u540E\u6309\u6B64\u4E0A\u9650\u8F6E\u8BE2\uFF08\u9ED8\u8BA4 15 \u79D2\uFF0C\u8303\u56F4 5\u2013120 \u79D2\uFF09" })), /* @__PURE__ */ import_react4.default.createElement("input", { className: "fim-input", type: "number", min: "5", max: "120", value: form.pollSec, onChange: (e) => set("pollSec", e.target.value) })), /* @__PURE__ */ import_react4.default.createElement("div", { className: "fim-field" }, /* @__PURE__ */ import_react4.default.createElement("span", { className: "fim-label" }, "\u8FDE\u53D1\u9632\u6296\uFF08\u79D2\uFF09", /* @__PURE__ */ import_react4.default.createElement(Tip, { text: "\u5BF9\u65B9\u8FDE\u53D1\u591A\u6761\u6D88\u606F\u65F6\u5408\u5E76\u4E3A\u4E00\u6279\u6D3E\u53D1\uFF0C\u9ED8\u8BA4 5 \u79D2" })), /* @__PURE__ */ import_react4.default.createElement("input", { className: "fim-input", type: "number", min: "0", max: "60", value: form.debounceSec, onChange: (e) => set("debounceSec", e.target.value) })), /* @__PURE__ */ import_react4.default.createElement("div", { className: "fim-field" }, /* @__PURE__ */ import_react4.default.createElement("span", { className: "fim-label" }, "\u6700\u957F\u5408\u6279\u7B49\u5F85\uFF08\u79D2\uFF09"), /* @__PURE__ */ import_react4.default.createElement("input", { className: "fim-input", type: "number", min: "10", max: "300", value: form.maxWaitSec, onChange: (e) => set("maxWaitSec", e.target.value) })), /* @__PURE__ */ import_react4.default.createElement("div", { className: "fim-field" }, /* @__PURE__ */ import_react4.default.createElement("span", { className: "fim-label" }, "\u6302\u8D77\u81EA\u52A8\u6062\u590D\uFF08\u5206\u949F\uFF09", /* @__PURE__ */ import_react4.default.createElement(Tip, { text: "\u672C\u4EBA\u63A5\u7BA1\u6216\u624B\u52A8\u6302\u8D77\u540E\uFF0C\u5BF9\u8BDD\u9759\u9ED8\u8D85\u8FC7\u8BE5\u65F6\u957F\u81EA\u52A8\u6062\u590D\u5206\u8EAB\u76D1\u542C\uFF08\u5BF9\u8BDD\u4ECD\u6D3B\u8DC3\u65F6\u987A\u5EF6\uFF09\uFF1B\u586B 0 \u5173\u95ED\uFF0C\u9ED8\u8BA4 10 \u5206\u949F" })), /* @__PURE__ */ import_react4.default.createElement("input", { className: "fim-input", type: "number", min: "0", max: "1440", value: form.autoResumeMin, onChange: (e) => set("autoResumeMin", e.target.value) }))), /* @__PURE__ */ import_react4.default.createElement("div", { className: "fim-divider" }), /* @__PURE__ */ import_react4.default.createElement("span", { className: "fim-section-label" }, /* @__PURE__ */ import_react4.default.createElement(Icon, { name: "sliders", size: 12 }), /* @__PURE__ */ import_react4.default.createElement("span", null, "\u9ED8\u8BA4 Worker \u914D\u7F6E"), /* @__PURE__ */ import_react4.default.createElement(Tip, { align: "left", text: "\u5206\u8EAB\u72EC\u7ACB\u7684 5 \u9879\u9ED8\u8BA4 Worker \u914D\u7F6E\uFF0C\u4E0E\u300C\u9065\u63A7\u901A\u9053\u300D\u5B8C\u5168\u89E3\u8026\u3001\u4E92\u4E0D\u7EE7\u627F\uFF1B\u7559\u7A7A\u5219\u8DDF\u968F DSH \u9ED8\u8BA4" })), /* @__PURE__ */ import_react4.default.createElement(
     WorkerConfigFields,
     {
       columns: 3,
@@ -3403,7 +3775,7 @@ function ConsoleApp({ connection, openSession, onAvatarChanged, subscribeAvatarE
   const onPatchSnapshot = import_react5.default.useCallback((patch) => {
     if (!patch || typeof patch !== "object") return;
     if (Object.hasOwn(patch, "avatar")) avatarSeqRef.current += 1;
-    if (["bridge", "bot", "admin", "sessions", "catalogs"].some((k) => Object.hasOwn(patch, k))) {
+    if (["bridge", "bot", "admin", "cards", "sessions", "catalogs"].some((k) => Object.hasOwn(patch, k))) {
       bridgeSeqRef.current += 1;
     }
     if (["app", "hasSecret", "userAuth", "registration", "launcherUrls"].some((k) => Object.hasOwn(patch, k))) {
@@ -3507,6 +3879,7 @@ function ConsoleApp({ connection, openSession, onAvatarChanged, subscribeAvatarE
                 ...Object.hasOwn(res, "bridge") ? { bridge: res.bridge } : {},
                 ...Object.hasOwn(res, "bot") ? { bot: res.bot } : {},
                 ...Object.hasOwn(res, "admin") ? { admin: res.admin } : {},
+                ...Object.hasOwn(res, "cards") ? { cards: res.cards } : {},
                 catalogs: nextCatalogs
               };
             });

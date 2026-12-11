@@ -12,6 +12,7 @@
  * critical sections so concurrent operations never clobber each other's state.
  */
 import { assertNonControlPreset, JsonStore } from '../core/store.js';
+import { assertValidCardSkinId, isValidCardSkinId, NO_SKIN_ID, normalizeCardSkinId } from '../core/card-skins.js';
 import { normalizeWorkerDefaults, normalizeWorkerOverride } from './worker-session.js';
 
 export const AVATAR_DEFAULT_POLL_MS = 15_000;
@@ -98,6 +99,14 @@ function normalizeConfig(raw) {
       if (w) chatWorkers[cleanId] = w;
     }
   }
+  const chatSkins = {};
+  if (s.chatSkins && typeof s.chatSkins === 'object') {
+    for (const [id, entry] of Object.entries(s.chatSkins)) {
+      const cleanId = cleanStr(id);
+      if (!cleanId || !isValidCardSkinId(entry)) continue;
+      chatSkins[cleanId] = normalizeCardSkinId(entry);
+    }
+  }
   return Object.freeze({
     version: 1,
     enabled: s.enabled === true,
@@ -109,6 +118,8 @@ function normalizeConfig(raw) {
     debounceMs: clampInt(s.debounceMs, AVATAR_DEFAULT_DEBOUNCE_MS, 0, 60_000),
     maxWaitMs: clampInt(s.maxWaitMs, AVATAR_DEFAULT_MAX_WAIT_MS, 10_000, 300_000),
     autoResumeAfterMs: normalizeAutoResumeMs(s.autoResumeAfterMs),
+    skin: normalizeCardSkinId(s.skin, NO_SKIN_ID),
+    chatSkins: Object.freeze(chatSkins),
     worker: normalizeWorkerDefaults(s.worker),
     chatWorkers: Object.freeze(chatWorkers),
     groups: Object.freeze(groups),
@@ -275,6 +286,14 @@ export class AvatarStore {
       if (next?.chatWorkers && typeof next.chatWorkers === 'object') {
         for (const entry of Object.values(next.chatWorkers)) {
           assertNonControlPreset(entry?.agentPreset);
+        }
+      }
+      if (next?.skin !== undefined) {
+        assertValidCardSkinId(next.skin, { fieldName: 'skin' });
+      }
+      if (next?.chatSkins && typeof next.chatSkins === 'object') {
+        for (const entry of Object.values(next.chatSkins)) {
+          assertValidCardSkinId(entry, { fieldName: 'skin' });
         }
       }
       return next;

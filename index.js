@@ -22,6 +22,7 @@ import {
   createControlService,
   installConsoleEvents,
   installConsoleRpc,
+  installConsoleSkinPreview,
 } from './src/console/index.js';
 
 const PKG_VERSION = (() => {
@@ -206,6 +207,10 @@ export async function apply(ctx, config = {}) {
   ctx.effect(
     () => installConsoleEvents(ctx, connectors.avatar, { bridge: connectors.bot }),
     'feishu-im: console events',
+  );
+  ctx.effect(
+    () => installConsoleSkinPreview(ctx, core.skins),
+    'feishu-im: console skin preview',
   );
 
   // Host event bindings for Bridge streaming / mirroring & single-admin Card 2.0 approvals/questions

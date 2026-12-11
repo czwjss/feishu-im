@@ -11,6 +11,7 @@
 import { randomUUID } from 'node:crypto';
 import { FeishuError } from '../core/errors.js';
 import { CONTROL_PRESET_ID } from '../core/store.js';
+import { assertValidCardSkinId, CARD_SKIN_IDS } from '../core/card-skins.js';
 import {
   assertWriteAllowed,
   defineFeishuTool,
@@ -62,7 +63,16 @@ const ALL_ACTIONS = [
   'avatar_update_group',
   'avatar_remove_group',
   'avatar_chat_worker',
+  'avatar_chat_skin',
 ];
+
+function validateCardSkinParam(value, fieldName) {
+  try {
+    return assertValidCardSkinId(value, { fieldName });
+  } catch (err) {
+    throw new FeishuError({ type: 'validation', subtype: 'bad_request', message: err.message, retryable: false });
+  }
+}
 
 function cleanStr(value) {
   return typeof value === 'string' && value.trim() ? value.trim() : '';
@@ -275,6 +285,9 @@ export function createControlTool({
         controlTitle: { type: 'string', description: 'bridge_config 总控会话自定义标题（最多 120 字；传 "" 或 clearControlTitle: true 恢复默认）。' },
         clearControlTitle: { type: 'boolean', description: 'bridge_config 设为 true 以清空总控会话自定义标题。' },
         rebuildControl: { type: 'boolean', description: 'bridge_config 设为 true 以在保存配置后立即重建单例总控会话。' },
+        defaultCardSkin: { type: 'string', enum: [...CARD_SKIN_IDS], description: 'bridge_config 普通业务会话 feishu_im 发卡默认视觉皮肤（none 关闭）。' },
+        skin: { type: 'string', enum: [...CARD_SKIN_IDS], description: 'avatar_config 分身默认回复皮肤，或 avatar_chat_skin 单会话覆写皮肤（none 表示显式关闭）。' },
+        clearSkin: { type: 'boolean', description: 'avatar_chat_skin 设为 true 以清除该会话的皮肤覆写（恢复跟随分身默认皮肤）。' },
         includeSendAsUser: { type: 'boolean', description: 'app_health 生成权限深链时是否包含 send_as_user 权限（默认 true）。' },
         // Avatar knobs
         directEnabled: { type: 'boolean', description: 'avatar_config 是否开启活跃私聊监听。' },
@@ -531,13 +544,14 @@ export function createControlTool({
           assertNotReservedPreset(args.agentPreset);
           assertValidPermissionPreset(args.permissionPreset);
           if (args.model !== undefined) assertValidModelObject(args.model, 'model');
+          if (args.defaultCardSkin !== undefined) validateCardSkinParam(args.defaultCardSkin, 'defaultCardSkin');
           const patch = pickDefined(args, [
             'enabled', 'busyMode', 'reactionEnabled', 'reactionEmoji',
             'workspace', 'model', 'clearModel', 'reasoningEffort',
             'agentPreset', 'permissionPreset', 'adminOpenId',
             'controlWorkspace', 'clearControlWorkspace',
             'controlTitle', 'clearControlTitle',
-            'rebuildControl',
+            'rebuildControl', 'defaultCardSkin',
           ]);
           if (Object.keys(patch).length === 0) {
             throw new FeishuError({
@@ -563,9 +577,11 @@ export function createControlTool({
           assertNotReservedPreset(args.agentPreset);
           assertValidPermissionPreset(args.permissionPreset);
           if (args.model !== undefined) assertValidModelObject(args.model, 'model');
+          if (args.skin !== undefined) validateCardSkinParam(args.skin, 'skin');
           const patch = pickDefined(args, [
             'enabled', 'directEnabled', 'excludeMuted',
             'pollIntervalMs', 'debounceMs', 'maxWaitMs', 'autoResumeAfterMs',
+            'skin',
             'workspace', 'model', 'clearModel', 'reasoningEffort',
             'agentPreset', 'permissionPreset',
           ]);
@@ -707,6 +723,26 @@ export function createControlTool({
           }
           const avatar = await fn(chatId, args.worker);
           return renderToolResult({ ok: true, action, chatId, avatar });
+        }
+
+        if (action === 'avatar_chat_skin') {
+          const chatId = requireParam(args.chatId, 'chatId', action);
+          const fn = requireServiceMethod(svc, 'avatarUpdateChatSkin', action);
+          if (args.clearSkin === true) {
+            const avatar = await fn(chatId, null);
+            return renderToolResult({ ok: true, action, chatId, cleared: true, avatar });
+          }
+          if (args.skin === undefined) {
+            throw new FeishuError({
+              type: 'validation',
+              subtype: 'missing_param',
+              message: 'avatar_chat_skin 需要提供 skin，或传 clearSkin: true 恢复跟随分身默认',
+              retryable: false,
+            });
+          }
+          const normalized = validateCardSkinParam(args.skin, 'skin');
+          const avatar = await fn(chatId, normalized);
+          return renderToolResult({ ok: true, action, chatId, skin: normalized, avatar });
         }
 
         throw new FeishuError({

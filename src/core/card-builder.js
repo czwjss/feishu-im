@@ -38,7 +38,7 @@ const VALID_FONT_COLORS = new Set([
   'turquoise', 'wathet', 'blue', 'indigo', 'purple', 'violet', 'carmine', 'lime',
 ]);
 
-const VALID_WIDTH_MODES = new Set(['default', 'compact', 'fill']);
+const VALID_WIDTH_MODES = new Set(['default', 'compact']);
 const VALID_TABLE_ALIGNS = new Set(['left', 'center', 'right']);
 
 const CODE_SPAN_SPLIT_RE = /(```[\s\S]*?```|`[^`\n]+`)/g;
@@ -150,7 +150,7 @@ function buildHeader({ title, subtitle, tone, tags }) {
   };
 }
 
-function buildFieldRows(fields) {
+function buildFieldRows(fields, { fieldBgToken = '' } = {}) {
   if (!Array.isArray(fields)) throw validationError('fields 必须是 { label, value } 数组', 'invalid_param');
   if (fields.length === 0) return [];
   if (fields.length > MAX_FIELDS) {
@@ -167,33 +167,55 @@ function buildFieldRows(fields) {
   const rows = [];
   for (let i = 0; i < normalized.length; i += 2) {
     const pair = normalized.slice(i, i + 2);
-    const columns = pair.map(({ label, value }) => ({
-      tag: 'column',
-      width: 'weighted',
-      weight: 1,
-      vertical_align: 'top',
-      padding: '8px 12px 8px 12px',
-      elements: [
-        { tag: 'markdown', content: `<font color='grey'>${label}</font>\n${value}` },
-      ],
-    }));
-    if (columns.length === 1 && normalized.length > 2) {
-      columns.push({
-        tag: 'column',
-        width: 'weighted',
-        weight: 1,
-        vertical_align: 'top',
-        padding: '8px 12px 8px 12px',
-        elements: [],
-      });
-    }
-    rows.push({
-      tag: 'column_set',
-      flex_mode: 'stretch',
-      background_style: 'grey',
-      horizontal_spacing: '8px',
-      columns,
-    });
+    const columns = pair.map(({ label, value }) => (
+      fieldBgToken
+        ? {
+          tag: 'column',
+          width: 'weighted',
+          weight: 1,
+          vertical_align: 'top',
+          elements: [
+            {
+              tag: 'interactive_container',
+              width: 'fill',
+              height: 'auto',
+              background_style: fieldBgToken,
+              has_border: false,
+              corner_radius: '6px',
+              padding: '6px 10px',
+              elements: [
+                { tag: 'markdown', content: `<font color='grey'>${label}</font>\n${value}`, text_size: 'notation' },
+              ],
+            },
+          ],
+        }
+        : {
+          tag: 'column',
+          width: 'weighted',
+          weight: 1,
+          vertical_align: 'top',
+          padding: '8px 12px 8px 12px',
+          elements: [
+            { tag: 'markdown', content: `<font color='grey'>${label}</font>\n${value}` },
+          ],
+        }
+    ));
+    rows.push(
+      fieldBgToken
+        ? {
+          tag: 'column_set',
+          flex_mode: columns.length === 1 ? 'stretch' : 'bisect',
+          horizontal_spacing: '6px',
+          columns,
+        }
+        : {
+          tag: 'column_set',
+          flex_mode: 'stretch',
+          background_style: 'grey',
+          horizontal_spacing: '8px',
+          columns,
+        },
+    );
   }
   return rows;
 }
@@ -267,6 +289,8 @@ function buildTableElement(table) {
     ? Math.min(rows.length, Math.min(20, Math.round(requestedPageSize)))
     : Math.min(rows.length, 10);
 
+  const colWidths = computeAdaptiveColumnWidths(colDefs, rows);
+
   return {
     colCount: colDefs.length,
     element: {
@@ -276,16 +300,16 @@ function buildTableElement(table) {
       header_style: {
         text_align: 'left',
         text_size: 'normal',
-        background_style: 'grey',
+        background_style: 'none',
         bold: true,
         lines: 1,
       },
-      columns: colDefs.map((col) => ({
+      columns: colDefs.map((col, idx) => ({
         name: col.name,
         display_name: col.label,
         data_type: 'lark_md',
         horizontal_align: col.align,
-        width: 'auto',
+        width: colWidths[idx],
       })),
       rows,
     },
@@ -342,6 +366,168 @@ function formatFooterMarkdown(cleanFooter) {
     .join('');
 }
 
+function buildInlineSkinHeader(header) {
+  if (!header) return [];
+  const titleText = String(header.title?.content ?? '').trim();
+  const tagMarkup = (header.text_tag_list ?? [])
+    .map((t) => `<text_tag color='${t.color}'>${t.text.content}</text_tag>`)
+    .join(' ');
+  const headline = tagMarkup ? `**${titleText}** ${tagMarkup}` : `**${titleText}**`;
+  const items = [{ tag: 'markdown', content: headline }];
+  const sub = String(header.subtitle?.content ?? '').trim();
+  if (sub) {
+    items.push({ tag: 'markdown', content: `<font color='grey'>${sub}</font>`, text_size: 'notation' });
+  }
+  return items;
+}
+
+function estimateDisplayWidth(raw) {
+  const plain = String(raw ?? '')
+    .replace(/\[([^\]]+)\]\([^)]*\)/g, '$1')
+    .replace(/<[^>]+>/g, '')
+    .replace(/[*_~`]+/g, '');
+  let maxLine = 0;
+  for (const line of plain.split('\n')) {
+    let w = 0;
+    for (const ch of line.trim()) {
+      w += ch.codePointAt(0) > 0x7f ? 2 : 1;
+    }
+    if (w > maxLine) maxLine = w;
+  }
+  return Math.max(2, Math.min(48, maxLine));
+}
+
+function computeAdaptiveColumnWidths(colDefs, rows) {
+  const count = colDefs.length;
+  if (count === 1) return ['100%'];
+  // Leave wide 6+ column tables on `auto` so Feishu enables comfortable horizontal scrolling.
+  if (count >= 6) return colDefs.map(() => 'auto');
+
+  const weights = colDefs.map((col) => {
+    let best = estimateDisplayWidth(col.label) + 2;
+    for (const row of rows) {
+      const w = estimateDisplayWidth(row[col.name]);
+      if (w > best) best = w;
+    }
+    return best;
+  });
+
+  const minPct = count <= 4 ? 18 : 14;
+  const maxPct = count === 2 ? 70 : 58;
+  const allocated = new Array(count).fill(null);
+  let remaining = 100;
+
+  while (true) {
+    const freeIdx = [];
+    let weightSum = 0;
+    for (let i = 0; i < count; i += 1) {
+      if (allocated[i] === null) {
+        freeIdx.push(i);
+        weightSum += weights[i];
+      }
+    }
+    if (freeIdx.length === 0) break;
+    let clamped = false;
+    for (const i of freeIdx) {
+      const share = weightSum > 0 ? (remaining * weights[i]) / weightSum : remaining / freeIdx.length;
+      if (share < minPct) {
+        allocated[i] = minPct;
+        remaining -= minPct;
+        clamped = true;
+      } else if (share > maxPct) {
+        allocated[i] = maxPct;
+        remaining -= maxPct;
+        clamped = true;
+      }
+    }
+    if (!clamped) {
+      for (const i of freeIdx) {
+        allocated[i] = weightSum > 0 ? (remaining * weights[i]) / weightSum : remaining / freeIdx.length;
+      }
+      break;
+    }
+  }
+
+  const rounded = allocated.map((v) => Math.max(1, Math.round(v)));
+  const drift = 100 - rounded.reduce((sum, v) => sum + v, 0);
+  if (drift !== 0) {
+    let targetIdx = 0;
+    for (let i = 1; i < count; i += 1) {
+      if (rounded[i] > rounded[targetIdx]) targetIdx = i;
+    }
+    rounded[targetIdx] = Math.max(1, rounded[targetIdx] + drift);
+  }
+  return rounded.map((v) => `${v}%`);
+}
+
+/** Resolve effective Card 2.0 `width_mode` (`compact` / `default`, `fill` globally disabled) and matching 35px banner variant. */
+export function resolveStructuredCardLayout({
+  widthMode,
+  tableColCount = 0,
+  hasSkin = false,
+  skinDefaultWidthMode = 'compact',
+} = {}) {
+  const resolvedWidth = widthMode ?? (
+    hasSkin ? (tableColCount > 0 ? 'default' : skinDefaultWidthMode) : 'default'
+  );
+  return {
+    widthMode: resolvedWidth,
+    skinVariant: resolvedWidth === 'default' ? 'default' : 'compact',
+  };
+}
+
+function resolveActiveSkin(skin) {
+  if (!isPlainObject(skin)) return null;
+  const headerBg = skin.colors?.headerBg;
+  if (!isPlainObject(headerBg) || !headerBg.light_mode || !headerBg.dark_mode) return null;
+  const bannerImageKey = typeof skin.bannerImageKey === 'string' ? skin.bannerImageKey.trim() : '';
+  if (!bannerImageKey) return null;
+  const fieldBg = isPlainObject(skin.colors?.fieldBg) && skin.colors.fieldBg.light_mode && skin.colors.fieldBg.dark_mode
+    ? skin.colors.fieldBg
+    : null;
+  return {
+    bannerImageKey,
+    headerBg,
+    fieldBg,
+    defaultWidthMode: VALID_WIDTH_MODES.has(skin.defaultWidthMode) ? skin.defaultWidthMode : 'compact',
+  };
+}
+
+function createSkinContainer(children) {
+  return {
+    tag: 'interactive_container',
+    width: 'fill',
+    height: 'auto',
+    background_style: 'cus-skin-header-bg',
+    has_border: false,
+    corner_radius: '0px',
+    padding: '0px',
+    direction: 'vertical',
+    vertical_spacing: '0px',
+    elements: children,
+  };
+}
+
+function createSkinImage(imgKey) {
+  return {
+    tag: 'img',
+    img_key: imgKey,
+    alt: { tag: 'plain_text', content: '' },
+    scale_type: 'fit_horizontal',
+    corner_radius: '0px',
+    transparent: true,
+    preview: false,
+  };
+}
+
+function padVerticalElements(items, { firstTop = '6px', bottomPad = '13px', spacing = '6px' } = {}) {
+  return items.map((el, idx) => {
+    const top = idx === 0 ? firstTop : (el.tag === 'column_set' ? '8px' : spacing);
+    const bottom = idx === items.length - 1 ? bottomPad : '0px';
+    return { ...el, margin: `${top} 16px ${bottom} 16px` };
+  });
+}
+
 /** Compile declarative semantic fields into a normalized, style-consistent Feishu Card JSON 2.0. */
 export function buildStructuredCard({
   content = '',
@@ -354,14 +540,25 @@ export function buildStructuredCard({
   details,
   footer = '',
   widthMode,
+  skin = null,
 } = {}) {
   if (widthMode !== undefined && !VALID_WIDTH_MODES.has(widthMode)) {
-    throw validationError(`无效的 widthMode: "${widthMode}"（仅支持 default / compact / fill）`, 'invalid_param');
+    throw validationError(`无效的 widthMode: "${widthMode}"（仅支持 default / compact，已禁用全宽 fill）`, 'invalid_param');
   }
   const header = buildHeader({ title, subtitle, tone, tags });
   const cleanContent = sanitizeRichMarkdown(String(content ?? ''));
-  const fieldRows = fields !== undefined ? buildFieldRows(fields) : [];
   const builtTable = table !== undefined ? buildTableElement(table) : null;
+  const tableColCount = builtTable?.colCount ?? 0;
+  const activeSkin = resolveActiveSkin(skin);
+  const layout = resolveStructuredCardLayout({
+    widthMode,
+    tableColCount,
+    hasSkin: Boolean(activeSkin),
+    skinDefaultWidthMode: activeSkin?.defaultWidthMode ?? 'compact',
+  });
+  const fieldRows = fields !== undefined
+    ? buildFieldRows(fields, { fieldBgToken: activeSkin?.fieldBg ? 'cus-skin-field-bg' : '' })
+    : [];
   const detailPanels = details !== undefined ? buildDetailPanels(details) : [];
   const cleanFooter = sanitizeRichMarkdown(String(footer ?? ''));
 
@@ -369,6 +566,7 @@ export function buildStructuredCard({
     throw validationError('发送卡片至少需要提供 content、fields 或 table 之一', 'missing_param');
   }
 
+  const inlineHeaderItems = activeSkin && header ? buildInlineSkinHeader(header) : [];
   const elements = [];
   const appendSection = (items, { divider = true } = {}) => {
     if (!items.length) return;
@@ -386,10 +584,40 @@ export function buildStructuredCard({
     appendSection([{ tag: 'markdown', content: formatFooterMarkdown(cleanFooter), text_size: 'notation' }], { divider: true });
   }
 
-  const resolvedWidth = widthMode ?? (builtTable && builtTable.colCount >= 4 ? 'fill' : 'default');
+  if (activeSkin) {
+    const bannerImg = createSkinImage(activeSkin.bannerImageKey);
+    const allBodyItems = [...inlineHeaderItems, ...elements];
+    const styleColors = {
+      'cus-skin-header-bg': activeSkin.headerBg,
+      ...(activeSkin.fieldBg && fieldRows.length > 0 ? { 'cus-skin-field-bg': activeSkin.fieldBg } : {}),
+    };
+    // Keep all skinned cards (with or without `table`) on the same two-zone layout:
+    // a 35px tinted banner strip over the native card body, since Card 2.0 disallows `table` inside tinted containers.
+    const bodyElements = [
+      createSkinContainer([bannerImg]),
+      { tag: 'hr', margin: '0px' },
+      ...padVerticalElements(allBodyItems, { firstTop: '12px', bottomPad: '14px', spacing: '8px' }),
+    ];
+    const cardObj = {
+      schema: '2.0',
+      config: {
+        update_multi: true,
+        width_mode: layout.widthMode,
+        style: { color: styleColors },
+      },
+      body: {
+        direction: 'vertical',
+        padding: '0px',
+        vertical_spacing: '0px',
+        elements: bodyElements,
+      },
+    };
+    return assertCardByteSize(cardObj);
+  }
+
   const cardObj = {
     schema: '2.0',
-    config: { update_multi: true, width_mode: resolvedWidth },
+    config: { update_multi: true, width_mode: layout.widthMode },
     ...(header ? { header } : {}),
     body: {
       padding: CARD_PADDING,
