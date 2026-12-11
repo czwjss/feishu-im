@@ -281,7 +281,7 @@ export function createControlService({
   core,
   connectors,
   listAgentPresets = null,
-  version = '0.3.0',
+  version = '0.3.1',
   logger = console,
 }) {
   const requireHarness = () => {
@@ -1049,7 +1049,7 @@ export function createConsoleRpcHandler({
   connectors,
   controlService = null,
   listAgentPresets = null,
-  version = '0.3.0',
+  version = '0.3.1',
   logger = console,
 }) {
   const svc = controlService ?? createControlService({
