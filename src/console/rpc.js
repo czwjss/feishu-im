@@ -1032,6 +1032,7 @@ export function createControlService({
     avatarRemoveGroup: async (chatId) => requireAvatar().removeGroup(chatId),
     avatarUpdateChatWorker,
     avatarUpdateChatSkin: async (chatId, skin) => requireAvatar().updateChatSkin(chatId, skin),
+    avatarCreateSession: async (chatId) => requireAvatar().createSession(chatId),
   };
 }
 
@@ -1355,6 +1356,9 @@ export function createConsoleRpcHandler({
           }
           if (action === 'chat_skin') {
             return ok({ avatar: await svc.avatarUpdateChatSkin(input.chatId, input.skin ?? null) });
+          }
+          if (action === 'create_session') {
+            return ok(await svc.avatarCreateSession(input.chatId));
           }
           if (action === 'remove_group') {
             return ok({ avatar: await svc.avatarRemoveGroup(input.chatId) });

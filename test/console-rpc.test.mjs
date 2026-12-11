@@ -8,6 +8,9 @@ import { fileURLToPath } from 'node:url';
 import { apply as applyPlugin } from '../index.js';
 import { createCoreRuntime } from '../src/core/index.js';
 import { BridgeRouter } from '../src/connectors/session-router.js';
+import { AvatarStore } from '../src/connectors/avatar-store.js';
+import { AvatarDispatcher } from '../src/connectors/avatar-dispatcher.js';
+import { createAvatarService } from '../src/connectors/avatar-service.js';
 import {
   createConsoleRpcHandler,
   createControlService,
@@ -1481,5 +1484,111 @@ test('console RPC hardening: clear cancels flows, health skips no-op save, custo
     assert.equal(cleared.value.avatar.enabled, true);
   } finally {
     await env.cleanup();
+  }
+});
+
+test('avatar.manage create_session provisions P2P and group sessions idempotently under chat lock', async () => {
+  const dir = await mkdtemp(join(tmpdir(), 'feishu-avatar-create-'));
+  try {
+    const core = await createCoreRuntime({
+      config: { dataDir: dir },
+      credentials: createMemoryCredentials(),
+      logger: { warn() {}, error() {}, info() {} },
+    });
+    const store = await new AvatarStore({
+      configPath: join(dir, 'avatar-config.json'),
+      statePath: join(dir, 'avatar-state.json'),
+    }).load();
+    await store.updateConfig((prev) => ({
+      ...prev,
+      directEnabled: true,
+      groups: {
+        oc_grp_new: { chatId: 'oc_grp_new', title: '研发群', mode: 'mention', keywords: [], replyToBots: false },
+      },
+    }));
+    await store.updateChatState('oc_p2p_1', () => ({
+      chatType: 'p2p',
+      title: '许东泽',
+      cursorMs: 1_700_000_000_000,
+    }));
+
+    const createdSessions = [];
+    const harness = {
+      available: true,
+      isSessionArchived: () => false,
+      ensureWorkspace: async (ws) => `ws:${ws}`,
+      createSession: async (opts) => {
+        await new Promise((r) => setTimeout(r, 15));
+        const id = `sess_av_${createdSessions.length + 1}`;
+        createdSessions.push({ id, ...opts });
+        return id;
+      },
+      renameSession: async () => {},
+      setSessionModel: async () => {},
+      setSessionReasoningEffort: async () => {},
+      setSessionPermissionPreset: async () => {},
+      setSessionAgentPreset: async () => {},
+      onEvent: () => () => {},
+    };
+    const events = [];
+    const dispatcher = new AvatarDispatcher({ core, store, harness, logger: { warn() {}, error() {}, info() {} } });
+    const avatar = createAvatarService({
+      core,
+      store,
+      dispatcher,
+      telemetry: new Map(),
+      botP2pCache: new Set(),
+      muteCache: new Map(),
+      now: () => 1_700_000_123_000,
+      getPollConcurrency: () => 4,
+      parseCreateTimeMs: (v) => Number(v) || 0,
+      isRateLimitError: () => false,
+      runWithConcurrency: async () => {},
+      getCycleMeta: () => ({ lastCycleAt: null, lastCycleError: null, backoffUntil: 0 }),
+      recordRateLimit() {},
+      setTelemetry() {},
+      resolveChatId: (t) => (typeof t === 'string' ? t : t?.chatId || ''),
+      notifyDispatcherSuspended: async () => {},
+      emitStateChange: (ev) => events.push(ev),
+      rescheduleAdaptive() {},
+      stop() {},
+    });
+    const handler = createConsoleRpcHandler({
+      core,
+      connectors: { bot: { getStatus: () => ({ state: 'unconfigured' }), syncPolicy() {} }, router: { state: {} }, harness, avatar },
+    });
+
+    // Concurrent calls for the same P2P chat only provision one session
+    const [r1, r2] = await Promise.all([
+      handler(RPC_METHODS.AVATAR_MANAGE, { action: 'create_session', chatId: 'oc_p2p_1' }),
+      handler(RPC_METHODS.AVATAR_MANAGE, { action: 'create_session', chatId: 'oc_p2p_1' }),
+    ]);
+    assert.equal(r1.ok, true, r1.error?.message);
+    assert.equal(r2.ok, true, r2.error?.message);
+    assert.equal(r1.value.sessionId, 'sess_av_1');
+    assert.equal(r2.value.sessionId, 'sess_av_1');
+    assert.deepEqual([r1.value.created, r2.value.created].sort(), [false, true]);
+    assert.equal(createdSessions.length, 1);
+    assert.equal(r1.value.avatar.chats.find((c) => c.chatId === 'oc_p2p_1')?.sessionId, 'sess_av_1');
+
+    // Configured group without prior state entry seeds chatType, title, and cursorMs
+    const rg = await handler(RPC_METHODS.AVATAR_MANAGE, { action: 'create_session', chatId: 'oc_grp_new' });
+    assert.equal(rg.ok, true, rg.error?.message);
+    assert.equal(rg.value.sessionId, 'sess_av_2');
+    assert.equal(rg.value.created, true);
+    assert.equal(store.state.chats.oc_grp_new.chatType, 'group');
+    assert.equal(store.state.chats.oc_grp_new.title, '研发群');
+    assert.equal(store.state.chats.oc_grp_new.cursorMs, 1_700_000_123_000);
+    assert.equal(events.filter((e) => e.type === 'session_created').length, 2);
+
+    // Unknown or unconfigured chat is rejected
+    const missing = await handler(RPC_METHODS.AVATAR_MANAGE, { action: 'create_session', chatId: 'oc_unknown' });
+    assert.equal(missing.ok, false);
+    assert.equal(missing.error.code, 'not_configured');
+
+    dispatcher.dispose();
+    core.dispose();
+  } finally {
+    await rm(dir, { recursive: true, force: true });
   }
 });

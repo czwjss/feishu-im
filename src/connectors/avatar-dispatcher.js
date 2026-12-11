@@ -862,23 +862,41 @@ export class AvatarDispatcher {
     });
   }
 
+  async ensureSession(entry) {
+    if (!this.#harness?.available) {
+      throw Object.assign(new Error('当前宿主会话服务不可用，无法创建分身会话'), { code: 'unavailable' });
+    }
+    return this.#ensureWorkerSession(entry);
+  }
+
   async #ensureWorkerSession(entry, { forceNew = false } = {}) {
-    if (!forceNew && entry.sessionId && !this.#harness.isSessionArchived(entry.sessionId)) {
-      return { sessionId: entry.sessionId, created: false };
-    }
-    const label = entry.title || entry.chatId.slice(-6);
-    const sessionId = await provisionWorkerSession({
-      harness: this.#harness,
-      dshHome: this.#core.paths?.home,
-      worker: this.#resolveEffectiveWorker(entry.chatId),
-      title: label,
+    return this.#store.withChatLock(entry.chatId, async () => {
+      const stored = this.#store.state.chats[entry.chatId];
+      const current = stored
+        ? { ...stored, chatType: entry.chatType || stored.chatType, title: stored.title || entry.title || '' }
+        : entry;
+      if (!forceNew && current.sessionId && !this.#harness.isSessionArchived(current.sessionId)) {
+        return { sessionId: current.sessionId, created: false };
+      }
+      const label = current.title || current.chatId.slice(-6);
+      const sessionId = await provisionWorkerSession({
+        harness: this.#harness,
+        dshHome: this.#core.paths?.home,
+        worker: this.#resolveEffectiveWorker(current.chatId),
+        title: label,
+      });
+      if (current.sessionId && current.sessionId !== sessionId) {
+        this.#pendingInitialContext.delete(current.sessionId);
+      }
+      this.#pendingInitialContext.add(sessionId);
+      await this.#store.updateChatState(current.chatId, (prev) => ({
+        chatType: current.chatType || prev.chatType,
+        title: prev.title || current.title || '',
+        ...(prev.cursorMs || !current.cursorMs ? {} : { cursorMs: current.cursorMs }),
+        sessionId,
+      }), { immediate: true });
+      return { sessionId, created: true };
     });
-    if (entry.sessionId && entry.sessionId !== sessionId) {
-      this.#pendingInitialContext.delete(entry.sessionId);
-    }
-    this.#pendingInitialContext.add(sessionId);
-    await this.#store.updateChatState(entry.chatId, () => ({ sessionId }));
-    return { sessionId, created: true };
   }
 
   async #loadRecentContext(chatId, { reason = 'initial', syncWindow = null, toMs = null, excludeIds = [] } = {}) {

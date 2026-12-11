@@ -588,6 +588,23 @@ export function createAvatarService({
     return status();
   }
 
+  async function createSession(chatId) {
+    const cleanId = typeof chatId === 'string' ? chatId.trim() : '';
+    if (!cleanId) throw Object.assign(new Error('缺少 chatId'), { code: 'bad-request' });
+    const { group, existing } = assertChatConfigured(cleanId, '创建会话');
+    const seed = {
+      chatId: cleanId,
+      chatType: group ? 'group' : (existing?.chatType || 'p2p'),
+      title: existing?.title || group?.title || '',
+      cursorMs: existing?.cursorMs || now(),
+    };
+    const { sessionId, created } = await dispatcher.ensureSession(seed);
+    if (created) {
+      emitStateChange({ type: 'session_created', chatId: cleanId, sessionId });
+    }
+    return { sessionId, created, avatar: status() };
+  }
+
   async function suspendChat(target, { reason = AVATAR_SUSPEND_REASONS.MANUAL } = {}) {
     const cleanId = resolveChatId(target);
     if (!cleanId) throw notConfiguredError('未找到对应的分身会话');
@@ -749,6 +766,7 @@ export function createAvatarService({
     updateGroup,
     updateChatWorker,
     updateChatSkin,
+    createSession,
     suspendChat,
     resumeChat,
     resumeAllSuspended,

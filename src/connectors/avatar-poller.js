@@ -1707,6 +1707,7 @@ export class UserAvatarPoller {
   updateGroup(chatId, patch) { return this.#service.updateGroup(chatId, patch); }
   updateChatWorker(chatId, worker) { return this.#service.updateChatWorker(chatId, worker); }
   updateChatSkin(chatId, skin) { return this.#service.updateChatSkin(chatId, skin); }
+  createSession(chatId) { return this.#service.createSession(chatId); }
   suspendChat(target, opts) { return this.#service.suspendChat(target, opts); }
   resumeChat(target, opts) {
     const cid = this.#resolveChatId(target);

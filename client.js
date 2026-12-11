@@ -3280,7 +3280,22 @@ ${c.chatId}` }, c.title || "\u672A\u547D\u540D\u4F1A\u8BDD")), /* @__PURE__ */ i
       },
       /* @__PURE__ */ import_react4.default.createElement(Icon, { name: "send", size: 12 }),
       /* @__PURE__ */ import_react4.default.createElement("span", null, "\u5904\u7406")
-    ), c.sessionId && typeof openSession === "function" && /* @__PURE__ */ import_react4.default.createElement("button", { type: "button", className: "fim-btn fim-btn-sm", onClick: () => openSession(c.sessionId) }, /* @__PURE__ */ import_react4.default.createElement(Icon, { name: "external", size: 12 }), /* @__PURE__ */ import_react4.default.createElement("span", null, "\u6253\u5F00")), isGroup && /* @__PURE__ */ import_react4.default.createElement(
+    ), c.sessionId ? typeof openSession === "function" && /* @__PURE__ */ import_react4.default.createElement("button", { type: "button", className: "fim-btn fim-btn-sm", onClick: () => openSession(c.sessionId) }, /* @__PURE__ */ import_react4.default.createElement(Icon, { name: "external", size: 12 }), /* @__PURE__ */ import_react4.default.createElement("span", null, "\u6253\u5F00")) : /* @__PURE__ */ import_react4.default.createElement(
+      "button",
+      {
+        type: "button",
+        className: "fim-btn fim-btn-sm",
+        disabled: !chatConfigured || isBusy(`create:${c.chatId}`),
+        title: !chatConfigured ? "\u8BF7\u5148\u5F00\u542F\u4E0A\u65B9\u300C\u76D1\u542C\u6D3B\u8DC3\u79C1\u804A\u300D\u540E\u518D\u521B\u5EFA\u4F1A\u8BDD" : "\u4E3A\u8BE5\u4F1A\u8BDD\u9884\u5148\u521B\u5EFA\u4E13\u5C5E\u5206\u8EAB DSH \u4F1A\u8BDD",
+        onClick: () => run(`create:${c.chatId}`, async () => {
+          const res = await callRpc(connection, "avatar.manage", { action: "create_session", chatId: c.chatId });
+          await patchAvatarFromRes(res);
+          onNotify("ok", res?.created === false ? "\u5206\u8EAB\u4F1A\u8BDD\u5DF2\u5B58\u5728" : "\u5DF2\u521B\u5EFA\u5206\u8EAB\u4F1A\u8BDD");
+        })
+      },
+      /* @__PURE__ */ import_react4.default.createElement(Icon, { name: "plus", size: 12 }),
+      /* @__PURE__ */ import_react4.default.createElement("span", null, isBusy(`create:${c.chatId}`) ? "\u521B\u5EFA\u4E2D\u2026" : "\u521B\u5EFA\u4F1A\u8BDD")
+    ), isGroup && /* @__PURE__ */ import_react4.default.createElement(
       "button",
       {
         type: "button",

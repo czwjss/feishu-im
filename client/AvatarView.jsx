@@ -369,10 +369,27 @@ export function AvatarView({ connection, snapshot, openSession, onRefresh, onPat
                 <span>处理</span>
               </button>
             )}
-            {c.sessionId && typeof openSession === 'function' && (
-              <button type="button" className="fim-btn fim-btn-sm" onClick={() => openSession(c.sessionId)}>
-                <Icon name="external" size={12} />
-                <span>打开</span>
+            {c.sessionId ? (
+              typeof openSession === 'function' && (
+                <button type="button" className="fim-btn fim-btn-sm" onClick={() => openSession(c.sessionId)}>
+                  <Icon name="external" size={12} />
+                  <span>打开</span>
+                </button>
+              )
+            ) : (
+              <button
+                type="button"
+                className="fim-btn fim-btn-sm"
+                disabled={!chatConfigured || isBusy(`create:${c.chatId}`)}
+                title={!chatConfigured ? '请先开启上方「监听活跃私聊」后再创建会话' : '为该会话预先创建专属分身 DSH 会话'}
+                onClick={() => run(`create:${c.chatId}`, async () => {
+                  const res = await callRpc(connection, 'avatar.manage', { action: 'create_session', chatId: c.chatId });
+                  await patchAvatarFromRes(res);
+                  onNotify('ok', res?.created === false ? '分身会话已存在' : '已创建分身会话');
+                })}
+              >
+                <Icon name="plus" size={12} />
+                <span>{isBusy(`create:${c.chatId}`) ? '创建中…' : '创建会话'}</span>
               </button>
             )}
             {isGroup && (
