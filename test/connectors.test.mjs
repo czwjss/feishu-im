@@ -30,6 +30,13 @@ import {
   withTurnReaction,
 } from '../src/connectors/index.js';
 
+async function waitFor(check, timeoutMs = 500) {
+  const deadline = Date.now() + timeoutMs;
+  while (!check() && Date.now() < deadline) {
+    await new Promise((r) => setTimeout(r, 10));
+  }
+}
+
 function createMemoryCredentials() {
   const map = new Map();
   return {
@@ -1016,7 +1023,7 @@ test('BotConnector & TurnStreamManager: turn-origin output routing, requestId ad
     const dmPromise = fakeChannel.handlers.message({
       messageId: 'om_q1', chatId: 'oc_real_admin_dm', chatType: 'p2p', senderId: 'ou_admin', content: '查进度', resources: [],
     });
-    await new Promise((r) => setTimeout(r, 15));
+    await waitFor(() => lastPromptOpts?.requestId?.startsWith('feishu-bridge-'));
     assert.ok(lastPromptOpts?.requestId?.startsWith('feishu-bridge-'));
 
     // Scheduled turn fires before the queued bridge turn is admitted
@@ -1920,7 +1927,7 @@ test('Interactive cards: Card 2.0 schema constraints, nonce/sort/filter/paginati
     await bot.dispose();
     interactions.dispose();
     router.dispose();
-    await rm(dir, { recursive: true, force: true });
+    await rm(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 20 });
   }
 });
 
@@ -2330,7 +2337,7 @@ test('BotConnector & interactions Batch 1/2 regressions', async () => {
     const msg6P = fakeChannel.handlers.message({
       messageId: 'om_arch', chatId: 'oc_admin_dm', chatType: 'p2p', senderId: 'ou_admin', content: '继续', resources: [],
     });
-    await new Promise((r) => setTimeout(r, 15));
+    await waitFor(() => fakeChannel.sent.some((s) => s.input?.text?.includes('专属总控') && s.input?.text?.includes('已归档')));
     assert.ok(fakeChannel.sent.some((s) => s.input?.text?.includes('专属总控') && s.input?.text?.includes('已归档')));
     bot.dispatchSessionEvent({ id: ctrlSid }, { type: 'user/message', surfaceOp: 'append', data: { source: { kind: 'user', rpcId: promptCalls.at(-1).opts.requestId } } });
     bot.dispatchSessionEvent({ id: ctrlSid }, { type: 'turn/end' });

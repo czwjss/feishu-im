@@ -24,21 +24,20 @@ jobs:
   release:
     name: Verify, Publish npm & Create GitHub Release
     runs-on: ubuntu-latest
+    timeout-minutes: 10
     steps:
       - name: Checkout
-        uses: actions/checkout@v4
-        with:
-          fetch-depth: 0
+        uses: actions/checkout@v7
 
       - name: Setup pnpm
-        uses: pnpm/action-setup@v4
+        uses: pnpm/action-setup@v6
         with:
           version: 12
 
       # Omit `registry-url` so setup-node does not inject an empty `_authToken` into ~/.npmrc,
       # which would interfere with npm OIDC Trusted Publishing when NPM_TOKEN is unset.
       - name: Setup Node.js
-        uses: actions/setup-node@v4
+        uses: actions/setup-node@v7
         with:
           node-version: 24
           cache: pnpm
@@ -53,22 +52,17 @@ jobs:
         run: |
           node - <<'EOF'
           const fs = require('node:fs');
-          const pkg = JSON.parse(fs.readFileSync('package.json', 'utf8'));
-          const name = pkg.name;
-          const version = pkg.version;
+          const { name, version } = JSON.parse(fs.readFileSync('package.json', 'utf8'));
           const isDryRun = process.env.EVENT_NAME === 'workflow_dispatch' && process.env.INPUT_DRY_RUN !== 'false';
-          const refType = process.env.REF_TYPE;
-          const refName = process.env.REF_NAME;
+          const { REF_TYPE: refType, REF_NAME: refName } = process.env;
 
           if (!/^\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?$/.test(version)) {
             console.error(`Invalid semver in package.json: "${version}"`);
             process.exit(1);
           }
-
           if (refType === 'tag') {
-            const expected = `v${version}`;
-            if (refName !== expected) {
-              console.error(`Tag "${refName}" does not match package.json version "${version}" (expected "${expected}").`);
+            if (refName !== `v${version}`) {
+              console.error(`Tag "${refName}" does not match package.json version "${version}" (expected "v${version}").`);
               process.exit(1);
             }
           } else if (!isDryRun) {
@@ -77,15 +71,12 @@ jobs:
           }
 
           const prerelease = version.includes('-');
-          const distTag = prerelease ? 'next' : 'latest';
-          const tag = refType === 'tag' ? refName : `v${version}`;
-
           const lines = [
             `name=${name}`,
             `version=${version}`,
-            `tag=${tag}`,
+            `tag=${refType === 'tag' ? refName : `v${version}`}`,
             `prerelease=${prerelease}`,
-            `dist_tag=${distTag}`,
+            `dist_tag=${prerelease ? 'next' : 'latest'}`,
             `dry_run=${isDryRun}`,
           ];
           fs.appendFileSync(process.env.GITHUB_OUTPUT, `${lines.join('\n')}\n`);
@@ -107,37 +98,18 @@ jobs:
           DRY_RUN: ${{ steps.meta.outputs.dry_run }}
         run: |
           PACK_JSON=$(npm pack --json)
-          TARBALL=$(node -e "const d = JSON.parse(process.argv[1]); console.log(d[0].filename);" "$PACK_JSON")
-          FILE_COUNT=$(node -e "const d = JSON.parse(process.argv[1]); console.log(d[0].entryCount);" "$PACK_JSON")
-          SIZE_KB=$(node -e "const d = JSON.parse(process.argv[1]); console.log((d[0].size / 1024).toFixed(1));" "$PACK_JSON")
-          UNPACKED_KB=$(node -e "const d = JSON.parse(process.argv[1]); console.log((d[0].unpackedSize / 1024).toFixed(1));" "$PACK_JSON")
-
-          echo "tarball=${TARBALL}" >> "$GITHUB_OUTPUT"
-          {
-            echo "### Package Summary"
-            echo "- **Package**: \`${PKG_NAME}@${VERSION}\` (dist-tag: \`${DIST_TAG}\`, dry-run: \`${DRY_RUN}\`)"
-            echo "- **Tarball**: \`${TARBALL}\` (${FILE_COUNT} files, ${SIZE_KB} kB packed / ${UNPACKED_KB} kB unpacked)"
-          } >> "$GITHUB_STEP_SUMMARY"
-
-      - name: Ensure npm >= 11.5.1 for OIDC Trusted Publishing
-        if: steps.meta.outputs.dry_run != 'true'
-        env:
-          NPM_TOKEN: ${{ secrets.NPM_TOKEN }}
-        run: |
-          if [ -n "${NPM_TOKEN}" ]; then
-            echo "NPM_TOKEN configured; skipping OIDC npm version check."
-            exit 0
-          fi
-          node - <<'EOF'
-          const { execSync } = require('node:child_process');
-          const cur = execSync('npm -v', { encoding: 'utf8' }).trim();
-          const [maj, min, pat] = cur.split('.').map(Number);
-          const ok = maj > 11 || (maj === 11 && (min > 5 || (min === 5 && pat >= 1)));
-          console.log(`Current npm version: ${cur} (OIDC requires >= 11.5.1)`);
-          if (!ok) {
-            console.log('Upgrading npm to latest for OIDC Trusted Publishing...');
-            execSync('npm install -g npm@latest', { stdio: 'inherit' });
-          }
+          PACK_JSON="$PACK_JSON" node - <<'EOF'
+          const fs = require('node:fs');
+          const parsed = JSON.parse(process.env.PACK_JSON);
+          const pack = Array.isArray(parsed) ? parsed[0] : Object.values(parsed)[0];
+          const { PKG_NAME, VERSION, DIST_TAG, DRY_RUN, GITHUB_OUTPUT, GITHUB_STEP_SUMMARY } = process.env;
+          fs.appendFileSync(GITHUB_OUTPUT, `tarball=${pack.filename}\n`);
+          fs.appendFileSync(GITHUB_STEP_SUMMARY, [
+            '### Package Summary',
+            `- **Package**: \`${PKG_NAME}@${VERSION}\` (dist-tag: \`${DIST_TAG}\`, dry-run: \`${DRY_RUN}\`)`,
+            `- **Tarball**: \`${pack.filename}\` (${pack.entryCount} files, ${(pack.size / 1024).toFixed(1)} kB packed / ${(pack.unpackedSize / 1024).toFixed(1)} kB unpacked)`,
+            '',
+          ].join('\n'));
           EOF
 
       - name: Publish to npm
@@ -149,25 +121,44 @@ jobs:
           TARBALL: ${{ steps.pack.outputs.tarball }}
           NPM_TOKEN: ${{ secrets.NPM_TOKEN }}
         run: |
-          if npm view "${PKG_NAME}@${VERSION}" version >/dev/null 2>&1; then
-            echo "${PKG_NAME}@${VERSION} is already published on npm; skipping publish."
-            echo "- **npm**: already published (skipped)" >> "$GITHUB_STEP_SUMMARY"
-            exit 0
-          fi
+          set -euo pipefail
+          TMP_DIR=$(mktemp -d)
+          trap 'rm -rf "$TMP_DIR"' EXIT
+          LOG_FILE="$TMP_DIR/publish.log"
 
           if [ -n "${NPM_TOKEN}" ]; then
             echo "Publishing with NPM_TOKEN secret + provenance..."
-            NPMRC=$(mktemp)
-            trap 'rm -f "$NPMRC"' EXIT
-            chmod 600 "$NPMRC"
+            NPMRC="$TMP_DIR/.npmrc"
+            install -m 600 /dev/null "$NPMRC"
             printf '//registry.npmjs.org/:_authToken=%s\n' "${NPM_TOKEN}" > "$NPMRC"
-            NPM_CONFIG_USERCONFIG="$NPMRC" npm publish "./${TARBALL}" --access public --tag "${DIST_TAG}" --provenance
+            PUB_CMD=(env "NPM_CONFIG_USERCONFIG=$NPMRC" npm publish "./${TARBALL}" --access public --tag "${DIST_TAG}" --provenance)
           else
             echo "Publishing with npm OIDC Trusted Publishing..."
-            npm publish "./${TARBALL}" --access public --tag "${DIST_TAG}"
+            PUB_CMD=(npm publish "./${TARBALL}" --access public --tag "${DIST_TAG}")
           fi
 
-          echo "- **npm**: published https://www.npmjs.com/package/${PKG_NAME}/v/${VERSION}" >> "$GITHUB_STEP_SUMMARY"
+          DELAYS=(0 5 15)
+          for attempt in 1 2 3; do
+            delay="${DELAYS[$((attempt - 1))]}"
+            if [ "$delay" -gt 0 ]; then
+              echo "Retrying publish (attempt ${attempt}/3) in ${delay}s..."
+              sleep "$delay"
+            fi
+            if npm view "${PKG_NAME}@${VERSION}" version >/dev/null 2>&1; then
+              echo "${PKG_NAME}@${VERSION} is already published on npm; skipping publish."
+              echo "- **npm**: published https://www.npmjs.com/package/${PKG_NAME}/v/${VERSION} (already present)" >> "$GITHUB_STEP_SUMMARY"
+              exit 0
+            fi
+            if "${PUB_CMD[@]}" 2>&1 | tee "$LOG_FILE"; then
+              echo "- **npm**: published https://www.npmjs.com/package/${PKG_NAME}/v/${VERSION}" >> "$GITHUB_STEP_SUMMARY"
+              exit 0
+            fi
+            if [ "$attempt" -lt 3 ] && grep -Eq 'TLOG_CREATE_ENTRY_ERROR|ECONNRESET|ETIMEDOUT|EAI_AGAIN|E50[0234]|status code 50[0234]|\(50[0234]\)' "$LOG_FILE"; then
+              echo "Transient publish error detected on attempt ${attempt}/3."
+              continue
+            fi
+            exit 1
+          done
 
       - name: Create GitHub Release
         if: steps.meta.outputs.dry_run != 'true'
@@ -182,15 +173,9 @@ jobs:
             echo "- **GitHub Release**: already exists (skipped)" >> "$GITHUB_STEP_SUMMARY"
             exit 0
           fi
-
           EXTRA_FLAGS=()
           if [ "${PRERELEASE}" = "true" ]; then
             EXTRA_FLAGS+=(--prerelease)
           fi
-
-          gh release create "${TAG}" "./${TARBALL}" \
-            --title "${TAG}" \
-            --generate-notes \
-            "${EXTRA_FLAGS[@]}"
-
+          gh release create "${TAG}" "./${TARBALL}" --title "${TAG}" --generate-notes "${EXTRA_FLAGS[@]}"
           echo "- **GitHub Release**: created for \`${TAG}\`" >> "$GITHUB_STEP_SUMMARY"
