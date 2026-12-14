@@ -112,17 +112,28 @@ export async function apply(ctx, config = {}) {
     logger,
   });
 
-  // System prompt contexts: exclusive control persona + Avatar-only source header (zero bridge prompt injection)
+  // System prompt contexts & avatar-scoped non-decaying rules (zero pollution to unrelated DSH sessions)
   ctx.inject(['systemPrompt'], (promptCtx) => {
     promptCtx.effect(() => promptCtx.systemPrompt.context({
       name: 'feishu-im:control-persona',
       order: 10,
+      interpolate: false,
       text: (assembly) => (checkControl(assembly?.agent) ? CONTROL_PERSONA_PROMPT : ''),
     }), 'feishu-im: control persona');
+
+    if (typeof promptCtx.systemPrompt.section === 'function') {
+      promptCtx.effect(() => promptCtx.systemPrompt.section({
+        name: 'feishu-im:avatar-rules',
+        order: 9500,
+        interpolate: false,
+        text: (assembly) => connectors.avatar.dispatcher.systemSectionForSession(assembly?.agent?.session),
+      }), 'feishu-im: avatar rules');
+    }
 
     promptCtx.effect(() => promptCtx.systemPrompt.context({
       name: 'feishu-im:source',
       order: 120,
+      interpolate: false,
       text: (assembly) => connectors.avatar.dispatcher.contextForSession(assembly?.agent?.session),
     }), 'feishu-im: source context');
   });
@@ -218,6 +229,10 @@ export async function apply(ctx, config = {}) {
   ctx.effect(() => ctx.on('agent/assistant-stream', ({ agent, frame }) => {
     connectors.bot.dispatchAssistantStream(agent, frame);
   }, { global: true }), 'feishu-im: assistant stream');
+
+  ctx.effect(() => ctx.on('agent/inbox/claimed', (payload) => {
+    connectors.avatar.dispatcher.dispatchInboxClaimed(payload);
+  }, { global: true }), 'feishu-im: inbox claimed');
 
   ctx.effect(() => ctx.on('session/event', (session, event) => {
     connectors.avatar.dispatcher.dispatchSessionEvent(session, event);

@@ -33,6 +33,7 @@ export const BUILTIN_CARD_SKINS = Object.freeze([
     width: 640,
     height: 56,
     defaultWidthMode: 'compact',
+    headingColor: 'blue',
     colors: Object.freeze({
       headerBg: Object.freeze({
         light_mode: 'rgba(220, 236, 255, 0.96)',
@@ -59,6 +60,7 @@ export const BUILTIN_CARD_SKINS = Object.freeze([
     width: 800,
     height: 70,
     defaultWidthMode: 'compact',
+    headingColor: 'orange',
     colors: Object.freeze({
       headerBg: Object.freeze({
         light_mode: 'rgba(255, 240, 226, 0.96)',

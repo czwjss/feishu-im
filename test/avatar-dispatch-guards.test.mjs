@@ -1,12 +1,14 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { existsSync } from 'node:fs';
 import { mkdtemp, rm } from 'node:fs/promises';
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
+import { pathToFileURL } from 'node:url';
 
 import { AppConfigStore } from '../src/core/store.js';
 import { AvatarStore } from '../src/connectors/avatar-store.js';
-import { AVATAR_PRIORITY_SKILLS, AvatarDispatcher, renderRecentContextBlock } from '../src/connectors/avatar-dispatcher.js';
+import { AVATAR_PRIORITY_SKILLS, AVATAR_SYSTEM_SECTION, AvatarDispatcher, renderRecentContextBlock } from '../src/connectors/avatar-dispatcher.js';
 
 function createMemoryCredentials() {
   const map = new Map();
@@ -1100,6 +1102,211 @@ test('dispatcher regressions: queued reaction token guard, secondary ensured.cre
     assert.equal(capturedSignals[0].aborted, false);
     env.dispatcher.dispose();
     assert.equal(capturedSignals[0].aborted, true);
+  } finally {
+    await env.cleanup();
+  }
+});
+
+test('dispatcher: agent/inbox/claimed updates manual/auto classification before Step-1 systemPrompt.assemble and avatar systemSection stays KV-stable', async () => {
+  const env = await makeEnv();
+  try {
+    await env.store.updateChatState('oc_g1', () => ({
+      chatType: 'group',
+      title: '测试群',
+      sessionId: 'sess_av_claimed',
+    }));
+    const sess = { id: 'sess_av_claimed' };
+    const agent = { id: 'sess_av_claimed', session: sess };
+
+    // 1. Avatar-scoped systemPrompt.section: present for live avatar sessions (identical across Path A/B), empty for unrelated/archived sessions
+    assert.equal(env.dispatcher.systemSectionForSession({ id: 'sess_unrelated' }), '');
+    const secAuto = env.dispatcher.systemSectionForSession(sess);
+    assert.equal(secAuto, AVATAR_SYSTEM_SECTION);
+    assert.ok(secAuto.includes('card_too_dense') && secAuto.includes('handover') && secAuto.includes('[助理]'));
+
+    // 2. Manual owner turn: turn/start -> agent/inbox/claimed -> Step-1 assemble() -> user/message -> Step-2 assemble()
+    env.dispatcher.dispatchSessionEvent(sess, { type: 'turn/start' });
+    env.dispatcher.dispatchInboxClaimed({
+      agent,
+      message: { source: { kind: 'user', rpcId: 'web-manual-1' } },
+      turn: 1,
+    });
+    assert.equal(env.dispatcher.isManualTurn(sess), true);
+    assert.equal(env.dispatcher.isAvatarAutoTurn(sess), false);
+    const step1ManualCtx = env.dispatcher.contextForSession(sess);
+    assert.ok(step1ManualCtx.includes('<session>'));
+    assert.equal(step1ManualCtx.includes('<delivery>'), false, 'Step-1 manual turn must NOT receive Path A <delivery>');
+    assert.equal(step1ManualCtx.includes('<priority_skills>'), false, 'Step-1 manual turn must NOT receive Path A <priority_skills>');
+    assert.equal(env.dispatcher.systemSectionForSession(sess), secAuto, 'avatar system section must stay identical across Path A/B');
+
+    // Subsequent user/message append is completely idempotent (zero <feishu_context> flips on Step 2)
+    env.dispatcher.dispatchSessionEvent(sess, {
+      type: 'user/message',
+      surfaceOp: 'append',
+      data: { source: { kind: 'user', rpcId: 'web-manual-1' } },
+    });
+    assert.equal(env.dispatcher.contextForSession(sess), step1ManualCtx);
+    env.dispatcher.dispatchSessionEvent(sess, { type: 'turn/end' });
+
+    // 3. Automated avatar turn followed by mid-turn owner steering via agent/inbox/claimed
+    env.dispatcher.dispatchSessionEvent(sess, { type: 'turn/start' });
+    env.dispatcher.dispatchInboxClaimed({
+      agent,
+      message: { source: { kind: 'user', rpcId: 'feishu-avatar-batch1' } },
+      turn: 2,
+    });
+    assert.equal(env.dispatcher.isAvatarAutoTurn(sess), true);
+    const step1AutoCtx = env.dispatcher.contextForSession(sess);
+    assert.ok(step1AutoCtx.includes('<delivery>'));
+    assert.ok(step1AutoCtx.includes('feishu-im-reply'));
+
+    // Non-user claimed message (e.g. runtime-context) must NOT clobber auto-turn state
+    env.dispatcher.dispatchInboxClaimed({
+      agent,
+      message: { source: { kind: 'runtime-context', form: 'snapshot' } },
+      turn: 2,
+    });
+    assert.equal(env.dispatcher.isAvatarAutoTurn(sess), true);
+
+    // Mid-turn owner steer claimed before Step-2 assemble flips immediately to Path B
+    env.dispatcher.dispatchInboxClaimed({
+      agent,
+      message: { source: { kind: 'user', rpcId: 'web-steer-2' } },
+      turn: 2,
+    });
+    assert.equal(env.dispatcher.isManualTurn(sess), true);
+    assert.equal(env.dispatcher.contextForSession(sess).includes('<delivery>'), false);
+    env.dispatcher.dispatchSessionEvent(sess, { type: 'turn/end' });
+
+    // 4. Retry turn inherits manual classification BEFORE Step-1 assemble() and preserves activeRequestBySession
+    env.dispatcher.dispatchSessionEvent(sess, { type: 'turn/start' });
+    env.dispatcher.dispatchInboxClaimed({
+      agent,
+      message: { source: { kind: 'retry', rpcId: 'web-retry-3' } },
+      turn: 3,
+    });
+    assert.equal(env.dispatcher.isManualTurn(sess), true);
+    assert.equal(env.dispatcher.contextForSession(sess).includes('<delivery>'), false);
+    env.dispatcher.dispatchSessionEvent(sess, { type: 'turn/end' });
+
+    // 5. Persisted AvatarStore resume still provides avatar system section on fresh dispatcher instance
+    await env.store.flush();
+    const resumedStore = await new AvatarStore({
+      configPath: join(env.dir, 'avatar-config.json'),
+      statePath: join(env.dir, 'avatar-state.json'),
+      stateFlushDelayMs: 0,
+    }).load();
+    const resumedDispatcher = new AvatarDispatcher({ core: env.core, store: resumedStore, harness: env.harness });
+    try {
+      assert.equal(resumedDispatcher.systemSectionForSession(sess), AVATAR_SYSTEM_SECTION);
+      assert.equal(resumedDispatcher.systemSectionForSession({ id: 'other_sess' }), '');
+    } finally {
+      resumedDispatcher.dispose();
+    }
+
+    // 6. renderRecentContextBlock labels AI self-sent messages as [助理] (never [主人])
+    const block = renderRecentContextBlock([
+      { messageId: 'om_col', createTimeMs: 1_700_000_001_000, senderName: '李四', text: '帮忙看下', isOwner: false, isSelfSent: false },
+      { messageId: 'om_ai', createTimeMs: 1_700_000_002_000, senderName: '张明', text: '我查了下配置', isOwner: false, isSelfSent: true },
+      { messageId: 'om_ai_both', createTimeMs: 1_700_000_003_000, senderName: '张明', text: '代发卡片', isOwner: true, isSelfSent: true },
+      { messageId: 'om_own', createTimeMs: 1_700_000_004_000, senderName: '张明', text: '我亲自处理', isOwner: true, isSelfSent: false },
+    ], {
+      reason: 'resume',
+      syncWindow: { fromMs: 1_700_000_003_500, toMs: 1_700_000_005_000 },
+    });
+    assert.ok(block.includes('张明 [助理] · om_ai] 我查了下配置'));
+    assert.ok(block.includes('张明 [助理] · om_ai_both] 代发卡片'));
+    assert.ok(!block.includes('om_ai_both] ') || !block.match(/\[主人\].*om_ai_both/));
+    assert.ok(block.includes('张明 [主人][挂起期间] · om_own] 我亲自处理'));
+  } finally {
+    await env.cleanup();
+  }
+});
+
+test('dispatcher: live DSH @deepseek-ai/dsh-system-prompt integration (when DSH is installed)', async () => {
+  const dshCandidates = [
+    '/opt/homebrew/lib/node_modules/@deepseek-ai/dsh/node_modules/@deepseek-ai',
+    '/usr/local/lib/node_modules/@deepseek-ai/dsh/node_modules/@deepseek-ai',
+  ];
+  const dshBase = dshCandidates.find((p) => existsSync(join(p, 'dsh-system-prompt/lib/index.js')) && existsSync(join(p, 'cordis/lib/index.js')));
+  if (!dshBase) return;
+
+  const { Context } = await import(pathToFileURL(join(dshBase, 'cordis/lib/index.js')).href);
+  const { SystemPrompt, renderPrompt, renderContextSections } = await import(
+    pathToFileURL(join(dshBase, 'dsh-system-prompt/lib/index.js')).href
+  );
+
+  const env = await makeEnv();
+  const ctx = new Context();
+  try {
+    await env.store.updateChatState('oc_tpl', () => ({
+      chatType: 'group',
+      title: '发布群 {{release_tag}}',
+      sessionId: 'sess_av_dsh_live',
+    }));
+    ctx.plugin(SystemPrompt, { includeHarnessIdentity: true, includeRuntimeContext: true });
+    await new Promise((r) => setTimeout(r, 20));
+
+    ctx.systemPrompt.section({
+      name: 'feishu-im:avatar-rules',
+      order: 9500,
+      interpolate: false,
+      text: (assembly) => env.dispatcher.systemSectionForSession(assembly?.agent?.session),
+    });
+    ctx.systemPrompt.context({
+      name: 'feishu-im:source',
+      order: 120,
+      interpolate: false,
+      text: (assembly) => env.dispatcher.contextForSession(assembly?.agent?.session),
+    });
+
+    const avatarSess = { id: 'sess_av_dsh_live' };
+    const avatarAgent = { id: 'sess_av_dsh_live', session: avatarSess };
+    const otherAgent = { id: 'sess_plain', session: { id: 'sess_plain' } };
+
+    // Unrelated session has zero pollution
+    const asmOther = await ctx.systemPrompt.assemble({ agent: otherAgent });
+    assert.equal(renderPrompt(asmOther).includes('飞书分身会话铁律'), false);
+    assert.deepEqual(renderContextSections(asmOther), []);
+
+    // Manual turn claimed BEFORE Step-1 assemble() renders Path B immediately and handles `{{release_tag}}` literally
+    env.dispatcher.dispatchSessionEvent(avatarSess, { type: 'turn/start' });
+    env.dispatcher.dispatchInboxClaimed({
+      agent: avatarAgent,
+      message: { source: { kind: 'user', rpcId: 'web-live-1' } },
+      turn: 1,
+    });
+    const asmManual = await ctx.systemPrompt.assemble({ agent: avatarAgent });
+    const promptManual = renderPrompt(asmManual);
+    const ctxManual = renderContextSections(asmManual);
+    assert.ok(promptManual.includes('飞书分身会话铁律'));
+    assert.equal(ctxManual.length, 1);
+    assert.ok(ctxManual[0].text.includes('发布群 {{release_tag}}'));
+    assert.equal(ctxManual[0].text.includes('<delivery>'), false);
+
+    // Refreshing context after idempotent user/message produces identical output (zero flip)
+    env.dispatcher.dispatchSessionEvent(avatarSess, {
+      type: 'user/message',
+      surfaceOp: 'append',
+      data: { source: { kind: 'user', rpcId: 'web-live-1' } },
+    });
+    const refreshedManual = renderContextSections(ctx.systemPrompt.refreshContext(asmManual, { agent: avatarAgent }));
+    assert.deepEqual(refreshedManual, ctxManual);
+    env.dispatcher.dispatchSessionEvent(avatarSess, { type: 'turn/end' });
+
+    // Auto turn renders Path A with byte-identical system prompt (KV-cache stable)
+    env.dispatcher.dispatchSessionEvent(avatarSess, { type: 'turn/start' });
+    env.dispatcher.dispatchInboxClaimed({
+      agent: avatarAgent,
+      message: { source: { kind: 'user', rpcId: 'feishu-avatar-live-2' } },
+      turn: 2,
+    });
+    const asmAuto = await ctx.systemPrompt.assemble({ agent: avatarAgent });
+    assert.equal(renderPrompt(asmAuto), promptManual);
+    const ctxAuto = renderContextSections(asmAuto);
+    assert.ok(ctxAuto[0].text.includes('<delivery>'));
+    assert.ok(ctxAuto[0].text.includes('feishu-im-reply'));
+    env.dispatcher.dispatchSessionEvent(avatarSess, { type: 'turn/end' });
   } finally {
     await env.cleanup();
   }

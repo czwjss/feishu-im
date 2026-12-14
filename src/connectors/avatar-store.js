@@ -163,6 +163,9 @@ function normalizeChatState(chatId, raw) {
   const recentIds = Array.isArray(s.recentIds)
     ? [...new Set(s.recentIds.map(cleanStr).filter(Boolean))].slice(-AVATAR_MAX_RECENT_IDS)
     : [];
+  const selfIds = Array.isArray(s.selfIds)
+    ? [...new Set(s.selfIds.map(cleanStr).filter(Boolean))].slice(-AVATAR_MAX_RECENT_IDS)
+    : [];
   const suspendedAt = cleanEpochMs(s.suspendedAt);
   const suspendReason = suspendedAt && VALID_SUSPEND_REASONS.has(s.suspendReason)
     ? s.suspendReason
@@ -180,6 +183,7 @@ function normalizeChatState(chatId, raw) {
     cursorMs,
     cursorIds: Object.freeze(cursorIds),
     recentIds: Object.freeze(recentIds),
+    selfIds: Object.freeze(selfIds),
     sessionId: cleanStr(s.sessionId) || null,
     lastDispatchAt: cleanEpochMs(s.lastDispatchAt),
     ownerSpokeAt: cleanEpochMs(s.ownerSpokeAt),

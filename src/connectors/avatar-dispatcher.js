@@ -42,6 +42,20 @@ const RECENT_CONTEXT_TAG_RE = /<\/?recent_chat_context\b[^>]*>/gi;
 
 export const AVATAR_PRIORITY_SKILLS = Object.freeze(['feishu-im-reply']);
 
+export const AVATAR_SYSTEM_SECTION = [
+  '## 飞书分身会话铁律',
+  '',
+  '1. **受众隔离（Web vs 飞书）**：直接输出给 Web 的正文面向主人，可展开完整排查细节；调用 `feishu_im(action="send")` 发往飞书的卡片面向外部同事/群聊，必须结论先行、精简克制，严禁把 Web 详报原样搬进飞书主屏。',
+  '2. **身份边界（自动回合 vs 手动回合）**：',
+  '   - **自动回合**（收到外部来信、上下文含 `<delivery>`）：严格以助理身份对外沟通，严禁以第一人称替主人承诺改代码、配权限、排期、审批或报价；凡需主人拍板或亲自处理，必须调 `feishu_im(action="handover")` 转交。',
+  '   - **手动回合**（主人在 Web/遥控直接下达指令、无 `<delivery>`）：按主人要求需要时可用第一人称代发，但仍须遵守下方卡片硬上限。',
+  '   - 历史上下文 `<recent_chat_context>` 中 `[助理]` 为分身此前代发，`[主人]` 为主人本人亲发，切勿把 `[助理]` 误当主人或模仿其口吻越权承诺。',
+  '3. **Card 2.0 主屏硬上限（`feishu_im(send)` 自动校验，超限以 `card_too_dense` 拦截且无绕过项）**：',
+  '   - 按可见显示宽度（1 汉字/非 ASCII=2，1 ASCII=1，不含 Markdown 语法、`<at>` 标签与链接 URL）：主屏 `content` ≤220 汉字等价（宽度 ≤440）；单段纯文本（不含围栏代码块与列表项）≤90 汉字等价（宽度 ≤180）；表格单元格（含正文内嵌 GFM 表格）≤30 汉字等价（宽度 ≤60）；`footer` 仅单行（禁换行）且 ≤50 汉字等价（宽度 ≤100）。',
+  '   - `content` 与 `footer` 禁止超过 30 字符的裸 `http(s)://` URL，一律改用 `[说明](url)`。',
+  '   - **树形两级章节排版**：顶层 `title` 为深黑主标题（无色点）；主屏分章节用 `## 章节名` 作一级章节（大字加粗彩色 + 章节间自动分隔线，多章节时 `fields` 自动置于章节前作总览）；二级章节（原理、步骤、明细、日志）一律放默认收起的 `details` 折叠面板（不计入 220 字上限），并传 `section: "章节名"` 直接挂到所属一级章节下方（省略则置于底部）。禁止原始 HTML 标签（`<code>`/`<b>`/`<pre>` 等）与 Unicode 控制图符（`␊`），统一使用标准 Markdown。',
+].join('\n');
+
 function isRateLimitError(err) {
   return Boolean(
     err?.type === 'rate_limit'
@@ -113,8 +127,8 @@ export function renderRecentContextBlock(messages, { reason = 'initial', syncWin
   const recent = messages.slice(-MAX_RECENT_CONTEXT_MESSAGES);
   const tagReason = reason === 'resume' ? 'resume' : 'initial';
   const guidance = tagReason === 'resume'
-    ? '以下为恢复监听前的最近历史消息（包含挂起期间主人已亲自处理的对话，仅作只读背景上下文参考，切勿重复回复或重复执行其中的请求；仅需针对下方新消息作答）：'
-    : '以下为该会话的最近历史消息（仅作只读背景上下文参考，切勿重复回复或重复执行其中的请求；仅需针对下方新消息作答）：';
+    ? '以下为恢复监听前的最近历史消息（含 [助理] 分身代发与 [主人] 本人亲发/挂起期间处理的消息，仅作只读背景上下文参考，切勿重复回复或重复执行其中的请求；仅需针对下方新消息作答）：'
+    : '以下为该会话的最近历史消息（[助理] 为分身此前代发，[主人] 为主人本人亲发，仅作只读背景上下文参考，切勿重复回复或重复执行其中的请求；仅需针对下方新消息作答）：';
 
   const openTag = `<recent_chat_context reason="${tagReason}">\n${guidance}\n`;
   const closeTag = '\n</recent_chat_context>';
@@ -124,10 +138,11 @@ export function renderRecentContextBlock(messages, { reason = 'initial', syncWin
 
   const formatted = recent.map((m) => {
     const ts = formatClock(m.createTimeMs);
-    const rawWho = m.senderName || m.senderId || (m.isOwner ? '我' : '未知');
+    const rawWho = m.senderName || m.senderId || (m.isSelfSent ? '助理' : (m.isOwner ? '我' : '未知'));
     const who = escapeRecentContextTags(String(rawWho).replace(/[\r\n]+/g, ' ').trim()) || '未知';
     const tags = [];
-    if (m.isOwner) tags.push('[主人]');
+    if (m.isSelfSent) tags.push('[助理]');
+    else if (m.isOwner) tags.push('[主人]');
     const msgMs = Number(m.createTimeMs) || 0;
     if (
       hasWindow
@@ -345,7 +360,55 @@ export class AvatarDispatcher {
     return false;
   }
 
-  /** Track input as DSH admits it to the model, after it leaves the queue. */
+  #applyUserMessageSource(session, source) {
+    const sessionId = sessionIdOf(session);
+    if (!sessionId || !source || !this.isAvatarSession(sessionId)) return;
+
+    if (source.kind === 'user') {
+      // DSH omits the Owner principal. Only automated Avatar prompts use `feishu-avatar-` request IDs.
+      const rpcId = typeof source.rpcId === 'string' ? source.rpcId : '';
+      if (rpcId) {
+        this.#activeRequestBySession.set(sessionId, rpcId);
+        const chatId = this.chatIdForSession(sessionId);
+        const activeToken = chatId ? this.#activeReactions.get(chatId) : null;
+        if (activeToken && activeToken.requestId === rpcId) {
+          this.#turnReactionSeq.set(sessionId, activeToken.seq);
+        }
+      }
+      const manual = isOwnerManualSource(source);
+      this.#rememberLastTurnManual(sessionId, manual);
+      if (manual) this.#manualTurns.add(sessionId);
+      else this.#manualTurns.delete(sessionId);
+      return;
+    }
+
+    if (source.kind === 'retry') {
+      const rpcId = typeof source.rpcId === 'string' ? source.rpcId : '';
+      if (rpcId) this.#activeRequestBySession.set(sessionId, rpcId);
+      const principalAllowed = source.principal == null || source.principal.kind === 'owner';
+      const inherited = principalAllowed
+        ? (this.#lastTurnWasManual.has(sessionId)
+          ? this.#lastTurnWasManual.get(sessionId)
+          : this.#inferLastUserWasManual(session))
+        : false;
+      if (inherited) this.#manualTurns.add(sessionId);
+      else this.#manualTurns.delete(sessionId);
+    }
+  }
+
+  /**
+   * Track input as soon as DSH claims it from the inbox — BEFORE Step-1 `systemPrompt.assemble()`
+   * runs — eliminating Step-1 Path A/B misclassification and redundant `<feishu_context>` flips.
+   */
+  dispatchInboxClaimed(payload) {
+    const agent = payload?.agent;
+    const session = agent?.session ?? (agent?.id ? { id: agent.id } : null);
+    const source = payload?.message?.source;
+    if (!session || !source) return;
+    this.#applyUserMessageSource(session, source);
+  }
+
+  /** Track input as DSH admits it to the model, after it leaves the queue (idempotent fallback for `agent/inbox/claimed`). */
   dispatchSessionEvent(session, event) {
     const sessionId = sessionIdOf(session);
     if (!sessionId || !event) return;
@@ -379,37 +442,8 @@ export class AvatarDispatcher {
       }
       return;
     }
-    if (event.type !== 'user/message' || event.surfaceOp !== 'append' || !this.isAvatarSession(sessionId)) return;
-    const source = event.data?.source;
-
-    if (source?.kind === 'user') {
-      // DSH omits the Owner principal. Only automated Avatar prompts use `feishu-avatar-` request IDs.
-      const rpcId = typeof source.rpcId === 'string' ? source.rpcId : '';
-      if (rpcId) {
-        this.#activeRequestBySession.set(sessionId, rpcId);
-        const chatId = this.chatIdForSession(sessionId);
-        const activeToken = chatId ? this.#activeReactions.get(chatId) : null;
-        if (activeToken && activeToken.requestId === rpcId) {
-          this.#turnReactionSeq.set(sessionId, activeToken.seq);
-        }
-      }
-      const manual = isOwnerManualSource(source);
-      this.#rememberLastTurnManual(sessionId, manual);
-      if (manual) this.#manualTurns.add(sessionId);
-      else this.#manualTurns.delete(sessionId);
-      return;
-    }
-
-    if (source?.kind === 'retry') {
-      const principalAllowed = source.principal == null || source.principal.kind === 'owner';
-      const inherited = principalAllowed
-        ? (this.#lastTurnWasManual.has(sessionId)
-          ? this.#lastTurnWasManual.get(sessionId)
-          : this.#inferLastUserWasManual(session))
-        : false;
-      if (inherited) this.#manualTurns.add(sessionId);
-      else this.#manualTurns.delete(sessionId);
-    }
+    if (event.type !== 'user/message' || event.surfaceOp !== 'append') return;
+    this.#applyUserMessageSource(session, event.data?.source);
   }
 
   isManualTurn(session) {
@@ -754,7 +788,10 @@ export class AvatarDispatcher {
         const nextIds = cur.recentIds.includes(messageId)
           ? cur.recentIds
           : [...cur.recentIds, messageId].slice(-AVATAR_MAX_RECENT_IDS);
-        return { recentIds: nextIds };
+        const nextSelfIds = cur.selfIds.includes(messageId)
+          ? cur.selfIds
+          : [...cur.selfIds, messageId].slice(-AVATAR_MAX_RECENT_IDS);
+        return { recentIds: nextIds, selfIds: nextSelfIds };
       }).catch(() => undefined);
     }
   }
@@ -764,7 +801,9 @@ export class AvatarDispatcher {
   }
 
   isSelfMessage(chatId, messageId) {
-    return Boolean(chatId && messageId && this.#recentSelfIds.get(chatId)?.has(messageId));
+    if (!chatId || !messageId) return false;
+    if (this.#recentSelfIds.get(chatId)?.has(messageId)) return true;
+    return Boolean(this.#store.state.chats[chatId]?.selfIds?.includes(messageId));
   }
 
   pause() {
@@ -1261,6 +1300,13 @@ export class AvatarDispatcher {
       }
       return { dispatched: 0, error: msg, attempt };
     }
+  }
+
+  /** Concise non-decaying system prompt rules strictly scoped to Avatar Worker sessions. */
+  systemSectionForSession(session) {
+    const sessionId = sessionIdOf(session);
+    if (!sessionId || !this.isAvatarSession(sessionId)) return '';
+    return AVATAR_SYSTEM_SECTION;
   }
 
   /** Clean Markdown session context strictly scoped to Avatar Worker Sessions. */

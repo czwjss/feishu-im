@@ -1022,13 +1022,16 @@ export class UserAvatarPoller {
           this.#core.contactCache?.prime?.(senderId, senderName);
         }
         const { text, imageKeys } = extractMessageContent(msg, { includeKeys: true });
+        const isSelfSent = Boolean(this.#dispatcher?.isSelfMessage?.(cleanId, msgId));
+        const isOwner = Boolean(ownerOpenId && senderId && senderId === ownerOpenId) && !isSelfSent;
         normalized.push({
           messageId: msgId,
           createTimeMs,
           senderId,
           senderName,
           senderType,
-          isOwner: Boolean(ownerOpenId && senderId && senderId === ownerOpenId),
+          isOwner,
+          isSelfSent,
           msgType: msg?.msg_type ?? 'text',
           text,
           imageKeys,
@@ -1457,6 +1460,7 @@ export class UserAvatarPoller {
       };
 
       let addedPending = [];
+      const newSelfIds = [];
       let suspendedByOwner = false;
       const ownerSuspendReason = AVATAR_SUSPEND_REASONS.OWNER_TAKEOVER;
       let suspendedAtMs = null;
@@ -1470,7 +1474,11 @@ export class UserAvatarPoller {
         if (!msgId || msg?.deleted || msg?.msg_type === 'system') continue;
         const createMs = parseCreateTimeMs(msg?.create_time);
         if (createMs && createMs < effectiveFloor) continue;
-        if (seenSet.has(msgId) || this.#dispatcher.isSelfMessage?.(target.chatId, msgId)) continue;
+        if (this.#dispatcher.isSelfMessage?.(target.chatId, msgId)) {
+          if (!live?.selfIds?.includes(msgId)) newSelfIds.push(msgId);
+          continue;
+        }
+        if (seenSet.has(msgId)) continue;
 
         const senderId = msg?.sender?.id ?? '';
         const senderType = msg?.sender?.sender_type ?? 'user';
@@ -1569,10 +1577,13 @@ export class UserAvatarPoller {
       });
 
       const titleChanged = Boolean(target.title && live && live.title !== target.title);
-      const shouldPersist = stateMutated || titleChanged;
+      const shouldPersist = stateMutated || titleChanged || Boolean(live && newSelfIds.length > 0);
       if (shouldPersist) {
         await this.#store.updateChatState(target.chatId, (cur) => {
           const mergedRecent = [...new Set([...cur.recentIds, ...newRecentIds])].slice(-AVATAR_MAX_RECENT_IDS);
+          const mergedSelfIds = newSelfIds.length > 0
+            ? [...new Set([...cur.selfIds, ...newSelfIds])].slice(-AVATAR_MAX_RECENT_IDS)
+            : cur.selfIds;
           const mergedCursor = mergeCursorBoundary(cur.cursorMs, cur.cursorIds, nextCursorMs, nextCursorIds);
           const mergedOwnerSpokeAt = maxOwnerSpokeAt > 0
             ? Math.max(cur.ownerSpokeAt || 0, maxOwnerSpokeAt)
@@ -1586,6 +1597,7 @@ export class UserAvatarPoller {
               cursorMs: mergedCursor.cursorMs,
               cursorIds: mergedCursor.cursorIds,
               recentIds: mergedRecent,
+              selfIds: mergedSelfIds,
               pending: [],
               firstPendingAt: null,
               pendingContextSync: null,
@@ -1602,6 +1614,7 @@ export class UserAvatarPoller {
             cursorMs: mergedCursor.cursorMs,
             cursorIds: mergedCursor.cursorIds,
             recentIds: mergedRecent,
+            selfIds: mergedSelfIds,
             pending: mergedPending,
             firstPendingAt: mergedPending.length > 0 ? (cur.firstPendingAt ?? doneAt) : null,
             ownerSpokeAt: mergedOwnerSpokeAt || null,

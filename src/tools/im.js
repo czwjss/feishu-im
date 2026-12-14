@@ -24,6 +24,7 @@ import { randomUUID } from 'node:crypto';
 import { assertReadableFile, assertWritableFile } from '../core/sandbox.js';
 import { FeishuError } from '../core/errors.js';
 import {
+  assertCardDensity,
   buildStructuredCard,
   extractLocalMarkdownImages,
   MAX_EMBEDDED_IMAGES,
@@ -446,7 +447,7 @@ export function createImTool({ core, harness = null, avatarSendTracker = null, a
         replyInThread: { type: 'boolean', description: 'send 时是否以话题形式回复。' },
         // Send options (all text replies strictly use Card JSON 2.0)
         format: { type: 'string', enum: ['card', 'image', 'file'], default: 'card', description: 'send 格式，默认 card。所有文字消息一律发送 Card 2.0（不支持纯文本 text，不静默降级 post）。本地图片/文件传 image / file。' },
-        content: { type: 'string', description: '卡片主正文 / 结论 Markdown（简短 1–3 句答复只传此项即可，无需加 title；支持 `![说明](img_...)` 或本地 PNG/JPEG/GIF/WebP 路径自动上传内嵌，单卡最多 5 张）。' },
+        content: { type: 'string', description: '卡片主正文 / 结论 Markdown（短答复只传此项即可，无需加 title）。树形两级章节规范：顶层 title 为深黑主标题，主屏一级章节用 `## 章节名`（渲染为大字加粗彩色标题，章节间自动插入分隔线；多章节时 fields 自动作为总览区置于章节之前），二级章节细节放 `details` 折叠面板并可用 `section` 挂到所属一级章节下方。硬上限（按可见显示宽度，1 汉字=2、1 ASCII=1，不含 Markdown 语法与链接 URL）：主屏 content ≤220 汉字等价（宽度 ≤440）、单段纯文本（不含围栏代码块与列表项）≤90 汉字等价（宽度 ≤180）、禁止超过 30 字符的裸 URL（须改用 [说明](url)）。支持 `![说明](img_...)` 或本地 PNG/JPEG/GIF/WebP 路径自动上传内嵌，单卡最多 5 张。' },
         title: { type: 'string', description: '可选卡片短标题（结论卡、进度同步、对比卡、转交卡使用；简短答复建议留空）。' },
         subtitle: { type: 'string', description: '可选卡片副标题（简短摘要，需配合 title 使用）。' },
         tone: { type: 'string', enum: ['neutral', 'info', 'success', 'warning', 'danger'], description: '可选顶栏语义配色（neutral 灰 / info 蓝[默认] / success 绿 / warning 橙 / danger 红，需配合 title）。' },
@@ -466,11 +467,11 @@ export function createImTool({ core, harness = null, avatarSendTracker = null, a
           additionalProperties: false,
           properties: {
             columns: { type: 'array', items: { type: 'string' }, description: '列名数组（1–6 列，建议 ≤4 列）。' },
-            rows: { type: 'array', items: { type: 'array', items: { type: 'string' } }, description: '二维行数据（1–30 行），按 columns 顺序填写单元格文本/Markdown。' },
+            rows: { type: 'array', items: { type: 'array', items: { type: 'string' } }, description: '二维行数据（1–30 行），按 columns 顺序填写单元格文本/Markdown；单格硬上限 ≤30 汉字等价（宽度 ≤60），单行不折行。' },
             pageSize: { type: 'integer', description: '单页显示行数（1–20）。' },
           },
           required: ['columns', 'rows'],
-          description: '可选结构化表格（置于根层级，≥4 列自动宽屏）。',
+          description: '可选结构化表格（置于根层级，灰底单行表头、单行不折行，超宽时保留列自然宽度由飞书横向滚动；单格硬上限 ≤30 汉字等价 / 宽度 ≤60，超长说明请移入 details）。',
         },
         details: {
           type: 'array',
@@ -480,13 +481,14 @@ export function createImTool({ core, harness = null, avatarSendTracker = null, a
             properties: {
               title: { type: 'string' },
               content: { type: 'string' },
+              section: { type: 'string', description: '可选归属的一级章节名（匹配 content 中的 `## 章节名` 时，直接挂在该一级章节下方；省略则统一置于卡片底部）。' },
               expanded: { type: 'boolean', default: false },
             },
             required: ['title', 'content'],
           },
-          description: '可选折叠面板数组（最多 6 个，默认收起），收纳日志、排查过程与核验细节。',
+          description: '可选二级章节折叠面板数组（最多 6 个，默认 expanded=false 收起），不计入主屏 220 字硬上限；传 `section` 可直接嵌套到对应 `## 一级章节` 下方，省略则置于底部并自动加分隔线，用于收纳原理说明、排查步骤、完整日志与长链接。',
         },
-        footer: { type: 'string', description: '可选底部灰字备注或链接行（Markdown）。' },
+        footer: { type: 'string', description: '可选底部灰字单行备注或链接（Markdown；硬上限：禁止换行、≤50 汉字等价 / 宽度 ≤100、禁止超过 30 字符的裸 URL，须用 [说明](url)）。' },
         suggestedReply: { type: 'string', description: '可选建议回复正文（handover 时使用；管理员可在飞书私信转交卡中一键以你的身份发出）。' },
         widthMode: { type: 'string', enum: ['default', 'compact'], description: '可选卡片宽度（default 最大 600px / compact 紧凑 400px；已全局禁用全宽 fill。不传时简短有皮消息默认 compact，含表格/内嵌图/代码块/长正文/折叠面板/≥4 字段或未启用皮肤自动切 default）。' },
         skin: { type: 'string', enum: [...CARD_SKIN_IDS], description: '可选卡片视觉皮肤覆盖（仅 format=card 生效；省略时跟随当前通道/分身会话配置，传 none 可临时关闭皮肤发素卡；compact 与 default 各使用独立 35px 高单张动态顶图，标题统一留在正文区）。' },
@@ -569,6 +571,11 @@ export function createImTool({ core, harness = null, avatarSendTracker = null, a
           if (fastCheck && fastCheck.allowed === false) {
             return renderAvatarBlockedResult(fastCheck, { action: 'send' }, '发送');
           }
+        }
+
+        // Global unified hard density guardrail (rejects BEFORE local image reads, uploads, skins, or network preflight).
+        if (format === 'card') {
+          assertCardDensity(cardInput);
         }
 
         // Validate local readable file(s) before target lookup / network preflight to fail fast with zero HTTP calls.

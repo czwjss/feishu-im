@@ -669,11 +669,17 @@ test('feishu_im: messaging, media, idempotency, and outbound guards', async () =
       details: [{ title: '详情', content: '详情 ![ok](img_v3_keep) ![no](/tmp/secret.png)' }],
     }, ctx);
     const nestedCard = JSON.parse(lastCreate.data.content);
+    const fieldContainer = nestedCard.body.elements[0].columns[0].elements[0];
+    assert.equal(fieldContainer.elements.length, 2);
+    assert.equal(fieldContainer.elements[0].text_size, 'notation');
+    assert.equal(fieldContainer.elements[0].content, `<font color='grey'>通知</font>`);
+    assert.equal(fieldContainer.elements[1].text_size, 'normal');
     assert.ok(
-      nestedCard.body.elements[0].columns[0].elements[0].elements[0].content.includes('通知 <at user_id="ou_7">李四</at> [图片: x]'),
+      fieldContainer.elements[1].content.includes('通知 <at user_id="ou_7">李四</at> [图片: x]'),
     );
+    assert.equal(nestedCard.body.elements[1].tag, 'hr');
     assert.equal(
-      nestedCard.body.elements[1].elements[0].content,
+      nestedCard.body.elements[2].elements[0].content,
       '详情 ![ok](img_v3_keep) [图片: no]',
     );
 

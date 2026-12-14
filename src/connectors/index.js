@@ -33,7 +33,12 @@ export {
 } from './interactions.js';
 export { BotConnector } from './bot-channel.js';
 export * from './avatar-store.js';
-export { AvatarDispatcher, renderAvatarBatchText, renderRecentContextBlock } from './avatar-dispatcher.js';
+export {
+  AVATAR_SYSTEM_SECTION,
+  AvatarDispatcher,
+  renderAvatarBatchText,
+  renderRecentContextBlock,
+} from './avatar-dispatcher.js';
 export { UserAvatarPoller } from './avatar-poller.js';
 
 export async function createConnectors({

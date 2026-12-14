@@ -2779,3 +2779,183 @@ test('avatar resume catch-up: anchors after latest owner reply across manual, bu
     await env.cleanup();
   }
 });
+
+test('avatar recent_chat_context: distinguishes AI self-sent [助理] from manual owner [主人] across restarts and resume', async () => {
+  let clock = 1_700_000_000_000;
+  const chatId = 'oc_self_ctx';
+  const rawHistory = [
+    {
+      message_id: 'om_col_1',
+      create_time: String(clock + 1_000),
+      msg_type: 'text',
+      sender: { id: 'ou_col', sender_type: 'user', sender_name: '李四' },
+      body: { content: JSON.stringify({ text: '帮查下线上报错' }) },
+    },
+    {
+      message_id: 'om_ai_sent_1',
+      create_time: String(clock + 2_000),
+      msg_type: 'interactive',
+      sender: { id: 'ou_owner', sender_type: 'user', sender_name: '张明' },
+      body: { content: JSON.stringify({ schema: '2.0', body: { elements: [{ tag: 'markdown', content: '查到是超时配置偏小。' }] } }) },
+    },
+    {
+      message_id: 'om_owner_manual_1',
+      create_time: String(clock + 3_000),
+      msg_type: 'text',
+      sender: { id: 'ou_owner', sender_type: 'user', sender_name: '张明' },
+      body: { content: JSON.stringify({ text: '我今晚发个热修包' }) },
+    },
+  ];
+
+  const env = await setupAvatarEnv({
+    nowFn: () => clock,
+    requestImpl: async () => ({ data: { items: [...rawHistory].reverse() } }),
+  });
+  try {
+    await env.poller.addGroup({ chatId, title: '研发群', mode: 'all' });
+    await env.dispatcher.recordSelfMessage(chatId, 'om_ai_sent_1');
+    assert.equal(env.dispatcher.isSelfMessage(chatId, 'om_ai_sent_1'), true);
+    assert.equal(env.dispatcher.isSelfMessage(chatId, 'om_owner_manual_1'), false);
+    assert.ok(env.store.state.chats[chatId].selfIds.includes('om_ai_sent_1'));
+
+    const res1 = await env.poller.fetchRecentMessages(chatId, { limit: 20 });
+    assert.equal(res1.ok, true);
+    const colMsg = res1.messages.find((m) => m.messageId === 'om_col_1');
+    const aiMsg = res1.messages.find((m) => m.messageId === 'om_ai_sent_1');
+    const ownMsg = res1.messages.find((m) => m.messageId === 'om_owner_manual_1');
+    assert.equal(colMsg.isOwner, false);
+    assert.equal(colMsg.isSelfSent, false);
+    assert.equal(aiMsg.isSelfSent, true);
+    assert.equal(aiMsg.isOwner, false);
+    assert.equal(ownMsg.isSelfSent, false);
+    assert.equal(ownMsg.isOwner, true);
+
+    // Simulate process restart: fresh store/dispatcher/poller loaded from persisted avatar-state.json (empty in-memory #recentSelfIds)
+    await env.store.flush();
+    const restartedStore = await new AvatarStore({
+      configPath: join(env.dir, 'avatar-config.json'),
+      statePath: join(env.dir, 'avatar-state.json'),
+      stateFlushDelayMs: 0,
+    }).load();
+    const restartedDispatcher = new AvatarDispatcher({
+      core: env.core,
+      store: restartedStore,
+      harness: env.harness,
+      now: () => clock,
+    });
+    const restartedPoller = new UserAvatarPoller({
+      core: env.core,
+      store: restartedStore,
+      dispatcher: restartedDispatcher,
+      now: () => clock,
+    });
+    try {
+      assert.equal(restartedDispatcher.isSelfMessage(chatId, 'om_ai_sent_1'), true, 'persisted selfIds must survive restart');
+      assert.equal(restartedDispatcher.isSelfMessage(chatId, 'om_owner_manual_1'), false);
+
+      const res2 = await restartedPoller.fetchRecentMessages(chatId, { limit: 20 });
+      assert.equal(res2.messages.find((m) => m.messageId === 'om_ai_sent_1')?.isSelfSent, true);
+      assert.equal(res2.messages.find((m) => m.messageId === 'om_ai_sent_1')?.isOwner, false);
+      assert.equal(res2.messages.find((m) => m.messageId === 'om_owner_manual_1')?.isOwner, true);
+
+      // End-to-end dispatch injects <recent_chat_context> with [助理] on AI reply and [主人] on manual owner message
+      await restartedStore.updateChatState(chatId, () => ({
+        pending: [{
+          messageId: 'om_col_new',
+          createTimeMs: clock + 5_000,
+          senderId: 'ou_col',
+          senderName: '李四',
+          senderType: 'user',
+          msgType: 'text',
+          text: '热修几点发？',
+          imageKeys: [],
+          parentId: null,
+        }],
+        firstPendingAt: clock + 5_000,
+        pendingContextSync: { reason: 'resume', fromMs: clock + 2_500, toMs: clock + 4_000 },
+      }));
+      restartedDispatcher.setPreflightHook(async () => ({ status: 'ok', ok: true, skipped: false }));
+      const flushed = await restartedDispatcher.flush(chatId);
+      assert.equal(flushed.dispatched, 1);
+      const promptText = env.prompts.at(-1).parts[0].text;
+      assert.ok(promptText.includes('<recent_chat_context reason="resume">'));
+      assert.ok(promptText.includes('张明 [助理] · om_ai_sent_1] 查到是超时配置偏小。'));
+      assert.ok(promptText.includes('张明 [主人][挂起期间] · om_owner_manual_1] 我今晚发个热修包'));
+    } finally {
+      restartedPoller.dispose();
+    }
+
+    // Pre-discovery Path C send: `recordSelfMessage` called BEFORE `chats[p2pChatId]` exists must be
+    // persisted into `selfIds` when `#pollChat` discovers the chat and survive subsequent restart.
+    const p2pChatId = 'oc_p2p_prediscover';
+    const p2pEnv = await setupAvatarEnv({
+      nowFn: () => clock,
+      requestImpl: async ({ path, params }) => {
+        if (path === '/open-apis/im/v1/chats') {
+          return {
+            data: {
+              items: [{
+                chat_id: p2pChatId,
+                chat_mode: 'p2p',
+                chat_status: 'normal',
+                name: '王五',
+              }],
+            },
+          };
+        }
+        if (path === '/open-apis/im/v1/messages') {
+          const items = [
+            {
+              message_id: 'om_pre_ai',
+              create_time: String(clock + 1_000),
+              msg_type: 'interactive',
+              sender: { id: 'ou_owner', sender_type: 'user', sender_name: '张明' },
+              body: { content: JSON.stringify({ schema: '2.0', body: { elements: [{ tag: 'markdown', content: '同步进度。' }] } }) },
+            },
+            {
+              message_id: 'om_pre_col',
+              create_time: String(clock + 2_000),
+              msg_type: 'text',
+              sender: { id: 'ou_wang', sender_type: 'user', sender_name: '王五' },
+              body: { content: JSON.stringify({ text: '收到，下午聊' }) },
+            },
+          ];
+          return {
+            data: {
+              items: params?.sort_type === 'ByCreateTimeDesc' ? [...items].reverse() : items,
+            },
+          };
+        }
+        return { data: {} };
+      },
+    });
+    try {
+      await p2pEnv.poller.updateConfig({ enabled: true, directEnabled: true, excludeMuted: false });
+      assert.equal(p2pEnv.store.state.chats[p2pChatId], undefined);
+      await p2pEnv.dispatcher.recordSelfMessage(p2pChatId, 'om_pre_ai');
+      await p2pEnv.poller.pollOnce({ forceAll: true });
+      assert.ok(p2pEnv.store.state.chats[p2pChatId]?.selfIds?.includes('om_pre_ai'));
+
+      await p2pEnv.store.flush();
+      const reloadedStore = await new AvatarStore({
+        configPath: join(p2pEnv.dir, 'avatar-config.json'),
+        statePath: join(p2pEnv.dir, 'avatar-state.json'),
+        stateFlushDelayMs: 0,
+      }).load();
+      const reloadedDispatcher = new AvatarDispatcher({ core: p2pEnv.core, store: reloadedStore, harness: p2pEnv.harness, now: () => clock });
+      const reloadedPoller = new UserAvatarPoller({ core: p2pEnv.core, store: reloadedStore, dispatcher: reloadedDispatcher, now: () => clock });
+      try {
+        const res = await reloadedPoller.fetchRecentMessages(p2pChatId, { limit: 20 });
+        const preAi = res.messages.find((m) => m.messageId === 'om_pre_ai');
+        assert.equal(preAi?.isSelfSent, true, 'pre-discovery Path C AI send must persist into selfIds across restart');
+        assert.equal(preAi?.isOwner, false);
+      } finally {
+        reloadedPoller.dispose();
+      }
+    } finally {
+      await p2pEnv.cleanup();
+    }
+  } finally {
+    await env.cleanup();
+  }
+});

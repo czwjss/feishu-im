@@ -17,7 +17,7 @@ import {
   listCardSkins,
   resolveEffectiveCardSkinId,
 } from '../src/core/index.js';
-import { buildStructuredCard } from '../src/core/card-builder.js';
+import { assertCardDensity, buildStructuredCard, CARD_DENSITY_LIMITS, sanitizeRichMarkdown } from '../src/core/card-builder.js';
 import { AvatarStore } from '../src/connectors/avatar-store.js';
 import { createAvatarService } from '../src/connectors/avatar-service.js';
 import { CONTROL_PERSONA_PROMPT } from '../src/connectors/control-preset.js';
@@ -215,23 +215,30 @@ test('buildStructuredCard: compact banner, fixed-width wide badge header, two-zo
   assert.ok(rootTable);
   assert.equal(rootTable.row_height, 'low');
   assert.equal(rootTable.row_max_height, undefined);
-  assert.equal(rootTable.header_style.background_style, 'none');
+  assert.equal(rootTable.header_style.background_style, 'grey');
+  assert.equal(rootTable.header_style.lines, 1);
   const widthsPx = rootTable.columns.map((c) => Number(c.width.match(/^(\d+)px$/)?.[1]));
   assert.equal(widthsPx.reduce((a, b) => a + b, 0), 568);
   assert.ok(widthsPx.every((w) => w >= 80 && w <= 600));
   assert.ok(widthsPx[1] > widthsPx[0] && widthsPx[0] > widthsPx[2], `expected proportional px widths, got ${widthsPx.join('/')}`);
   assert.ok(nativeBody.some((el) => el.tag === 'collapsible_panel'));
-  // Only the footer keeps an inner `hr`; bordered table and details breathe via margins
-  assert.equal(nativeBody.filter((el) => el.tag === 'hr').length, 1);
-  // Inline title elevates to heading-3; tone dot only renders for success/warning/danger
+  // Both `details` (Level-2 section) and `footer` get explicit `hr` dividers
+  assert.equal(nativeBody.filter((el) => el.tag === 'hr').length, 2);
+  // Inline title stays dark bold heading-3 (no dot ●, no tinted font) so colored Level-1 section headings stand apart
   assert.equal(nativeBody[0].text_size, 'heading-3');
   assert.ok(!nativeBody[0].content.includes('●'));
-  const dangerCard = JSON.parse(buildStructuredCard({ title: '告警', tone: 'danger', content: '异常', skin: defaultSkin }).contentJson);
+  assert.match(nativeBody[0].content, /^\*\*交付自查清单（模板）\*\*/);
+  const dangerCard = JSON.parse(buildStructuredCard({ title: '告警', tone: 'danger', content: '## 根因\n异常', skin: defaultSkin }).contentJson);
   assert.equal(dangerCard.body.elements[2].text_size, 'heading-3');
-  assert.match(dangerCard.body.elements[2].content, /^<font color='red'>●<\/font> \*\*告警\*\*/);
-  const infoCard = JSON.parse(buildStructuredCard({ title: '同步', tone: 'info', content: '正常', skin: defaultSkin }).contentJson);
-  assert.ok(!infoCard.body.elements[2].content.includes('●'));
-  // Unskinned fields share the same rounded interactive_container grid with 8px spacing
+  assert.equal(dangerCard.body.elements[2].content, '**告警**');
+  // No redundant hr between dark top title and first Level-1 heading when there is no intro/fields
+  assert.equal(dangerCard.body.elements[3].text_size, 'heading-4');
+  assert.equal(dangerCard.body.elements[3].content, `<font color='red'>**根因**</font>`);
+  const catSkin = sampleResolvedSkin('cat-peek', 'img_skin_cat');
+  const catSectionCard = JSON.parse(buildStructuredCard({ title: '提醒', content: '## 今日事项\n记得喝水', skin: catSkin }).contentJson);
+  assert.equal(catSectionCard.body.elements[2].content, '**提醒**');
+  assert.equal(catSectionCard.body.elements[3].content, `<font color='orange'>**今日事项**</font>`);
+  // Unskinned fields share the same rounded interactive_container grid with 8px spacing and notation/normal hierarchy
   const plainFieldsCard = JSON.parse(buildStructuredCard({
     content: '素卡',
     fields: [{ label: '项1', value: '值1' }, { label: '项2', value: '值2' }],
@@ -242,6 +249,11 @@ test('buildStructuredCard: compact banner, fixed-width wide badge header, two-zo
   assert.equal(plainFieldRow.columns[0].elements[0].tag, 'interactive_container');
   assert.equal(plainFieldRow.columns[0].elements[0].background_style, 'grey');
   assert.equal(plainFieldRow.columns[0].elements[0].corner_radius, '6px');
+  assert.equal(plainFieldRow.columns[0].elements[0].elements.length, 2);
+  assert.equal(plainFieldRow.columns[0].elements[0].elements[0].text_size, 'notation');
+  assert.equal(plainFieldRow.columns[0].elements[0].elements[0].content, `<font color='grey'>项1</font>`);
+  assert.equal(plainFieldRow.columns[0].elements[0].elements[1].text_size, 'normal');
+  assert.equal(plainFieldRow.columns[0].elements[0].elements[1].content, '值1');
 
   // >= 4-column table stays on 'default' (fill is globally disabled)
   const wideTable = JSON.parse(buildStructuredCard({
@@ -487,13 +499,16 @@ test('feishu_im.send: applies isolated skin rules, blocks upload when avatar sus
     (err) => err?.code === 'invalid_enum' || err?.code === 'invalid_param',
   );
 
-  // Oversized skinned payload falls back cleanly to plain baseCard
+  // Oversized skinned payload (density-compliant main view + near-30KiB details) falls back cleanly to plain baseCard
   nextResolvedSkin = (id) => ({ ...getCardSkin(id), bannerImageKey: `img_${id}` });
   const r7 = await im.execute({
     action: 'send',
     chatId: 'oc_av',
-    content: '中'.repeat(7900),
-    details: [{ title: '详情', content: '测'.repeat(2100) }],
+    content: '汇总',
+    details: [
+      { title: '详情1', content: '中'.repeat(5000) },
+      { title: '详情2', content: '测'.repeat(4850) },
+    ],
   }, ctx);
   assert.equal(r7.ok, true);
   assert.equal(r7.skin, undefined);
@@ -801,7 +816,7 @@ test('embedded GFM tables in content promote in-place to native single-line tabl
   assert.match(body[1].content, /少了一天/);
   assert.equal(body[2].tag, 'table'); // promoted native table in-place
   assert.equal(body[2].row_height, 'low');
-  assert.equal(body[2].header_style.background_style, 'none');
+  assert.equal(body[2].header_style.background_style, 'grey');
   assert.deepEqual(body[2].columns.map((c) => c.display_name), ['活动（分组）', '期次', '可触发日']);
   assert.deepEqual(body[2].columns.map((c) => c.horizontal_align), ['left', 'center', 'right']);
   assert.equal(body[2].columns.reduce((sum, c) => sum + parseInt(c.width, 10), 0), 568);
@@ -809,9 +824,10 @@ test('embedded GFM tables in content promote in-place to native single-line tabl
   assert.equal(body[2].rows[1].c0, '赏金 | `G2 | G3`');
   assert.equal(body[3].tag, 'markdown'); // trailing prose preserved after table
   assert.match(body[3].content, /根因/);
-  // Table inside collapsible_panel stays Markdown to avoid Feishu 200621
-  assert.equal(body[4].tag, 'collapsible_panel');
-  assert.equal(body[4].elements[0].tag, 'markdown');
+  // Level-2 collapsible_panel is separated from main prose by an `hr` divider, and table inside stays Markdown
+  assert.equal(body[4].tag, 'hr');
+  assert.equal(body[5].tag, 'collapsible_panel');
+  assert.equal(body[5].elements[0].tag, 'markdown');
 
   // applyCardSkin requests matching 'default' banner variant for complex/embedded-table cards
   const requested = [];
@@ -1040,4 +1056,503 @@ test('feishu_im.send skips implicit skin on quoted replies unless skin is explic
   await im.execute({ action: 'send', replyToMessageId: 'om_parent', replyInThread: true, content: '话题回复内容' }, ctx);
   assert.equal(resolveCount, 2);
   assert.equal(replies[2].body.elements[0].tag, 'interactive_container');
+});
+
+test('assertCardDensity & feishu_im.send: enforces unified card_too_dense guardrail before uploads with zero bypass', async () => {
+  // 1. Exact boundary checks for main-view content (<=220 CJK / 440 width) and single prose paragraph (<=90 CJK / 180 width)
+  const threeOkParas = ['字'.repeat(90), '字'.repeat(90), '字'.repeat(40)].join('\n\n');
+  assert.doesNotThrow(() => assertCardDensity({ content: threeOkParas }));
+  assert.throws(
+    () => assertCardDensity({ content: `${threeOkParas}超` }),
+    (err) => err?.type === 'validation' && err?.subtype === 'card_too_dense' && err.message.includes('220') && err.hint.includes('details'),
+  );
+  // 440 ASCII across 3 lines passes; 441 fails
+  assert.doesNotThrow(() => assertCardDensity({ content: `${'a'.repeat(180)}\n${'b'.repeat(180)}\n${'c'.repeat(80)}` }));
+  assert.throws(
+    () => assertCardDensity({ content: `${'a'.repeat(180)}\n${'b'.repeat(180)}\n${'c'.repeat(81)}` }),
+    (err) => err?.subtype === 'card_too_dense',
+  );
+  // Single prose paragraph: 90 CJK passes, 91 CJK fails
+  assert.doesNotThrow(() => assertCardDensity({ content: '字'.repeat(90) }));
+  assert.throws(
+    () => assertCardDensity({ content: '字'.repeat(91) }),
+    (err) => err?.subtype === 'card_too_dense' && err.message.includes('90'),
+  );
+  // List items & fenced code blocks excluded from 90-char single-paragraph rule, while still counted toward 220-char main-view limit
+  assert.doesNotThrow(() => assertCardDensity({ content: `- ${'字'.repeat(110)}` }));
+  assert.doesNotThrow(() => assertCardDensity({ content: `\`\`\`\n${'字'.repeat(110)}\n\`\`\`` }));
+  assert.throws(
+    () => assertCardDensity({ content: `\`\`\`\n${'字'.repeat(221)}\n\`\`\`` }),
+    (err) => err?.subtype === 'card_too_dense' && err.message.includes('220'),
+  );
+  // Markdown syntax, <at>, <font>, and link URLs are stripped before measuring visible prose
+  const richUnderLimit = `你好 <at user_id="ou_1234567890abcdef1234567890">张三</at> **<font color='green'>正常</font>** [查看完整报告文档](https://example.com/very/long/url/that/would/otherwise/blow/up/the/limit/1234567890) ${'字'.repeat(70)}`;
+  assert.doesNotThrow(() => assertCardDensity({ content: richUnderLimit }));
+
+  // 2. Table cell limit (<=30 CJK / 60 width) on both top-level table and embedded GFM pipe tables
+  assert.doesNotThrow(() => assertCardDensity({
+    content: '结论',
+    table: { columns: ['项', '说明'], rows: [['A', '字'.repeat(30)]] },
+  }));
+  assert.throws(
+    () => assertCardDensity({
+      content: '结论',
+      table: { columns: ['项', '说明'], rows: [['A', '字'.repeat(31)]] },
+    }),
+    (err) => err?.subtype === 'card_too_dense' && err.message.includes('30') && err.message.includes('说明'),
+  );
+  // Link URL inside table cell is stripped, counting only visible label
+  assert.doesNotThrow(() => assertCardDensity({
+    table: { columns: ['项', '链接'], rows: [['单据', '[查看发布单](https://example.com/very/long/release/url/exceeding/60/chars/total)']] },
+  }));
+  // Embedded GFM pipe table cell > 30 CJK rejected
+  assert.throws(
+    () => assertCardDensity({
+      content: `结论\n\n| 列A | 列B |\n| --- | --- |\n| 1 | ${'字'.repeat(31)} |`,
+    }),
+    (err) => err?.subtype === 'card_too_dense' && err.message.includes('正文内嵌表格'),
+  );
+
+  // 3. Footer: single-line (no \n / <br>) and <= 50 CJK (100 width)
+  assert.doesNotThrow(() => assertCardDensity({ content: 'ok', footer: '字'.repeat(50) }));
+  assert.throws(
+    () => assertCardDensity({ content: 'ok', footer: '字'.repeat(51) }),
+    (err) => err?.subtype === 'card_too_dense' && err.message.includes('50'),
+  );
+  assert.throws(
+    () => assertCardDensity({ content: 'ok', footer: '第一行\n第二行' }),
+    (err) => err?.subtype === 'card_too_dense' && err.message.includes('换行'),
+  );
+  assert.throws(
+    () => assertCardDensity({ content: 'ok', footer: '第一行<br>第二行' }),
+    (err) => err?.subtype === 'card_too_dense' && err.message.includes('换行'),
+  );
+  assert.doesNotThrow(() => assertCardDensity({
+    content: 'ok',
+    footer: '[查看完整日志](https://example.com/very/long/footer/link/that/exceeds/thirty/chars)',
+  }));
+
+  // 4. Bare long URLs (>30 chars outside [label](url) or inline/fenced code) in content or footer
+  assert.doesNotThrow(() => assertCardDensity({ content: '短链 https://example.com/1234567890。' }));
+  assert.throws(
+    () => assertCardDensity({ content: '长链 https://example.com/12345678901' }),
+    (err) => err?.subtype === 'card_too_dense' && err.message.includes('裸长链接'),
+  );
+  assert.throws(
+    () => assertCardDensity({ content: 'ok', footer: '见 https://example.com/12345678901' }),
+    (err) => err?.subtype === 'card_too_dense' && err.message.includes('footer') && err.message.includes('裸长链接'),
+  );
+  // Inline code (single & double backticks), fenced code, and <a href="...">label</a> are allowed
+  assert.doesNotThrow(() => assertCardDensity({
+    content: '命令 `https://example.com/very/long/url/inside/inline/code/12345` 与 <code>https://example.com/very/long/`tick`/url/12345</code> 与 <a href="https://example.com/very/long/html/link/12345">文档</a>',
+  }));
+  assert.doesNotThrow(() => assertCardDensity({
+    content: '```\nhttps://example.com/very/long/url/inside/fenced/code/12345\n```',
+  }));
+
+  // 5. Collapsible details are excluded from the 220-char main-view limit and bare URL check
+  assert.doesNotThrow(() => assertCardDensity({
+    content: '结论已确认，详情见下方折叠区。',
+    details: [{
+      title: '完整排查日志',
+      content: `${'字'.repeat(600)}\nhttps://example.com/very/long/log/url/allowed/in/details/12345`,
+    }],
+  }));
+
+  // 6. Integration in feishu_im.send: rejects BEFORE local image read/upload, skin upload, or message.create (both auto & manual, no bypass)
+  const dir = await mkdtemp(join(tmpdir(), 'feishu-density-'));
+  try {
+    const pngBytes = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0, 0, 0, 0, 0, 0, 0, 0]);
+    await writeFile(join(dir, 'shot.png'), pngBytes);
+    let imgUploads = 0;
+    let skinResolves = 0;
+    let sends = 0;
+    let handoverCalls = 0;
+
+    const core = {
+      configStore: { app: { appId: 'cli_den', brand: 'feishu' }, cards: { defaultSkin: 'whale-tailtoss' } },
+      userAuth: { status: () => ({ authorized: true, user: { openId: 'ou_me' } }) },
+      skins: {
+        get: (id) => getCardSkin(id),
+        resolveSkin: async (id) => { skinResolves += 1; return sampleResolvedSkin(id, 'img_skin'); },
+      },
+      client: {
+        call: async (fn) => fn({
+          im: {
+            v1: {
+              image: { create: async () => { imgUploads += 1; return { data: { image_key: 'img_up' } }; } },
+              message: { create: async () => { sends += 1; return { data: { message_id: 'om_ok', chat_id: 'oc_1' } }; } },
+            },
+          },
+        }, {}),
+      },
+    };
+    const adminNotifier = {
+      sendHandoverCard: async () => { handoverCalls += 1; return { messageId: 'om_ho', handoverId: 'ho_1' }; },
+    };
+    let avatarAuto = false;
+    let avatarSuspended = false;
+    let preflightCalls = 0;
+    const avatarSendTracker = {
+      isAvatarSession: (sid) => sid === 'sess_av_den',
+      isAvatarAutoTurn: (session) => session?.id === 'sess_av_den' && avatarAuto,
+      chatIdForSession: (sid) => (sid === 'sess_av_den' ? 'oc_1' : ''),
+      avatarConfig: { skin: 'whale-tailtoss', chatSkins: {} },
+      guardAvatarOutbound: async (_session, { preflight }) => {
+        if (preflight) preflightCalls += 1;
+        return avatarSuspended ? { allowed: false, reason: 'owner_takeover', chatId: 'oc_1' } : { allowed: true };
+      },
+      runWithAvatarOutboundGuard: async (_session, _opts, fn) => ({ blocked: false, result: await fn() }),
+      recordSelfMessage: async () => {},
+    };
+    const im = createFeishuTools({ core, adminNotifier, avatarSendTracker }).find((t) => t.name === 'feishu_im');
+    const ctx = { agent: { session: { id: 'sess_manual', header: { cwd: dir } } } };
+    const avCtx = { agent: { session: { id: 'sess_av_den', header: { cwd: dir } } } };
+
+    // Schema descriptions reflect quantified limits and removed stale >=4 col fill wording
+    assert.ok(!im.parameters.properties.table.description.includes('自动宽屏'));
+    assert.ok(im.parameters.properties.content.description.includes('220'));
+    assert.ok(im.parameters.properties.content.description.includes('90'));
+    assert.ok(im.parameters.properties.table.description.includes('30'));
+    assert.ok(im.parameters.properties.footer.description.includes('50'));
+
+    // Dense card with local image & skin rejects in manual turn with ZERO uploads/resolves/sends
+    await assert.rejects(
+      () => im.execute({
+        action: 'send',
+        chatId: 'oc_1',
+        content: `![截图](./shot.png)\n${'字'.repeat(95)}`,
+        footer: '字'.repeat(55),
+      }, ctx),
+      (err) => err?.code === 'card_too_dense'
+        && err.message.includes('单段正文过长（第 1 段）')
+        && err.message.includes('footer 过长'),
+    );
+    assert.equal(imgUploads, 0);
+    assert.equal(skinResolves, 0);
+    assert.equal(sends, 0);
+
+    // Dense card in active avatar auto-turn also rejects BEFORE network preflight, uploads, or skins
+    avatarAuto = true;
+    await assert.rejects(
+      () => im.execute({ action: 'send', chatId: 'oc_1', content: `![截图](./shot.png)\n${'字'.repeat(95)}` }, avCtx),
+      (err) => err?.code === 'card_too_dense',
+    );
+    assert.equal(preflightCalls, 0);
+    assert.equal(imgUploads, 0);
+    assert.equal(skinResolves, 0);
+    assert.equal(sends, 0);
+
+    // Already-suspended avatar auto-turn fast-blocks immediately rather than prompting a density retry
+    avatarSuspended = true;
+    const fastBlocked = await im.execute({ action: 'send', chatId: 'oc_1', content: '字'.repeat(95) }, avCtx);
+    assert.equal(fastBlocked.ok, false);
+    assert.equal(fastBlocked.blocked, true);
+    assert.equal(sends, 0);
+
+    // Manual owner-instructed turn in the same avatar session STILL obeys unified card_too_dense guardrail
+    avatarAuto = false;
+    avatarSuspended = false;
+    await assert.rejects(
+      () => im.execute({ action: 'send', chatId: 'oc_1', content: '字'.repeat(95) }, avCtx),
+      (err) => err?.code === 'card_too_dense',
+    );
+
+    // No model bypass parameter accepted
+    await assert.rejects(
+      () => im.execute({ action: 'send', chatId: 'oc_1', content: 'hi', bypassDensity: true }, ctx),
+      (err) => err?.code === 'unknown_param',
+    );
+
+    // Handover is NOT subject to card_too_dense
+    const ho = await im.execute({
+      action: 'handover',
+      chatId: 'oc_1',
+      content: '字'.repeat(260),
+      suggestedReply: '字'.repeat(120),
+    }, ctx);
+    assert.equal(ho.ok, true);
+    assert.equal(handoverCalls, 1);
+    assert.equal(CARD_DENSITY_LIMITS.MAX_CONTENT_DISPLAY_WIDTH, 440);
+  } finally {
+    await rm(dir, { recursive: true, force: true });
+  }
+});
+
+test('table adaptive column widths, sanitization, and bare URL compact-width preservation', () => {
+  const skin = sampleResolvedSkin('whale-tailtoss', 'img_compact_whale');
+
+  // 1. Wide 4-column table preserves natural pixel widths (>568px total) instead of crushing headers/cells to 80px
+  const wide4 = JSON.parse(buildStructuredCard({
+    title: '排查对比',
+    tone: 'info',
+    content: '详见下表：',
+    table: {
+      columns: ['检查项', '查询存量逻辑', '完整错误信息', '处理建议'],
+      rows: [
+        ['接口超时', '查询存量订单表 t_order_v2', '完整错误堆栈 timeout 3000ms', '加索引并调大超时'],
+      ],
+    },
+    skin,
+  }).contentJson);
+  const tbl4 = wide4.body.elements.find((e) => e.tag === 'table');
+  assert.equal(tbl4.row_height, 'low');
+  assert.equal(tbl4.header_style.background_style, 'grey');
+  assert.equal(tbl4.header_style.lines, 1);
+  const px4 = tbl4.columns.map((c) => Number(c.width.match(/^(\d+)px$/)?.[1]));
+  assert.ok(px4.reduce((a, b) => a + b, 0) > 568, `expected horizontal-scroll natural total > 568px, got ${px4.join('/')}`);
+  assert.ok(px4[1] >= 180 && px4[2] >= 200, `expected wide content columns preserved without truncation, got ${px4.join('/')}`);
+  assert.ok(px4.every((w) => w >= 80 && w <= 480));
+
+  // Header wider than all cells still preserves header pixel width
+  const wideHeader = JSON.parse(buildStructuredCard({
+    table: {
+      columns: ['查询存量配置项', '完整错误码说明', '线上影响范围评估', '推荐处理方案说明'],
+      rows: [['无', '0', '小', '忽略']],
+    },
+  }).contentJson);
+  const pxH = wideHeader.body.elements[0].columns.map((c) => Number(c.width.match(/^(\d+)px$/)?.[1]));
+  assert.ok(pxH.every((w) => w >= 120), `headers must not be crushed below natural width: ${pxH.join('/')}`);
+
+  // Compact 3-col table overflowing 368px budget preserves natural widths
+  const compactOverflow = JSON.parse(buildStructuredCard({
+    widthMode: 'compact',
+    table: {
+      columns: ['服务名称', '当前状态说明', '负责人姓名'],
+      rows: [['gateway-api', '健康检查持续通过', '张明轩']],
+    },
+  }).contentJson);
+  const pxCompact = compactOverflow.body.elements[0].columns.map((c) => Number(c.width.match(/^(\d+)px$/)?.[1]));
+  assert.ok(pxCompact.reduce((a, b) => a + b, 0) > 368, `expected compact overflow > 368px, got ${pxCompact.join('/')}`);
+
+  // 2. Bare URL does not falsely widen a short skinned card from compact (400px) to default (600px)
+  const bareUrlShort = JSON.parse(buildStructuredCard({
+    content: '见 https://internal.example.com/very/long/path/that/exceeds/two/hundred/ascii/characters/abcdefghijklmnopqrstuvwxyz0123456789/abcdefghijklmnopqrstuvwxyz0123456789/end',
+    skin,
+  }).contentJson);
+  assert.equal(bareUrlShort.config.width_mode, 'compact');
+
+  // 3. Deterministic HTML & Unicode Control Picture sanitization
+  assert.equal(
+    sanitizeRichMarkdown('文件 <code>row_race_2v2_qa.jsp</code>␊报错␀␍␤'),
+    '文件 `row_race_2v2_qa.jsp`报错',
+  );
+  assert.equal(
+    sanitizeRichMarkdown('<b><code>row_race_2v2_qa.jsp</code></b> 与 <code><b>kept</b></code>'),
+    '**`row_race_2v2_qa.jsp`** 与 `<b>kept</b>`',
+  );
+  assert.equal(
+    sanitizeRichMarkdown('<code>a `b` c</code> 和 <code>`x`</code>'),
+    '``a `b` c`` 和 `` `x` ``',
+  );
+  assert.equal(
+    sanitizeRichMarkdown('<b>粗</b> <i>斜</i> <s>删</s> <del>删2</del> <u>底线</u><br/>下一行'),
+    '**粗** *斜* ~~删~~ ~~删2~~ 底线\n下一行',
+  );
+  assert.equal(
+    sanitizeRichMarkdown('<a href="https://example.com/doc" target="_blank">文档</a> <a href="javascript:alert(1)">安全</a>'),
+    '[文档](https://example.com/doc) 安全',
+  );
+  assert.equal(
+    sanitizeRichMarkdown('片段：<pre><code>const a = 1;\nconst b = 2;</code></pre>'),
+    '片段：\n```\nconst a = 1;\nconst b = 2;\n```',
+  );
+  // Existing inline code spans remain untouched
+  assert.equal(sanitizeRichMarkdown('`<code>raw</code>`'), '`<code>raw</code>`');
+  // `<pre>` triggers default width mode on skinned card and Control Pictures are stripped from titles/labels
+  const preCard = JSON.parse(buildStructuredCard({
+    title: '日志␊检查',
+    content: '<pre>line1\nline2</pre>',
+    skin,
+  }).contentJson);
+  assert.equal(preCard.config.width_mode, 'default');
+  assert.ok(!preCard.body.elements[2].content.includes('\u240A'));
+  assert.ok(preCard.body.elements[3].content.includes('```\nline1\nline2\n```'));
+});
+
+test('card-builder hardening: bracketed link labels, paren bare URLs, multi-backtick spans, nested HTML, table headers, and compact invariants', () => {
+  const skin = sampleResolvedSkin('whale-tailtoss', 'img_compact_whale');
+
+  // 1. Markdown links & <a href> with bracketed Feishu doc titles or escaped brackets must NOT falsely trigger bare-URL errors
+  assert.doesNotThrow(() => assertCardDensity({
+    content: '详见 [[PRD] 排位赛匹配方案](https://bytedance.feishu.cn/docx/AbCdEfGhIjKlMnOpQrStUvWxYz) 与 [方案 \\[v2\\]](https://bytedance.feishu.cn/wiki/AbCdEfGhIjKlMnOpQrStUvWxYz)',
+  }));
+  assert.doesNotThrow(() => assertCardDensity({
+    content: '详见 <a href="https://bytedance.feishu.cn/docx/AbCdEfGhIjKlMnOpQrStUvWxYz">[PRD] 方案</a>',
+  }));
+  assert.doesNotThrow(() => assertCardDensity({
+    content: '进度 [进行中] 日志 [未闭合 详见 [发布单](https://example.com/very/long/url/over/30/chars)',
+  }));
+
+  // 2. Bare URL containing parentheses > 30 chars must be rejected, and bare \r in footer must be rejected
+  assert.throws(
+    () => assertCardDensity({ content: '看 https://a.co/foo(bar_baz_qux_123456789)' }),
+    (err) => err?.subtype === 'card_too_dense' && err.message.includes('裸长链接'),
+  );
+  assert.throws(
+    () => assertCardDensity({ content: 'ok', footer: '第一行\r第二行' }),
+    (err) => err?.subtype === 'card_too_dense' && err.message.includes('换行'),
+  );
+
+  // 3. 3+/4+ backtick inline code spans & double-backtick footer with <font>
+  assert.doesNotThrow(() => assertCardDensity({
+    content: '看 ````https://example.com/a/b/c/d/e/f/g/h```` 与 <code>https://example.com/a/b/c/d/e/f ``x``</code>',
+  }));
+  const multiTickFooterCard = JSON.parse(buildStructuredCard({
+    content: 'ok',
+    footer: '<font color="red">注意</font> ``a`b``',
+  }).contentJson);
+  assert.equal(
+    multiTickFooterCard.body.elements.at(-1).content,
+    `<font color='red'>注意</font> <font color='grey'>\`\`a\`b\`\`</font>`,
+  );
+
+  // 4. Control Pictures stripped inside inline code & fenced code blocks; 4-backtick fences preserve inner ``` and HTML
+  assert.equal(sanitizeRichMarkdown('`row_race_2v2_qa.jsp␊`'), '`row_race_2v2_qa.jsp`');
+  assert.equal(sanitizeRichMarkdown('```\nfoo␊bar\n```'), '```\nfoobar\n```');
+  assert.equal(
+    sanitizeRichMarkdown('````md\n```\n<b>keep</b>\n```\n````'),
+    '````md\n```\n<b>keep</b>\n```\n````',
+  );
+  assert.equal(
+    sanitizeRichMarkdown('前文\n\n\n```js\ncode\n```\n\n\n后文'),
+    '前文\n\n```js\ncode\n```\n\n后文',
+  );
+
+  // 5. Nested/mixed HTML formatting, whitespace padding, multiline <br> inside <b>, mismatched tags, and unclosed <code>
+  assert.equal(sanitizeRichMarkdown('<b>outer <b>inner</b> end</b>'), '**outer inner end**');
+  assert.equal(sanitizeRichMarkdown('<b>outer <strong>inner</strong> end</b> <u><u>底</u></u>'), '**outer inner end** 底');
+  assert.equal(sanitizeRichMarkdown('<b><i>粗斜</i></b> <i><b>斜粗</b></i>'), '***粗斜*** ***斜粗***');
+  assert.equal(sanitizeRichMarkdown('测试<b> 重点 </b>结束'), '测试 **重点** 结束');
+  assert.equal(sanitizeRichMarkdown('<b>第一行<br>第二行</b>'), '**第一行**\n**第二行**');
+  assert.equal(sanitizeRichMarkdown('<strong>x</b>'), '<strong>x</b>');
+  assert.equal(sanitizeRichMarkdown('a <code>oops and <code>real</code>'), 'a <code>oops and `real`');
+
+  // 6. Table header cells > 30 CJK rejected on both top-level and embedded GFM tables
+  assert.throws(
+    () => assertCardDensity({ table: { columns: ['字'.repeat(31), '值'], rows: [['a', 'b']] } }),
+    (err) => err?.subtype === 'card_too_dense' && err.message.includes('表头'),
+  );
+  assert.throws(
+    () => assertCardDensity({ content: `| ${'字'.repeat(31)} | 值 |\n| --- | --- |\n| a | b |` }),
+    (err) => err?.subtype === 'card_too_dense' && err.message.includes('表头'),
+  );
+
+  // 7. GFM pipe table supports double-backtick pipes and cleans HTML tags in column headers
+  const gfmHardened = JSON.parse(buildStructuredCard({
+    content: '| <code>id</code> | <b>名称</b> |\n| --- | --- |\n| ``x|y`` | ok |',
+  }).contentJson);
+  assert.equal(gfmHardened.body.elements[0].tag, 'table');
+  assert.deepEqual(gfmHardened.body.elements[0].columns.map((c) => c.display_name), ['id', '名称']);
+  assert.equal(gfmHardened.body.elements[0].rows[0].c0, '``x|y``');
+
+  // 8. Inline `<pre>` in backticks and bold emphasis near 100 CJK stay compact; 1-col compact wide table preserves natural width
+  const inlinePreCard = JSON.parse(buildStructuredCard({ content: '请勿输出 `<pre>` 标签', skin }).contentJson);
+  assert.equal(inlinePreCard.config.width_mode, 'compact');
+  const boldCompactContent = `**${'字'.repeat(24)}** **${'字'.repeat(24)}** **${'字'.repeat(24)}** **${'字'.repeat(24)}**`;
+  const boldCompactCard = JSON.parse(buildStructuredCard({ content: boldCompactContent, skin }).contentJson);
+  assert.equal(boldCompactCard.config.width_mode, 'compact');
+  const wide1ColCompact = JSON.parse(buildStructuredCard({
+    widthMode: 'compact',
+    table: { columns: ['说明'], rows: [['字'.repeat(26)]] },
+  }).contentJson);
+  assert.ok(parseInt(wide1ColCompact.body.elements[0].columns[0].width, 10) > 368);
+
+  // 9. Pre-upload inline local image density matches post-upload `img_*` measurement identically
+  assert.doesNotThrow(() => assertCardDensity({ content: `${'字'.repeat(88)} ![图](/tmp/a.png)` }));
+  assert.doesNotThrow(() => assertCardDensity({ content: `${'字'.repeat(88)} ![图](img_v3_123)` }));
+});
+
+test('two-level section layout: colored bold Level-1 headings, automatic hr dividers without duplicates, and Level-2 details', () => {
+  const whaleSkin = sampleResolvedSkin('whale-tailtoss', 'img_skin_whale');
+  const catSkin = sampleResolvedSkin('cat-peek', 'img_skin_cat');
+
+  // 1. Without top-level title: Level-1 headings render as heading-3, bold & colored, separated by `hr`
+  const noTitleCard = JSON.parse(buildStructuredCard({
+    content: [
+      '## 一、**核心**结论',
+      '服务已恢复正常。',
+      '---',
+      '### 二、后续跟进',
+      '- 明日上午补压测',
+    ].join('\n'),
+    details: [{ title: '排查过程明细', content: '14:12 触发告警，14:18 扩容完成。' }],
+    skin: whaleSkin,
+  }).contentJson);
+  const body1 = noTitleCard.body.elements.slice(2);
+  assert.equal(body1[0].tag, 'markdown');
+  assert.equal(body1[0].text_size, 'heading-3');
+  assert.equal(body1[0].content, `<font color='blue'>**一、核心结论**</font>`);
+  assert.equal(body1[1].tag, 'markdown');
+  assert.equal(body1[2].tag, 'hr');
+  // Explicit `---` before `###` must NOT emit a duplicate `hr`
+  assert.equal(body1[3].tag, 'markdown');
+  assert.equal(body1[3].text_size, 'heading-3');
+  assert.equal(body1[3].content, `<font color='blue'>**二、后续跟进**</font>`);
+  assert.equal(body1[4].tag, 'markdown');
+  assert.equal(body1[5].tag, 'hr');
+  assert.equal(body1[6].tag, 'collapsible_panel');
+
+  // 2. Hierarchical Option 2: dark title + overview `fields` hoisted before sections + `details[].section`
+  //    nested directly under owning Level-1 section + unbound `details` fallback at bottom
+  const withTitleCard = JSON.parse(buildStructuredCard({
+    title: '版本复盘',
+    subtitle: '口径对齐',
+    tone: 'success',
+    tags: ['已对齐'],
+    fields: [{ label: '活动 ID', value: 'actId 4111' }, { label: '单测', value: '94/94' }],
+    content: '## 联调结论\n核心链路通过。\n## 遗留事项\n客户端刷新 Info。',
+    details: [
+      { title: '服务端排查链路', section: '联调结论', content: 'RowRace2v2Manager 校验正常。' },
+      { title: '验收顺序建议', section: '## 遗留事项', content: '先查存档再加分。' },
+      { title: '通用附录', content: '未绑定 section 时兜底置底。' },
+    ],
+    footer: '完整文档见 [设计](https://example.com/doc)',
+    skin: catSkin,
+  }).contentJson);
+  const body2 = withTitleCard.body.elements.slice(2);
+  assert.equal(body2[0].text_size, 'heading-3');
+  assert.equal(body2[0].content, `**版本复盘** <text_tag color='green'>已对齐</text_tag>`);
+  assert.equal(body2[1].text_size, 'notation'); // subtitle
+  assert.equal(body2[2].tag, 'column_set'); // overview fields hoisted above Level-1 sections
+  assert.equal(body2[3].tag, 'hr'); // overview -> Section 1
+  assert.equal(body2[4].text_size, 'heading-4');
+  assert.equal(body2[4].content, `<font color='green'>**联调结论**</font>`);
+  assert.equal(body2[5].tag, 'markdown');
+  assert.equal(body2[6].tag, 'collapsible_panel'); // Level-2 directly inside Section 1
+  assert.equal(body2[6].header.title.content, '服务端排查链路');
+  assert.equal(body2[7].tag, 'hr'); // Section 1 -> Section 2
+  assert.equal(body2[8].text_size, 'heading-4');
+  assert.equal(body2[8].content, `<font color='green'>**遗留事项**</font>`);
+  assert.equal(body2[9].tag, 'markdown');
+  assert.equal(body2[10].tag, 'collapsible_panel'); // Level-2 directly inside Section 2
+  assert.equal(body2[10].header.title.content, '验收顺序建议');
+  assert.equal(body2[11].tag, 'hr'); // Section 2 -> unbound trailing details
+  assert.equal(body2[12].tag, 'collapsible_panel');
+  assert.equal(body2[12].header.title.content, '通用附录');
+  assert.equal(body2[13].tag, 'hr'); // -> footer
+  assert.equal(body2[14].text_size, 'notation');
+
+  // Invalid non-string details[].section rejected
+  assert.throws(
+    () => buildStructuredCard({ content: '## A\n正文', details: [{ title: 't', content: 'c', section: 123 }] }),
+    (err) => err?.subtype === 'invalid_param',
+  );
+
+  // 3. Fenced `# comment` is preserved inside code block and NOT promoted to a section heading
+  const fencedCard = JSON.parse(buildStructuredCard({
+    content: '```sh\n# not a heading\necho ok\n```',
+  }).contentJson);
+  assert.equal(fencedCard.body.elements.length, 1);
+  assert.match(fencedCard.body.elements[0].content, /# not a heading/);
+
+  // 4. Density guardrail still enforces bare URL & length limits on heading segments
+  assert.throws(
+    () => assertCardDensity({ content: '## 详见 https://rzvo5fieru.feishu.cn/wiki/JhcJwPTjZik00gkcVfVcsvBZntd' }),
+    (err) => err?.subtype === 'card_too_dense' && err.message.includes('裸长链接'),
+  );
+  assert.throws(
+    () => assertCardDensity({ content: `## ${'字'.repeat(91)}` }),
+    (err) => err?.subtype === 'card_too_dense' && err.message.includes('单段正文过长'),
+  );
 });

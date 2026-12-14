@@ -1208,6 +1208,7 @@ test('apply() removes control-agent restrict disposer from plugin tracking when 
   const pluginDisposers = [];
   const bus = new Map();
   const promptContexts = [];
+  const promptSections = [];
   let rpcRoute = null;
   const fakeCtx = {
     credentials: createMemoryCredentials(),
@@ -1225,6 +1226,10 @@ test('apply() removes control-agent restrict disposer from plugin tracking when 
           systemPrompt: {
             context(def) {
               promptContexts.push(def);
+              return () => {};
+            },
+            section(def) {
+              promptSections.push(def);
               return () => {};
             },
           },
@@ -1307,14 +1312,22 @@ test('apply() removes control-agent restrict disposer from plugin tracking when 
     assert.equal(disposedEarly.stats().restrictCalls, 1);
     assert.equal(disposedSync.stats().rawDisposeCalls, 1);
 
-    // Verify systemPrompt contexts: control-persona returns static CONTROL_PERSONA_PROMPT for control agents; source is Avatar-only
+    // Verify systemPrompt contexts & avatar-scoped section: zero pollution to unrelated/control sessions
     const personaCtx = promptContexts.find((c) => c.name === 'feishu-im:control-persona');
     const sourceCtx = promptContexts.find((c) => c.name === 'feishu-im:source');
-    assert.ok(personaCtx && sourceCtx);
+    const avatarSec = promptSections.find((s) => s.name === 'feishu-im:avatar-rules');
+    assert.ok(personaCtx && sourceCtx && avatarSec);
+    assert.equal(personaCtx.interpolate, false);
+    assert.equal(sourceCtx.interpolate, false);
+    assert.equal(avatarSec.interpolate, false);
     assert.equal(personaCtx.text({ agent: plainBiz.agent }), '');
     assert.match(personaCtx.text({ agent: liveCtrl.agent }), /feishu-control/);
     assert.equal(sourceCtx.text({ agent: plainBiz.agent }), '');
     assert.equal(sourceCtx.text({ agent: liveCtrl.agent }), '');
+    assert.equal(avatarSec.text({ agent: plainBiz.agent }), '');
+    assert.equal(avatarSec.text({ agent: liveCtrl.agent }), '');
+    // Verify public `agent/inbox/claimed` listener is wired globally
+    assert.equal(bus.get('agent/inbox/claimed')?.size, 1);
 
     // Agent 1 disposes on its own before plugin unload -> must detach from agentRestrictDisposers
     disposedEarly.disposeAgent();
