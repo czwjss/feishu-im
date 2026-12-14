@@ -25,9 +25,10 @@ import { assertReadableFile, assertWritableFile } from '../core/sandbox.js';
 import { FeishuError } from '../core/errors.js';
 import {
   assertCardDensity,
-  buildStructuredCard,
   extractLocalMarkdownImages,
+  finalizeStructuredCard,
   MAX_EMBEDDED_IMAGES,
+  prepareStructuredCard,
   replaceLocalMarkdownImages,
 } from '../core/card-builder.js';
 import { applyCardSkin, CARD_SKIN_IDS, isValidCardSkinId, NO_SKIN_ID, resolveEffectiveCardSkinId } from '../core/card-skins.js';
@@ -527,6 +528,7 @@ export function createImTool({ core, harness = null, avatarSendTracker = null, a
         let msgType;
         let payloadContent;
         let cardInput = null;
+        let preparedCard = null;
         let baseCard = null;
         let uploadedImageKey = '';
         let uploadedFileKey = '';
@@ -546,7 +548,8 @@ export function createImTool({ core, harness = null, avatarSendTracker = null, a
           }
           msgType = 'interactive';
           cardInput = extractCardInput(args);
-          baseCard = buildStructuredCard(cardInput);
+          preparedCard = prepareStructuredCard(cardInput);
+          baseCard = finalizeStructuredCard(preparedCard);
           payloadContent = baseCard.contentJson;
         } else {
           throw new FeishuError({
@@ -575,7 +578,7 @@ export function createImTool({ core, harness = null, avatarSendTracker = null, a
 
         // Global unified hard density guardrail (rejects BEFORE local image reads, uploads, skins, or network preflight).
         if (format === 'card') {
-          assertCardDensity(cardInput);
+          assertCardDensity({ ...cardInput, _parsedContent: preparedCard.parsedContent });
         }
 
         // Validate local readable file(s) before target lookup / network preflight to fail fast with zero HTTP calls.
@@ -630,14 +633,15 @@ export function createImTool({ core, harness = null, avatarSendTracker = null, a
           const pathToKey = new Map(pairs);
           const targetToKey = new Map(embeddedImages.targets.map(({ rawTarget, realPath }) => [rawTarget, pathToKey.get(realPath)]));
           cardInput = { ...cardInput, content: replaceLocalMarkdownImages(cardInput.content, targetToKey) };
-          baseCard = buildStructuredCard(cardInput);
+          preparedCard = prepareStructuredCard(cardInput);
+          baseCard = finalizeStructuredCard(preparedCard);
           payloadContent = baseCard.contentJson;
         }
 
         // Resolve optional card skin banner outside `beginSelfSend`; falls back cleanly to plain card on error/abort/overflow.
         let appliedSkinId = NO_SKIN_ID;
         if (needsSkinResolve) {
-          const styled = await applyCardSkin(core.skins, requestedSkinId, cardInput, baseCard);
+          const styled = await applyCardSkin(core.skins, requestedSkinId, cardInput, baseCard, preparedCard);
           payloadContent = styled.contentJson;
           appliedSkinId = styled.skinId;
         }

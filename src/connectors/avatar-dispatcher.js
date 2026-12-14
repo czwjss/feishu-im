@@ -56,6 +56,19 @@ export const AVATAR_SYSTEM_SECTION = [
   '   - **树形两级章节排版**：顶层 `title` 为深黑主标题（无色点）；主屏分章节用 `## 章节名` 作一级章节（大字加粗彩色 + 章节间自动分隔线，多章节时 `fields` 自动置于章节前作总览）；二级章节（原理、步骤、明细、日志）一律放默认收起的 `details` 折叠面板（不计入 220 字上限），并传 `section: "章节名"` 直接挂到所属一级章节下方（省略则置于底部）。禁止原始 HTML 标签（`<code>`/`<b>`/`<pre>` 等）与 Unicode 控制图符（`␊`），统一使用标准 Markdown。',
 ].join('\n');
 
+const persistedIdSetCache = new WeakMap();
+
+function hasPersistedId(ids, messageId) {
+  if (!Array.isArray(ids) || ids.length === 0) return false;
+  if (!Object.isFrozen(ids)) return ids.includes(messageId);
+  let set = persistedIdSetCache.get(ids);
+  if (!set) {
+    set = new Set(ids);
+    persistedIdSetCache.set(ids, set);
+  }
+  return set.has(messageId);
+}
+
 function isRateLimitError(err) {
   return Boolean(
     err?.type === 'rate_limit'
@@ -783,12 +796,13 @@ export class AvatarDispatcher {
     if (mem.size > AVATAR_MAX_RECENT_IDS) {
       mem.delete(mem.values().next().value);
     }
-    if (this.#store.state.chats[chatId]) {
+    const existing = this.#store.state.chats[chatId];
+    if (existing && (!hasPersistedId(existing.recentIds, messageId) || !hasPersistedId(existing.selfIds, messageId))) {
       await this.#store.updateChatState(chatId, (cur) => {
-        const nextIds = cur.recentIds.includes(messageId)
+        const nextIds = hasPersistedId(cur.recentIds, messageId)
           ? cur.recentIds
           : [...cur.recentIds, messageId].slice(-AVATAR_MAX_RECENT_IDS);
-        const nextSelfIds = cur.selfIds.includes(messageId)
+        const nextSelfIds = hasPersistedId(cur.selfIds, messageId)
           ? cur.selfIds
           : [...cur.selfIds, messageId].slice(-AVATAR_MAX_RECENT_IDS);
         return { recentIds: nextIds, selfIds: nextSelfIds };
@@ -803,7 +817,7 @@ export class AvatarDispatcher {
   isSelfMessage(chatId, messageId) {
     if (!chatId || !messageId) return false;
     if (this.#recentSelfIds.get(chatId)?.has(messageId)) return true;
-    return Boolean(this.#store.state.chats[chatId]?.selfIds?.includes(messageId));
+    return hasPersistedId(this.#store.state.chats[chatId]?.selfIds, messageId);
   }
 
   pause() {

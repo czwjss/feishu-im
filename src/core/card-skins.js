@@ -15,7 +15,7 @@ import { readFile, stat } from 'node:fs/promises';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { JsonStore, normalizeBrand } from './store.js';
-import { buildStructuredCard, resolveStructuredCardLayout } from './card-builder.js';
+import { buildStructuredCard, finalizeStructuredCard, resolveStructuredCardLayout } from './card-builder.js';
 
 export const NO_SKIN_ID = 'none';
 export const SKIN_PREVIEW_PATH = '/api/feishu-im/skin-preview';
@@ -157,7 +157,7 @@ export function listCardSkins() {
  * resolves the exact `compact` / `default` banner variant (outside `beginSelfSend`), compiles the
  * themed Card 2.0, and silently retains `baseCard` on upload unavailability or 30 KiB overflow.
  */
-export async function applyCardSkin(skins, skinId, cardInput, baseCard) {
+export async function applyCardSkin(skins, skinId, cardInput, baseCard, prepared = null) {
   if (!skinId || skinId === NO_SKIN_ID || typeof skins?.resolveSkin !== 'function') {
     return { contentJson: baseCard.contentJson, skinId: NO_SKIN_ID };
   }
@@ -171,13 +171,16 @@ export async function applyCardSkin(skins, skinId, cardInput, baseCard) {
     detailsCount: Array.isArray(cardInput?.details) ? cardInput.details.length : 0,
     hasSkin: true,
     skinDefaultWidthMode: skinMeta?.defaultWidthMode ?? 'compact',
+    _parsedContent: prepared?.parsedContent ?? null,
   });
   const resolvedSkin = await skins.resolveSkin(skinId, { variant: skinVariant });
   if (!resolvedSkin) {
     return { contentJson: baseCard.contentJson, skinId: NO_SKIN_ID };
   }
   try {
-    const compiled = buildStructuredCard({ ...cardInput, skin: resolvedSkin });
+    const compiled = prepared
+      ? finalizeStructuredCard(prepared, { skin: resolvedSkin })
+      : buildStructuredCard({ ...cardInput, skin: resolvedSkin });
     return { contentJson: compiled.contentJson, skinId: resolvedSkin.id };
   } catch (err) {
     if (err?.subtype === 'card_too_large') {

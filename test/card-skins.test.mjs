@@ -17,7 +17,14 @@ import {
   listCardSkins,
   resolveEffectiveCardSkinId,
 } from '../src/core/index.js';
-import { assertCardDensity, buildStructuredCard, CARD_DENSITY_LIMITS, sanitizeRichMarkdown } from '../src/core/card-builder.js';
+import {
+  assertCardDensity,
+  buildStructuredCard,
+  CARD_DENSITY_LIMITS,
+  finalizeStructuredCard,
+  prepareStructuredCard,
+  sanitizeRichMarkdown,
+} from '../src/core/card-builder.js';
 import { AvatarStore } from '../src/connectors/avatar-store.js';
 import { createAvatarService } from '../src/connectors/avatar-service.js';
 import { CONTROL_PERSONA_PROMPT } from '../src/connectors/control-preset.js';
@@ -1555,4 +1562,60 @@ test('two-level section layout: colored bold Level-1 headings, automatic hr divi
     () => assertCardDensity({ content: `## ${'字'.repeat(91)}` }),
     (err) => err?.subtype === 'card_too_dense' && err.message.includes('单段正文过长'),
   );
+});
+
+test('card-builder optimization invariants: prepared reuse immutability, linear HTML scan, and fast-path edge cases', async () => {
+  const whaleSkin = sampleResolvedSkin('whale-tailtoss', 'img_whale_default');
+  const catSkin = sampleResolvedSkin('cat-peek', 'img_cat_default');
+  const input = {
+    title: '优化回归验证',
+    subtitle: '两次编译与换皮等价性',
+    tags: ['通过'],
+    fields: [
+      { label: '项A', value: '值 `a`' },
+      { label: '项B', value: '值 **b**' },
+    ],
+    content: '## 结论\n核心路径稳定，内联 `![keep](bad.png)` 保留，外部 ![drop](https://evil/x.png) 降级。\n\n| 列A | 列B |\n| --- | --- |\n| `a \\| b` | 正常 |',
+    details: [
+      { title: '明细', section: '结论', content: '检查 `foo.js` 与 <code>bar.js</code>' },
+      { title: '附录', content: '底部附录' },
+    ],
+    footer: '见 [文档](https://example.com/doc)',
+  };
+
+  const prepared = prepareStructuredCard(input);
+  const plainFromPrepared = finalizeStructuredCard(prepared);
+  const whaleFromPrepared = finalizeStructuredCard(prepared, { skin: whaleSkin });
+  const catFromPrepared = finalizeStructuredCard(prepared, { skin: catSkin });
+  const plainRepeat = finalizeStructuredCard(prepared);
+
+  // Byte-for-byte parity with direct buildStructuredCard and zero cross-call mutation
+  assert.equal(plainFromPrepared.contentJson, buildStructuredCard(input).contentJson);
+  assert.equal(plainRepeat.contentJson, plainFromPrepared.contentJson);
+  assert.equal(whaleFromPrepared.contentJson, buildStructuredCard({ ...input, skin: whaleSkin }).contentJson);
+  assert.equal(catFromPrepared.contentJson, buildStructuredCard({ ...input, skin: catSkin }).contentJson);
+
+  // applyCardSkin with prepared matches 4-arg applyCardSkin identically
+  const fakeSkins = {
+    get: (id) => getCardSkin(id),
+    resolveSkin: async (id) => (id === 'cat-peek' ? catSkin : whaleSkin),
+  };
+  const styledLegacy = await applyCardSkin(fakeSkins, 'cat-peek', input, plainFromPrepared);
+  const styledPrepared = await applyCardSkin(fakeSkins, 'cat-peek', input, plainFromPrepared, prepared);
+  assert.deepEqual(styledPrepared, styledLegacy);
+
+  // Embedded GFM table keeps escaped pipe inside inline code span
+  const parsedPlain = JSON.parse(plainFromPrepared.contentJson);
+  const tableEl = parsedPlain.body.elements.find((e) => e.tag === 'table');
+  assert.equal(tableEl.rows[0].c0, '`a | b`');
+
+  // Fast-path edge cases: empty <code></code>, backticks+image protection, and linear-time scan on 5000 `<`
+  assert.equal(sanitizeRichMarkdown('前<code></code>后'), '前后');
+  assert.equal(sanitizeRichMarkdown('`![inside](bad)` ![outside](bad)'), '`![inside](bad)` [图片: outside]');
+  const adversarial = `${'x < y '.repeat(5000)}<b>ok</b> <code>k</code>`;
+  const t0 = performance.now();
+  const sanitized = sanitizeRichMarkdown(adversarial);
+  const elapsedMs = performance.now() - t0;
+  assert.ok(sanitized.endsWith('**ok** `k`'));
+  assert.ok(elapsedMs < 200, `expected linear-time sanitize (<200ms), got ${elapsedMs.toFixed(1)}ms`);
 });

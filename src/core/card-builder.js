@@ -64,18 +64,54 @@ const STANDALONE_IMAGE_LINE_RE = /^!\[([^\]]*)\]\(([^)\n]+)\)$/;
 const FEISHU_IMG_KEY_RE = /^img_[A-Za-z0-9_-]+$/;
 const LOCAL_IMAGE_EXT_RE = /\.(?:png|jpe?g|gif|webp)$/i;
 const BR_TAG_RE = /<br\s*\/?>/gi;
+const CRLF_RE = /\r\n?/g;
+const CRLF_NL_RE = /[\r\n]+/g;
+const MULTI_WS_RE = /\s+/g;
+const HORIZ_SPACE_RE = /[ \t]+/g;
+const TRIPLE_NEWLINE_RE = /\n{3,}/g;
 const FENCE_RE = /^(```+|~~~+)/;
 const NORMALIZED_FONT_TAG_RE = /(<font\s+color='[^']+'>[\s\S]*?<\/font>)/g;
+const FONT_TAG_RE = /<\/?font\b[^>]*>/gi;
 const KNOWN_CARD_TAG_RE = /<\/?(?:at|font|text_tag)\b[^>]*>/gi;
 const HTML_TAG_RE = /<\/?[a-z][^>]*>/gi;
 const CONTROL_PICTURES_RE = /[\u2400-\u243F]/g;
+const HAS_HTTP_URL_RE = /https?:\/\//i;
+const TRAILING_URL_PUNCT_RE = /[.,;:!?]+$/;
 const BARE_URL_RE = /https?:\/\/(?:[^\s<>()\[\]"'\u3000-\u303F\uFF00-\uFFEF]|\([^\s<>()\[\]"'\u3000-\u303F\uFF00-\uFFEF]*\))+/gi;
 const SAFE_LINK_SCHEME_RE = /^(?:https?:\/\/|mailto:|lark:\/\/|feishu:\/\/)/i;
-const OPEN_PRE_RE = /^<pre(?:\s[^>]*)?>/i;
+const PROTECT_SCAN_RE = /`|<(?:pre|code)(?=[\s>])/gi;
+const OPEN_PRE_Y_RE = /<pre(?:\s[^>]*)?>/iy;
 const CLOSE_PRE_RE = /<\/pre>/gi;
-const OPEN_CODE_RE = /^<code(?:\s[^>]*)?>/i;
+const OPEN_CODE_Y_RE = /<code(?:\s[^>]*)?>/iy;
 const CLOSE_CODE_RE = /<\/code>/gi;
+const NESTED_CODE_OPEN_RE = /<code(?:\s[^>]*)?>/i;
 const INNER_PRE_CODE_RE = /^\s*<code(?:\s[^>]*)?>([\s\S]*?)<\/code>\s*$/i;
+const PRE_TAG_HINT_RE = /<pre(?=[\s>])/i;
+const PRE_BLOCK_RE = /<pre(?:\s[^>]*)?>[\s\S]*?<\/pre>/i;
+const PAIRED_BOLD_RE = /<(strong|b)(?:\s[^>]*)?>((?:(?!<(?:strong|b)(?:\s|>))[\s\S])*?)<\/\1>/gi;
+const PAIRED_ITALIC_RE = /<(em|i)(?:\s[^>]*)?>((?:(?!<(?:em|i)(?:\s|>))[\s\S])*?)<\/\1>/gi;
+const PAIRED_STRIKE_RE = /<(s|del)(?:\s[^>]*)?>((?:(?!<(?:s|del)(?:\s|>))[\s\S])*?)<\/\1>/gi;
+const PAIRED_UNDERLINE_RE = /<(u)(?:\s[^>]*)?>((?:(?!<(?:u)(?:\s|>))[\s\S])*?)<\/\1>/gi;
+const BOLD_DUP_RE = /\*\*/g;
+const ITALIC_DUP_RE = /(?<!\*)\*(?!\*)/g;
+const STRIKE_DUP_RE = /~~/g;
+const WRAP_LINE_TRIM_RE = /^([ \t]*)([\s\S]*?)([ \t]*)$/;
+const HTML_LINK_HREF_RE = /<a\b[^>]*\bhref\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s"'<>]+))[^>]*>([\s\S]*?)<\/a>/gi;
+const HTML_LINK_BARE_RE = /<a(?:\s[^>]*)?>([\s\S]*?)<\/a>/gi;
+const HTML_FONT_RE = /<font\s+color=["']?([^"'\s>]+)["']?\s*>([\s\S]*?)<\/font>/gi;
+const HTML_BLOCK_WRAPPER_RE = /<\/?(?:p|div)\b[^>]*>/gi;
+const HTML_SPAN_RE = /<\/?span\b[^>]*>/gi;
+const DEFAULT_PROTECT_MARKER = '\uE000CS';
+const DEFAULT_RESTORE_RE = /\uE000CS(\d+)\uE001/g;
+const INLINE_CODE_UNWRAP_RE = /^(`+)([\s\S]*?)\1$/;
+const MD_BOLD_ITALIC_RE = /\*\*\*([^*\n]+?)\*\*\*/g;
+const MD_BOLD_RE = /\*\*((?:[^*\n]|\*(?!\*))+?)\*\*/g;
+const MD_STRIKE_RE = /~~([^~\n]+?)~~/g;
+const MD_DOUBLE_UNDER_RE = /(^|[^\w])__([^_\n]+?)__(?=$|[^\w])/g;
+const MD_ITALIC_STAR_RE = /\*(?!\s)([^*\n]+?)(?<!\s)\*/g;
+const MD_ITALIC_UNDER_RE = /(^|[^\w])_(?!\s)([^_\n]+?)(?<!\s)_(?=$|[^\w])/g;
+const MD_ESCAPE_RE = /\\([\\`*_{}[\]()#+\-.!|>~])/g;
+const HEADING_PREFIX_RE = /^#{1,6}\s+/;
 const LIST_ITEM_LINE_RE = /^\s*(?:[-*+]|\d+[.)])\s+(.*)$/;
 const HEADING_LINE_RE = /^#{1,6}\s+(.+?)\s*#*$/;
 const HR_LINE_RE = /^(?:[-*_]\s*){3,}$/;
@@ -102,7 +138,7 @@ function isPlainObject(value) {
 }
 
 function cleanInlineText(value, maxLen = 0) {
-  const s = String(value ?? '').replace(CONTROL_PICTURES_RE, '').replace(/[\r\n]+/g, ' ').replace(/\s+/g, ' ').trim();
+  const s = String(value ?? '').replace(CONTROL_PICTURES_RE, '').replace(MULTI_WS_RE, ' ').trim();
   if (maxLen > 0 && s.length > maxLen) return `${s.slice(0, maxLen - 1)}…`;
   return s;
 }
@@ -113,8 +149,13 @@ function escapeAngles(value) {
 
 function measureDisplayWidth(str, limit = Infinity) {
   let w = 0;
-  for (const ch of str) {
-    w += ch.codePointAt(0) > 0x7f ? 2 : 1;
+  for (let i = 0; i < str.length; i += 1) {
+    const code = str.charCodeAt(i);
+    if (code >= 0xd800 && code <= 0xdbff && i + 1 < str.length) {
+      const next = str.charCodeAt(i + 1);
+      if (next >= 0xdc00 && next <= 0xdfff) i += 1;
+    }
+    w += code > 0x7f ? 2 : 1;
     if (w > limit) return w;
   }
   return w;
@@ -131,45 +172,57 @@ function stepFenceState(trimmedLine, currentFence) {
 }
 
 /**
+ * Locate the matching closing backtick run for an inline code span starting at `openStart`
+ * (CommonMark exact-backtick-count rule). Returns `{ tickEnd, closeEnd }` (`closeEnd = -1` if unclosed).
+ */
+function findInlineCodeClose(src, openStart, limit = src.length) {
+  let tickEnd = openStart + 1;
+  while (tickEnd < limit && src.charCodeAt(tickEnd) === 96) tickEnd += 1;
+  const tickLen = tickEnd - openStart;
+  let j = tickEnd;
+  while (j < limit) {
+    const next = src.indexOf('`', j);
+    if (next === -1 || next >= limit) return { tickEnd, closeEnd: -1 };
+    let runEnd = next + 1;
+    while (runEnd < limit && src.charCodeAt(runEnd) === 96) runEnd += 1;
+    if (runEnd - next === tickLen) {
+      return { tickEnd, closeEnd: next > tickEnd ? runEnd : -1 };
+    }
+    j = runEnd;
+  }
+  return { tickEnd, closeEnd: -1 };
+}
+
+function maxBacktickRun(str) {
+  let max = 0;
+  let i = str.indexOf('`');
+  while (i !== -1) {
+    let end = i + 1;
+    while (end < str.length && str.charCodeAt(end) === 96) end += 1;
+    if (end - i > max) max = end - i;
+    i = str.indexOf('`', end);
+  }
+  return max;
+}
+
+/**
  * Split a single line into alternating `[prose, codeSpan, prose, ...]` chunks
  * following CommonMark exact-backtick-count matching (supports 1, 2, 3, 4+ backticks).
  */
 function splitInlineCode(line) {
   const src = String(line ?? '');
-  if (!src.includes('`')) return [src];
+  let i = src.indexOf('`');
+  if (i === -1) return [src];
   const parts = [];
   let proseStart = 0;
-  let i = 0;
-  while (i < src.length) {
-    if (src[i] !== '`') {
-      i += 1;
-      continue;
-    }
-    let tickEnd = i;
-    while (tickEnd < src.length && src[tickEnd] === '`') tickEnd += 1;
-    const tickLen = tickEnd - i;
-    let closeStart = -1;
-    let j = tickEnd;
-    while (j < src.length) {
-      if (src[j] !== '`') {
-        j += 1;
-        continue;
-      }
-      let runEnd = j;
-      while (runEnd < src.length && src[runEnd] === '`') runEnd += 1;
-      if (runEnd - j === tickLen) {
-        closeStart = j;
-        break;
-      }
-      j = runEnd;
-    }
-    if (closeStart !== -1 && closeStart > tickEnd) {
-      parts.push(src.slice(proseStart, i));
-      parts.push(src.slice(i, closeStart + tickLen));
-      i = closeStart + tickLen;
-      proseStart = i;
+  while (i !== -1) {
+    const { tickEnd, closeEnd } = findInlineCodeClose(src, i);
+    if (closeEnd !== -1) {
+      parts.push(src.slice(proseStart, i), src.slice(i, closeEnd));
+      proseStart = closeEnd;
+      i = src.indexOf('`', closeEnd);
     } else {
-      i = tickEnd;
+      i = src.indexOf('`', tickEnd);
     }
   }
   parts.push(src.slice(proseStart));
@@ -181,10 +234,9 @@ function escapeFieldLabel(value) {
 }
 
 function wrapInlineBackticks(raw) {
-  const inner = String(raw ?? '').replace(BR_TAG_RE, ' ').replace(/[\r\n]+/g, ' ').trim();
+  const inner = String(raw ?? '').replace(BR_TAG_RE, ' ').replace(CRLF_NL_RE, ' ').trim();
   if (!inner) return '';
-  const maxTicks = Math.max(0, ...[...inner.matchAll(/`+/g)].map((m) => m[0].length));
-  const ticks = '`'.repeat(maxTicks + 1);
+  const ticks = '`'.repeat(maxBacktickRun(inner) + 1);
   const pad = inner.startsWith('`') || inner.endsWith('`') ? ' ' : '';
   return `${ticks}${pad}${inner}${pad}${ticks}`;
 }
@@ -195,15 +247,14 @@ function wrapMarkdownInline(raw, marker, stripDuplicateRe = null) {
   const cleaned = stripDuplicateRe ? text.replace(stripDuplicateRe, '') : text;
   if (!cleaned.trim()) return text;
   const wrapLine = (line) => {
-    const m = /^([ \t]*)([\s\S]*?)([ \t]*)$/.exec(line);
+    const m = WRAP_LINE_TRIM_RE.exec(line);
     if (!m || !m[2]) return line;
     return `${m[1]}${marker}${m[2]}${marker}${m[3]}`;
   };
   return cleaned.includes('\n') ? cleaned.split('\n').map(wrapLine).join('\n') : wrapLine(cleaned);
 }
 
-function replacePairedHtmlTag(input, tagPattern, renderInner) {
-  const re = new RegExp(`<(${tagPattern})(?:\\s[^>]*)?>((?:(?!<(?:${tagPattern})(?:\\s|>))[\\s\\S])*?)<\\/\\1>`, 'gi');
+function replacePairedHtmlTag(input, re, renderInner) {
   let out = input;
   for (let pass = 0; pass < 4; pass += 1) {
     const next = out.replace(re, (_full, _tag, inner) => renderInner(inner));
@@ -213,129 +264,135 @@ function replacePairedHtmlTag(input, tagPattern, renderInner) {
   return out;
 }
 
-function sanitizeProseSegment(segment) {
-  let out = String(segment ?? '').replace(CONTROL_PICTURES_RE, '');
+function sanitizeProseSegment(out) {
+  if (!out || (!out.includes('<') && !out.includes('!['))) return out;
+  if (!out.includes('`') && !out.includes('<')) {
+    return sanitizeCardMarkdown(out);
+  }
 
   // Protect existing Markdown inline code spans and converted HTML `<pre>`/`<code>` blocks
-  // in a single left-to-right pass so literal markup inside code is never altered and
+  // in a single left-to-right scan so literal markup inside code is never altered and
   // backticks inside HTML `<code>`/`<pre>` do not get misread as Markdown spans.
   const protectedSpans = [];
-  let marker = '\uE000CS';
-  while (out.includes(marker)) marker += '_';
+  let marker = '';
   const stash = (rendered) => {
+    if (!marker) {
+      marker = DEFAULT_PROTECT_MARKER;
+      while (out.includes(marker)) marker += '_';
+    }
     const idx = protectedSpans.push(rendered) - 1;
     return `${marker}${idx}\uE001`;
   };
 
-  let masked = '';
-  let i = 0;
-  while (i < out.length) {
-    const ch = out[i];
-    if (ch === '`') {
-      let tickEnd = i;
-      while (tickEnd < out.length && out[tickEnd] === '`') tickEnd += 1;
-      const tickLen = tickEnd - i;
-      const lineEnd = out.indexOf('\n', tickEnd);
-      const limit = lineEnd === -1 ? out.length : lineEnd;
-      let closeStart = -1;
-      let j = tickEnd;
-      while (j < limit) {
-        if (out[j] !== '`') {
-          j += 1;
-          continue;
+  let masked = out;
+  PROTECT_SCAN_RE.lastIndex = 0;
+  let match = PROTECT_SCAN_RE.exec(out);
+  if (match) {
+    const chunks = [];
+    let cursor = 0;
+    while (match !== null) {
+      const i = match.index;
+      if (out.charCodeAt(i) === 96) {
+        const lineEnd = out.indexOf('\n', i);
+        const limit = lineEnd === -1 ? out.length : lineEnd;
+        const { tickEnd, closeEnd } = findInlineCodeClose(out, i, limit);
+        if (closeEnd !== -1) {
+          chunks.push(out.slice(cursor, i), stash(out.slice(i, closeEnd)));
+          cursor = closeEnd;
+          PROTECT_SCAN_RE.lastIndex = closeEnd;
+        } else {
+          PROTECT_SCAN_RE.lastIndex = tickEnd;
         }
-        let runEnd = j;
-        while (runEnd < limit && out[runEnd] === '`') runEnd += 1;
-        if (runEnd - j === tickLen) {
-          closeStart = j;
-          break;
-        }
-        j = runEnd;
-      }
-      if (closeStart !== -1 && closeStart > tickEnd) {
-        masked += stash(out.slice(i, closeStart + tickLen));
-        i = closeStart + tickLen;
-        continue;
-      }
-      masked += out.slice(i, tickEnd);
-      i = tickEnd;
-      continue;
-    }
-
-    if (ch === '<') {
-      const rest = out.slice(i);
-      const preOpen = OPEN_PRE_RE.exec(rest);
-      if (preOpen) {
-        CLOSE_PRE_RE.lastIndex = i + preOpen[0].length;
-        const preClose = CLOSE_PRE_RE.exec(out);
-        if (preClose) {
-          const rawInner = out.slice(i + preOpen[0].length, preClose.index);
-          const nestedCode = INNER_PRE_CODE_RE.exec(rawInner);
-          const unwrapped = nestedCode && !/<code(?:\s[^>]*)?>/i.test(nestedCode[1]) ? nestedCode[1] : rawInner;
-          const body = unwrapped.replace(BR_TAG_RE, '\n').replace(/^\n+|\n+$/g, '');
-          if (body) {
-            const maxTicks = Math.max(0, ...[...body.matchAll(/`+/g)].map((m) => m[0].length));
-            const fence = '`'.repeat(Math.max(3, maxTicks + 1));
-            masked += stash(`\n${fence}\n${body}\n${fence}\n`);
-          }
-          i = preClose.index + preClose[0].length;
-          continue;
-        }
-      }
-
-      const codeOpen = OPEN_CODE_RE.exec(rest);
-      if (codeOpen) {
-        const innerStart = i + codeOpen[0].length;
-        CLOSE_CODE_RE.lastIndex = innerStart;
-        const codeClose = CLOSE_CODE_RE.exec(out);
-        if (codeClose) {
-          const inner = out.slice(innerStart, codeClose.index);
-          // Skip unclosed `<code>` if another opening `<code>` appears before `</code>`.
-          if (!/<code(?:\s[^>]*)?>/i.test(inner)) {
-            const wrapped = wrapInlineBackticks(inner);
-            if (wrapped) masked += stash(wrapped);
-            i = codeClose.index + codeClose[0].length;
+      } else {
+        OPEN_PRE_Y_RE.lastIndex = i;
+        const preOpen = OPEN_PRE_Y_RE.exec(out);
+        if (preOpen) {
+          const innerStart = i + preOpen[0].length;
+          CLOSE_PRE_RE.lastIndex = innerStart;
+          const preClose = CLOSE_PRE_RE.exec(out);
+          if (preClose) {
+            const rawInner = out.slice(innerStart, preClose.index);
+            const nestedCode = INNER_PRE_CODE_RE.exec(rawInner);
+            const unwrapped = nestedCode && !NESTED_CODE_OPEN_RE.test(nestedCode[1]) ? nestedCode[1] : rawInner;
+            const body = unwrapped.replace(BR_TAG_RE, '\n').replace(/^\n+|\n+$/g, '');
+            chunks.push(out.slice(cursor, i));
+            if (body) {
+              const fence = '`'.repeat(Math.max(3, maxBacktickRun(body) + 1));
+              chunks.push(stash(`\n${fence}\n${body}\n${fence}\n`));
+            }
+            cursor = preClose.index + preClose[0].length;
+            PROTECT_SCAN_RE.lastIndex = cursor;
+            match = PROTECT_SCAN_RE.exec(out);
             continue;
           }
         }
-        masked += codeOpen[0];
-        i = innerStart;
-        continue;
+        OPEN_CODE_Y_RE.lastIndex = i;
+        const codeOpen = OPEN_CODE_Y_RE.exec(out);
+        if (codeOpen) {
+          const innerStart = i + codeOpen[0].length;
+          CLOSE_CODE_RE.lastIndex = innerStart;
+          const codeClose = CLOSE_CODE_RE.exec(out);
+          if (codeClose) {
+            const inner = out.slice(innerStart, codeClose.index);
+            // Skip unclosed `<code>` if another opening `<code>` appears before `</code>`.
+            if (!NESTED_CODE_OPEN_RE.test(inner)) {
+              const wrapped = wrapInlineBackticks(inner);
+              chunks.push(out.slice(cursor, i));
+              if (wrapped) chunks.push(stash(wrapped));
+              cursor = codeClose.index + codeClose[0].length;
+              PROTECT_SCAN_RE.lastIndex = cursor;
+              match = PROTECT_SCAN_RE.exec(out);
+              continue;
+            }
+          }
+          PROTECT_SCAN_RE.lastIndex = innerStart;
+        }
+      }
+      match = PROTECT_SCAN_RE.exec(out);
+    }
+    if (cursor > 0) {
+      chunks.push(out.slice(cursor));
+      masked = chunks.join('');
+    }
+  }
+
+  let res = masked;
+  if (res.includes('<')) res = normalizeMentions(res);
+  if (res.includes('![')) res = sanitizeCardMarkdown(res);
+  if (res.includes('<')) {
+    res = res.replace(BR_TAG_RE, '\n');
+    if (res.includes('</')) {
+      res = replacePairedHtmlTag(res, PAIRED_BOLD_RE, (inner) => wrapMarkdownInline(inner, '**', BOLD_DUP_RE));
+      res = replacePairedHtmlTag(res, PAIRED_ITALIC_RE, (inner) => wrapMarkdownInline(inner, '*', ITALIC_DUP_RE));
+      res = replacePairedHtmlTag(res, PAIRED_STRIKE_RE, (inner) => wrapMarkdownInline(inner, '~~', STRIKE_DUP_RE));
+      res = replacePairedHtmlTag(res, PAIRED_UNDERLINE_RE, (inner) => inner);
+      if (res.includes('</')) {
+        res = res.replace(HTML_LINK_HREF_RE, (_full, dq, sq, uq, inner) => {
+          const href = String(dq ?? sq ?? uq ?? '').trim();
+          const label = String(inner ?? '').replace(CRLF_NL_RE, ' ').trim();
+          if (!href || !SAFE_LINK_SCHEME_RE.test(href)) return label;
+          return label ? `[${label}](${href})` : href;
+        });
+        res = res.replace(HTML_LINK_BARE_RE, '$1');
+        res = res.replace(HTML_FONT_RE, (_full, rawColor, inner) => {
+          const color = String(rawColor).trim().toLowerCase();
+          return VALID_FONT_COLORS.has(color) ? `<font color='${color}'>${inner}</font>` : inner;
+        });
       }
     }
-
-    masked += ch;
-    i += 1;
+    if (res.includes('<')) {
+      res = res.replace(HTML_BLOCK_WRAPPER_RE, '\n');
+      res = res.replace(HTML_SPAN_RE, '');
+    }
   }
-
-  out = sanitizeCardMarkdown(normalizeMentions(masked));
-  out = out.replace(BR_TAG_RE, '\n');
-  out = replacePairedHtmlTag(out, 'strong|b', (inner) => wrapMarkdownInline(inner, '**', /\*\*/g));
-  out = replacePairedHtmlTag(out, 'em|i', (inner) => wrapMarkdownInline(inner, '*', /(?<!\*)\*(?!\*)/g));
-  out = replacePairedHtmlTag(out, 's|del', (inner) => wrapMarkdownInline(inner, '~~', /~~/g));
-  out = replacePairedHtmlTag(out, 'u', (inner) => inner);
-  out = out.replace(
-    /<a\b[^>]*\bhref\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s"'<>]+))[^>]*>([\s\S]*?)<\/a>/gi,
-    (_full, dq, sq, uq, inner) => {
-      const href = String(dq ?? sq ?? uq ?? '').trim();
-      const label = String(inner ?? '').replace(/[\r\n]+/g, ' ').trim();
-      if (!href || !SAFE_LINK_SCHEME_RE.test(href)) return label;
-      return label ? `[${label}](${href})` : href;
-    },
-  );
-  out = out.replace(/<a(?:\s[^>]*)?>([\s\S]*?)<\/a>/gi, '$1');
-  out = out.replace(/<font\s+color=["']?([^"'\s>]+)["']?\s*>([\s\S]*?)<\/font>/gi, (_full, rawColor, inner) => {
-    const color = String(rawColor).trim().toLowerCase();
-    return VALID_FONT_COLORS.has(color) ? `<font color='${color}'>${inner}</font>` : inner;
-  });
-  out = out.replace(/<\/?(?:p|div)\b[^>]*>/gi, '\n');
-  out = out.replace(/<\/?span\b[^>]*>/gi, '');
 
   if (protectedSpans.length > 0) {
-    const restoreRe = new RegExp(`${marker}(\\d+)\uE001`, 'g');
-    out = out.replace(restoreRe, (_m, idx) => protectedSpans[Number(idx)] ?? '');
+    const restoreRe = marker === DEFAULT_PROTECT_MARKER
+      ? DEFAULT_RESTORE_RE
+      : new RegExp(`${marker}(\\d+)\uE001`, 'g');
+    res = res.replace(restoreRe, (_m, idx) => protectedSpans[Number(idx)] ?? '');
   }
-  return out;
+  return res;
 }
 
 /**
@@ -347,8 +404,14 @@ function sanitizeProseSegment(segment) {
  * and raw HTML wrapper tags.
  */
 export function sanitizeRichMarkdown(markdown) {
-  if (typeof markdown !== 'string') return '';
-  const normalized = markdown.replace(/\r\n?/g, '\n').replace(CONTROL_PICTURES_RE, '');
+  if (typeof markdown !== 'string' || !markdown) return '';
+  let normalized = markdown.includes('\r') ? markdown.replace(CRLF_RE, '\n') : markdown;
+  normalized = normalized.replace(CONTROL_PICTURES_RE, '');
+  if (!normalized.includes('```') && !normalized.includes('~~~')) {
+    const sanitized = sanitizeProseSegment(normalized);
+    return (sanitized.includes('\n\n\n') ? sanitized.replace(TRIPLE_NEWLINE_RE, '\n\n') : sanitized).trim();
+  }
+
   const lines = normalized.split('\n');
   const chunks = [];
   let proseLines = [];
@@ -356,7 +419,8 @@ export function sanitizeRichMarkdown(markdown) {
 
   const flushProse = (beforeFence = false, afterFence = false) => {
     if (proseLines.length === 0) return;
-    let sanitized = sanitizeProseSegment(proseLines.join('\n')).replace(/\n{3,}/g, '\n\n');
+    let sanitized = sanitizeProseSegment(proseLines.join('\n'));
+    if (sanitized.includes('\n\n\n')) sanitized = sanitized.replace(TRIPLE_NEWLINE_RE, '\n\n');
     if (beforeFence && afterFence && !sanitized.trim()) {
       sanitized = '';
     } else {
@@ -445,20 +509,23 @@ function buildHeader({ title, subtitle, tone, tags }) {
   };
 }
 
-function buildFieldRows(fields, { fieldBgToken = 'grey' } = {}) {
+function normalizeFieldItems(fields) {
   if (!Array.isArray(fields)) throw validationError('fields 必须是 { label, value } 数组', 'invalid_param');
   if (fields.length === 0) return [];
   if (fields.length > MAX_FIELDS) {
     throw validationError(`fields 最多允许 ${MAX_FIELDS} 项；更多条目请改用 table 或 details。`, 'invalid_param');
   }
-  const normalized = fields.map((item, idx) => {
+  return fields.map((item, idx) => {
     if (!isPlainObject(item)) throw validationError(`fields[${idx}] 必须是对象 { label, value }`, 'invalid_param');
     const label = escapeFieldLabel(item.label);
     const value = sanitizeRichMarkdown(String(item.value ?? ''));
     if (!label || !value) throw validationError(`fields[${idx}] 必须包含非空的 label 与 value`, 'invalid_param');
     return { label, value };
   });
+}
 
+function renderFieldRows(normalized, fieldBgToken = 'grey') {
+  if (normalized.length === 0) return [];
   const rows = [];
   for (let i = 0; i < normalized.length; i += 2) {
     const pair = normalized.slice(i, i + 2);
@@ -659,25 +726,32 @@ function resolveHeadingColor({ tone, activeSkin } = {}) {
 
 function matchDetailSectionIndex(target, sections) {
   if (!target || sections.length === 0) return -1;
-  const exact = sections.findIndex((s) => s.heading === target);
-  if (exact >= 0) return exact;
   const lower = target.toLowerCase();
-  const ciExact = sections.findIndex((s) => s.heading.toLowerCase() === lower);
+  let ciExact = -1;
+  let partial = -1;
+  let partialCount = 0;
+  for (let i = 0; i < sections.length; i += 1) {
+    const heading = sections[i].heading;
+    if (heading === target) return i;
+    const hLower = heading.toLowerCase();
+    if (ciExact === -1 && hLower === lower) {
+      ciExact = i;
+    } else if (hLower.includes(lower)) {
+      partial = i;
+      partialCount += 1;
+    }
+  }
   if (ciExact >= 0) return ciExact;
-  const partial = [];
-  sections.forEach((s, idx) => {
-    if (s.heading.toLowerCase().includes(lower)) partial.push(idx);
-  });
-  return partial.length === 1 ? partial[0] : -1;
+  return partialCount === 1 ? partial : -1;
 }
 
 function cleanHeadingContent(raw) {
-  const sanitized = sanitizeRichMarkdown(String(raw ?? ''))
-    .replace(/<\/?font\b[^>]*>/gi, '');
+  let sanitized = sanitizeRichMarkdown(String(raw ?? ''));
+  if (sanitized.includes('<')) sanitized = sanitized.replace(FONT_TAG_RE, '');
   const singleLine = cleanInlineText(sanitized, 100);
-  if (!singleLine) return '';
+  if (!singleLine || !singleLine.includes('**')) return singleLine;
   return splitInlineCode(singleLine)
-    .map((part, idx) => (idx % 2 === 1 ? part : part.replace(/\*\*/g, '')))
+    .map((part, idx) => (idx % 2 === 1 ? part : part.replace(BOLD_DUP_RE, '')))
     .join('')
     .trim();
 }
@@ -705,7 +779,7 @@ function buildInlineSkinHeader(header) {
 }
 
 function unwrapInlineCodeSpan(part) {
-  const m = /^(`+)([\s\S]*?)\1$/.exec(part);
+  const m = INLINE_CODE_UNWRAP_RE.exec(part);
   if (!m) return part;
   let inner = m[2];
   if (inner.length >= 2 && inner.startsWith(' ') && inner.endsWith(' ') && inner.trim()) {
@@ -714,53 +788,92 @@ function unwrapInlineCodeSpan(part) {
   return inner;
 }
 
+function stripProseMarkdownForWidth(part) {
+  let out = part;
+  if (out.includes('](')) out = out.replace(MD_LINK_OR_IMG_RE, '$1');
+  if (out.includes('<')) out = out.replace(KNOWN_CARD_TAG_RE, '');
+  if (out.includes('*')) {
+    out = out.replace(MD_BOLD_ITALIC_RE, '$1').replace(MD_BOLD_RE, '$1');
+  }
+  if (out.includes('~')) out = out.replace(MD_STRIKE_RE, '$1');
+  if (out.includes('_')) out = out.replace(MD_DOUBLE_UNDER_RE, '$1$2');
+  if (out.includes('*')) out = out.replace(MD_ITALIC_STAR_RE, '$1');
+  if (out.includes('_')) out = out.replace(MD_ITALIC_UNDER_RE, '$1$2');
+  if (out.includes('\\')) out = out.replace(MD_ESCAPE_RE, '$1');
+  return out;
+}
+
 function stripInlineMarkdownForWidth(text) {
-  return splitInlineCode(text)
-    .map((part, idx) => {
-      if (idx % 2 === 1) return unwrapInlineCodeSpan(part);
-      let out = part
-        .replace(MD_LINK_OR_IMG_RE, '$1')
-        .replace(KNOWN_CARD_TAG_RE, '');
-      out = out.replace(/\*\*\*([^*\n]+?)\*\*\*/g, '$1');
-      out = out.replace(/\*\*((?:[^*\n]|\*(?!\*))+?)\*\*/g, '$1');
-      out = out.replace(/~~([^~\n]+?)~~/g, '$1');
-      out = out.replace(/(^|[^\w])__([^_\n]+?)__(?=$|[^\w])/g, '$1$2');
-      out = out.replace(/\*(?!\s)([^*\n]+?)(?<!\s)\*/g, '$1');
-      out = out.replace(/(^|[^\w])_(?!\s)([^_\n]+?)(?<!\s)_(?=$|[^\w])/g, '$1$2');
-      out = out.replace(/\\([\\`*_{}[\]()#+\-.!|>~])/g, '$1');
-      return out;
-    })
-    .join('')
-    .replace(/[ \t]+/g, ' ')
-    .trim();
+  const src = String(text ?? '');
+  if (!src) return '';
+  const stripped = !src.includes('`')
+    ? stripProseMarkdownForWidth(src)
+    : splitInlineCode(src)
+      .map((part, idx) => (idx % 2 === 1 ? unwrapInlineCodeSpan(part) : stripProseMarkdownForWidth(part)))
+      .join('');
+  return (stripped.includes('  ') || stripped.includes('\t') ? stripped.replace(HORIZ_SPACE_RE, ' ') : stripped).trim();
+}
+
+function scanBareLongUrlsInLine(line, out) {
+  if (!HAS_HTTP_URL_RE.test(line)) return;
+  const parts = splitInlineCode(line);
+  for (let i = 0; i < parts.length; i += 2) {
+    const part = parts[i];
+    if (!HAS_HTTP_URL_RE.test(part)) continue;
+    const strippedLinks = part.includes('](') ? part.replace(MD_LINK_OR_IMG_RE, ' ') : part;
+    BARE_URL_RE.lastIndex = 0;
+    let match;
+    while ((match = BARE_URL_RE.exec(strippedLinks)) !== null) {
+      const url = match[0].replace(TRAILING_URL_PUNCT_RE, '');
+      if (url.length > CARD_DENSITY_LIMITS.MAX_BARE_URL_LENGTH) {
+        out.push(url);
+      }
+    }
+  }
 }
 
 function findBareLongUrls(sanitizedText) {
+  const src = String(sanitizedText ?? '');
+  if (!HAS_HTTP_URL_RE.test(src)) return [];
   const found = [];
-  const lines = String(sanitizedText ?? '').replace(/\r\n?/g, '\n').split('\n');
+  if (!src.includes('\n') && !src.includes('\r')) {
+    if (!FENCE_RE.test(src.trimStart())) scanBareLongUrlsInLine(src, found);
+    return found;
+  }
+  const normalized = src.includes('\r') ? src.replace(CRLF_RE, '\n') : src;
   let fence = '';
-  for (const line of lines) {
+  for (const line of normalized.split('\n')) {
     const step = stepFenceState(line.trimStart(), fence);
     fence = step.fence;
     if (step.matched || fence) continue;
-    const parts = splitInlineCode(line);
-    for (let i = 0; i < parts.length; i += 2) {
-      const strippedLinks = parts[i].replace(MD_LINK_OR_IMG_RE, ' ');
-      BARE_URL_RE.lastIndex = 0;
-      let match;
-      while ((match = BARE_URL_RE.exec(strippedLinks)) !== null) {
-        const url = match[0].replace(/[.,;:!?]+$/, '');
-        if (url.length > CARD_DENSITY_LIMITS.MAX_BARE_URL_LENGTH) {
-          found.push(url);
-        }
-      }
-    }
+    scanBareLongUrlsInLine(line, found);
   }
   return found;
 }
 
 function formatCjkCount(displayWidth) {
   return Math.ceil(displayWidth / 2);
+}
+
+function pickMaxByWidth(items) {
+  let worst = items[0];
+  for (let i = 1; i < items.length; i += 1) {
+    if (items[i].width > worst.width) worst = items[i];
+  }
+  return worst;
+}
+
+function formatWidthLimit(width, maxWidth) {
+  return `（当前约 ${formatCjkCount(width)} 字 / 宽度 ${width}，上限 ${maxWidth / 2} 字 / 宽度 ${maxWidth}）`;
+}
+
+function pushBareUrlViolation(violations, fieldName, urls) {
+  if (urls.length === 0) return;
+  const sample = urls[0];
+  const preview = sample.length > 44 ? `${sample.slice(0, 41)}...` : sample;
+  violations.push(
+    `${fieldName} 包含 ${urls.length} 个裸长链接（如 "${preview}"，长度 ${sample.length} 字符，上限 ${CARD_DENSITY_LIMITS.MAX_BARE_URL_LENGTH} 字符，请改用 [说明](url)）`,
+  );
 }
 
 /**
@@ -772,10 +885,11 @@ export function assertCardDensity({
   content = '',
   table,
   footer = '',
+  _parsedContent = null,
 } = {}) {
   const violations = [];
   const rawContent = typeof content === 'string' ? content : '';
-  const parsed = parseContentSegments(rawContent);
+  const parsed = _parsedContent ?? parseContentSegments(rawContent, { measureWidth: false });
 
   let totalContentWidth = 0;
   let proseParaIdx = 0;
@@ -806,23 +920,25 @@ export function assertCardDensity({
     // pre-upload and post-upload density measurements match identically:
     // - standalone local-image lines become promoted `img` elements (skipped from prose width)
     // - inline local-image refs become `![alt](img_...)` rather than `[图片: alt]`
-    let segFence = '';
-    const textWithNormalizedLocalImgs = seg.text.split('\n').flatMap((line) => {
-      const step = stepFenceState(line.trimStart(), segFence);
-      segFence = step.fence;
-      if (step.matched || segFence) return [line];
-      const m = STANDALONE_IMAGE_LINE_RE.exec(line.trim());
-      if (m && (FEISHU_IMG_KEY_RE.test(m[2].trim()) || parseLocalImageTarget(m[2]))) {
-        return [];
-      }
-      if (!line.includes('![')) return [line];
-      const rewritten = splitInlineCode(line)
-        .map((part, idx) => (idx % 2 === 1
-          ? part
-          : part.replace(MD_IMAGE_RE, (full, alt, rawTarget) => (parseLocalImageTarget(rawTarget) ? `![${alt}](img_local_ref)` : full))))
-        .join('');
-      return [rewritten];
-    }).join('\n');
+    let textWithNormalizedLocalImgs = seg.text;
+    if (seg.text.includes('![')) {
+      let segFence = '';
+      textWithNormalizedLocalImgs = seg.text.split('\n').flatMap((line) => {
+        const step = stepFenceState(line.trimStart(), segFence);
+        segFence = step.fence;
+        if (step.matched || segFence || !line.includes('![')) return [line];
+        const m = STANDALONE_IMAGE_LINE_RE.exec(line.trim());
+        if (m && (FEISHU_IMG_KEY_RE.test(m[2].trim()) || parseLocalImageTarget(m[2]))) {
+          return [];
+        }
+        const rewritten = splitInlineCode(line)
+          .map((part, idx) => (idx % 2 === 1
+            ? part
+            : part.replace(MD_IMAGE_RE, (full, alt, rawTarget) => (parseLocalImageTarget(rawTarget) ? `![${alt}](img_local_ref)` : full))))
+          .join('');
+        return [rewritten];
+      }).join('\n');
+    }
 
     const cleaned = sanitizeRichMarkdown(textWithNormalizedLocalImgs);
     if (!cleaned) continue;
@@ -866,13 +982,13 @@ export function assertCardDensity({
       }
 
       inListItem = false;
-      const unquoted = trimmed.replace(/^(?:>\s*)+/, '');
+      const unquoted = trimmed.charCodeAt(0) === 62 ? trimmed.replace(/^(?:>\s*)+/, '') : trimmed;
       const quotedList = LIST_ITEM_LINE_RE.exec(unquoted);
       if (quotedList) {
         totalContentWidth += measureDisplayWidth(stripInlineMarkdownForWidth(quotedList[1]));
         continue;
       }
-      const proseLine = unquoted.replace(/^#{1,6}\s+/, '');
+      const proseLine = unquoted.charCodeAt(0) === 35 ? unquoted.replace(HEADING_PREFIX_RE, '') : unquoted;
       const lineWidth = measureDisplayWidth(stripInlineMarkdownForWidth(proseLine));
       if (lineWidth === 0) continue;
       totalContentWidth += lineWidth;
@@ -884,16 +1000,12 @@ export function assertCardDensity({
   }
 
   if (totalContentWidth > CARD_DENSITY_LIMITS.MAX_CONTENT_DISPLAY_WIDTH) {
-    violations.push(
-      `主屏 content 过长（当前约 ${formatCjkCount(totalContentWidth)} 字 / 宽度 ${totalContentWidth}，上限 220 字 / 宽度 ${CARD_DENSITY_LIMITS.MAX_CONTENT_DISPLAY_WIDTH}）`,
-    );
+    violations.push(`主屏 content 过长${formatWidthLimit(totalContentWidth, CARD_DENSITY_LIMITS.MAX_CONTENT_DISPLAY_WIDTH)}`);
   }
   if (overParagraphs.length > 0) {
-    const worst = overParagraphs.reduce((a, b) => (b.width > a.width ? b : a));
+    const worst = pickMaxByWidth(overParagraphs);
     const extra = overParagraphs.length > 1 ? `（共 ${overParagraphs.length} 段超限，最长第 ${worst.idx} 段）` : `（第 ${worst.idx} 段）`;
-    violations.push(
-      `单段正文过长${extra}（当前约 ${formatCjkCount(worst.width)} 字 / 宽度 ${worst.width}，上限 90 字 / 宽度 ${CARD_DENSITY_LIMITS.MAX_PARAGRAPH_DISPLAY_WIDTH}）`,
-    );
+    violations.push(`单段正文过长${extra}${formatWidthLimit(worst.width, CARD_DENSITY_LIMITS.MAX_PARAGRAPH_DISPLAY_WIDTH)}`);
   }
 
   const checkTableCells = (tbl, labelPrefix, checkUrls = false) => {
@@ -917,35 +1029,35 @@ export function assertCardDensity({
       return { key, label: shortLabel };
     });
     if (overHeaders.length > 0) {
-      const worst = overHeaders.reduce((a, b) => (b.width > a.width ? b : a));
+      const worst = pickMaxByWidth(overHeaders);
       const extra = overHeaders.length > 1 ? `（共 ${overHeaders.length} 列超限，最长「${worst.col}」）` : `（「${worst.col}」）`;
-      violations.push(
-        `${labelPrefix}表头过长${extra}（当前约 ${formatCjkCount(worst.width)} 字 / 宽度 ${worst.width}，上限 30 字 / 宽度 ${CARD_DENSITY_LIMITS.MAX_TABLE_CELL_DISPLAY_WIDTH}）`,
-      );
+      violations.push(`${labelPrefix}表头过长${extra}${formatWidthLimit(worst.width, CARD_DENSITY_LIMITS.MAX_TABLE_CELL_DISPLAY_WIDTH)}`);
     }
     const overCells = [];
-    tbl.rows.forEach((row, rIdx) => {
-      cols.forEach((col, cIdx) => {
+    for (let rIdx = 0; rIdx < tbl.rows.length; rIdx += 1) {
+      const row = tbl.rows[rIdx];
+      const isArr = Array.isArray(row);
+      const isObj = !isArr && isPlainObject(row);
+      for (let cIdx = 0; cIdx < cols.length; cIdx += 1) {
+        const col = cols[cIdx];
         let rawVal = '';
-        if (Array.isArray(row)) rawVal = cIdx < row.length && row[cIdx] != null ? String(row[cIdx]) : '';
-        else if (isPlainObject(row)) rawVal = row[col.key] != null ? String(row[col.key]) : '';
+        if (isArr) rawVal = cIdx < row.length && row[cIdx] != null ? String(row[cIdx]) : '';
+        else if (isObj) rawVal = row[col.key] != null ? String(row[col.key]) : '';
+        if (!rawVal) continue;
         const sanitizedCell = sanitizeRichMarkdown(rawVal);
-        if (checkUrls && sanitizedCell) {
-          contentBareUrls.push(...findBareLongUrls(sanitizedCell));
-        }
-        const visible = stripInlineMarkdownForWidth(sanitizedCell.replace(/\n+/g, ' '));
+        if (!sanitizedCell) continue;
+        if (checkUrls) contentBareUrls.push(...findBareLongUrls(sanitizedCell));
+        const visible = stripInlineMarkdownForWidth(sanitizedCell.includes('\n') ? sanitizedCell.replace(/\n+/g, ' ') : sanitizedCell);
         const w = measureDisplayWidth(visible);
         if (w > CARD_DENSITY_LIMITS.MAX_TABLE_CELL_DISPLAY_WIDTH) {
           overCells.push({ row: rIdx + 1, col: col.label, width: w });
         }
-      });
-    });
+      }
+    }
     if (overCells.length > 0) {
-      const worst = overCells.reduce((a, b) => (b.width > a.width ? b : a));
+      const worst = pickMaxByWidth(overCells);
       const extra = overCells.length > 1 ? `（共 ${overCells.length} 格超限，最长第 ${worst.row} 行「${worst.col}」）` : `（第 ${worst.row} 行「${worst.col}」）`;
-      violations.push(
-        `${labelPrefix}单元格过长${extra}（当前约 ${formatCjkCount(worst.width)} 字 / 宽度 ${worst.width}，上限 30 字 / 宽度 ${CARD_DENSITY_LIMITS.MAX_TABLE_CELL_DISPLAY_WIDTH}）`,
-      );
+      violations.push(`${labelPrefix}单元格过长${extra}${formatWidthLimit(worst.width, CARD_DENSITY_LIMITS.MAX_TABLE_CELL_DISPLAY_WIDTH)}`);
     }
   };
 
@@ -962,30 +1074,16 @@ export function assertCardDensity({
     if (cleanFooter.includes('\n')) {
       violations.push('footer 包含换行（仅允许单行备注）');
     }
-    const footerVisible = stripInlineMarkdownForWidth(cleanFooter.replace(/\n+/g, ' '));
+    const footerVisible = stripInlineMarkdownForWidth(cleanFooter.includes('\n') ? cleanFooter.replace(/\n+/g, ' ') : cleanFooter);
     const footerWidth = measureDisplayWidth(footerVisible);
     if (footerWidth > CARD_DENSITY_LIMITS.MAX_FOOTER_DISPLAY_WIDTH) {
-      violations.push(
-        `footer 过长（当前约 ${formatCjkCount(footerWidth)} 字 / 宽度 ${footerWidth}，上限 50 字 / 宽度 ${CARD_DENSITY_LIMITS.MAX_FOOTER_DISPLAY_WIDTH}）`,
-      );
+      violations.push(`footer 过长${formatWidthLimit(footerWidth, CARD_DENSITY_LIMITS.MAX_FOOTER_DISPLAY_WIDTH)}`);
     }
     footerBareUrls.push(...findBareLongUrls(cleanFooter));
   }
 
-  if (contentBareUrls.length > 0) {
-    const sample = contentBareUrls[0];
-    const preview = sample.length > 44 ? `${sample.slice(0, 41)}...` : sample;
-    violations.push(
-      `content 包含 ${contentBareUrls.length} 个裸长链接（如 "${preview}"，长度 ${sample.length} 字符，上限 ${CARD_DENSITY_LIMITS.MAX_BARE_URL_LENGTH} 字符，请改用 [说明](url)）`,
-    );
-  }
-  if (footerBareUrls.length > 0) {
-    const sample = footerBareUrls[0];
-    const preview = sample.length > 44 ? `${sample.slice(0, 41)}...` : sample;
-    violations.push(
-      `footer 包含 ${footerBareUrls.length} 个裸长链接（如 "${preview}"，长度 ${sample.length} 字符，上限 ${CARD_DENSITY_LIMITS.MAX_BARE_URL_LENGTH} 字符，请改用 [说明](url)）`,
-    );
-  }
+  pushBareUrlViolation(violations, 'content', contentBareUrls);
+  pushBareUrlViolation(violations, 'footer', footerBareUrls);
 
   if (violations.length > 0) {
     throw new FeishuError({
@@ -998,13 +1096,21 @@ export function assertCardDensity({
 }
 
 function estimateDisplayWidth(raw) {
-  const lines = String(raw ?? '').split('\n');
+  const str = String(raw ?? '');
+  const cap = CARD_DENSITY_LIMITS.MAX_TABLE_CELL_DISPLAY_WIDTH;
   let maxLine = 0;
-  for (const line of lines) {
-    const w = measureDisplayWidth(stripInlineMarkdownForWidth(line));
-    if (w > maxLine) maxLine = w;
+  if (!str.includes('\n')) {
+    maxLine = measureDisplayWidth(stripInlineMarkdownForWidth(str), cap);
+  } else {
+    for (const line of str.split('\n')) {
+      const w = measureDisplayWidth(stripInlineMarkdownForWidth(line), cap);
+      if (w > maxLine) {
+        maxLine = w;
+        if (maxLine >= cap) break;
+      }
+    }
   }
-  return Math.max(2, Math.min(CARD_DENSITY_LIMITS.MAX_TABLE_CELL_DISPLAY_WIDTH, maxLine));
+  return Math.max(2, Math.min(cap, maxLine));
 }
 
 function computeAdaptiveColumnWidths(colDefs, rows, widthMode = 'default') {
@@ -1100,42 +1206,27 @@ function splitGfmPipeRow(line) {
   if (!trimmed.includes('|')) return null;
   let body = trimmed.startsWith('|') ? trimmed.slice(1) : trimmed;
   if (/(^|[^\\])\|$/.test(body)) body = body.slice(0, -1);
+  if (!body.includes('`') && !body.includes('\\|')) {
+    return body.split('|').map((c) => c.trim());
+  }
   const cells = [];
   let cur = '';
-  let codeTickLen = 0;
   for (let i = 0; i < body.length; i += 1) {
     const ch = body[i];
     if (ch === '\\' && body[i + 1] === '|') {
       cur += '|';
       i += 1;
     } else if (ch === '`') {
-      let runEnd = i;
-      while (runEnd < body.length && body[runEnd] === '`') runEnd += 1;
-      const runLen = runEnd - i;
-      if (codeTickLen === 0) {
-        // Only enter inline code if a matching run of `runLen` backticks exists ahead.
-        let foundClose = false;
-        let j = runEnd;
-        while (j < body.length) {
-          if (body[j] !== '`') {
-            j += 1;
-            continue;
-          }
-          let closeEnd = j;
-          while (closeEnd < body.length && body[closeEnd] === '`') closeEnd += 1;
-          if (closeEnd - j === runLen) {
-            foundClose = true;
-            break;
-          }
-          j = closeEnd;
-        }
-        if (foundClose) codeTickLen = runLen;
-      } else if (runLen === codeTickLen) {
-        codeTickLen = 0;
+      const { tickEnd, closeEnd } = findInlineCodeClose(body, i);
+      if (closeEnd !== -1) {
+        const span = body.slice(i, closeEnd);
+        cur += span.includes('\\|') ? span.replace(/\\\|/g, '|') : span;
+        i = closeEnd - 1;
+      } else {
+        cur += body.slice(i, tickEnd);
+        i = tickEnd - 1;
       }
-      cur += body.slice(i, runEnd);
-      i = runEnd - 1;
-    } else if (ch === '|' && codeTickLen === 0) {
+    } else if (ch === '|') {
       cells.push(cur.trim());
       cur = '';
     } else {
@@ -1156,8 +1247,11 @@ function parseGfmSeparatorCell(cell) {
 
 function parseGfmTableBlock(lines, startIdx) {
   if (startIdx + 2 >= lines.length) return null;
-  const sepRaw = lines[startIdx + 1].trim();
-  const headerCells = splitGfmPipeRow(lines[startIdx]);
+  const headerLine = lines[startIdx];
+  const sepLine = lines[startIdx + 1];
+  if (!sepLine.includes('-') || !headerLine.includes('|') || !sepLine.includes('|')) return null;
+  const sepRaw = sepLine.trim();
+  const headerCells = splitGfmPipeRow(headerLine);
   const sepCells = splitGfmPipeRow(sepRaw);
   if (!headerCells || !sepCells || headerCells.length !== sepCells.length) return null;
   if (headerCells.length < 1 || headerCells.length > MAX_TABLE_COLS) return null;
@@ -1247,8 +1341,26 @@ export function replaceLocalMarkdownImages(markdown, targetToKey) {
   }));
 }
 
-function parseContentSegments(rawContent) {
-  const src = String(rawContent ?? '').replace(/\r\n?/g, '\n');
+function stripAutoWidthLine(line) {
+  const withoutHeading = line.charCodeAt(0) === 35 ? line.replace(HEADING_PREFIX_RE, '') : line;
+  const stripProse = (part) => {
+    let out = part;
+    if (out.includes('](')) out = out.replace(MD_LINK_OR_IMG_RE, '$1');
+    if (HAS_HTTP_URL_RE.test(out)) out = out.replace(BARE_URL_RE, '');
+    if (out.includes('<')) out = out.replace(HTML_TAG_RE, '');
+    return stripProseMarkdownForWidth(out);
+  };
+  const cleaned = !withoutHeading.includes('`')
+    ? stripProse(withoutHeading)
+    : splitInlineCode(withoutHeading)
+      .map((part, idx) => (idx % 2 === 1 ? unwrapInlineCodeSpan(part) : stripProse(part)))
+      .join('');
+  return (cleaned.includes('  ') || cleaned.includes('\t') ? cleaned.replace(HORIZ_SPACE_RE, ' ') : cleaned).trim();
+}
+
+function parseContentSegments(rawContent, { measureWidth = true } = {}) {
+  const raw = String(rawContent ?? '');
+  const src = raw.includes('\r') ? raw.replace(CRLF_RE, '\n') : raw;
   const lines = src.split('\n');
   const segments = [];
   let proseLines = [];
@@ -1287,24 +1399,27 @@ function parseContentSegments(rawContent) {
       proseLines.push(line);
       continue;
     }
-    if (!fence) {
-      if (HR_LINE_RE.test(trimmed)) {
+    if (!fence && trimmed) {
+      const firstCode = trimmed.charCodeAt(0);
+      if ((firstCode === 45 || firstCode === 42 || firstCode === 95) && HR_LINE_RE.test(trimmed)) {
         flushProse();
         if (segments.length > 0 && segments.at(-1).type !== 'hr') {
           segments.push({ type: 'hr' });
         }
         continue;
       }
-      const headingMatch = HEADING_LINE_RE.exec(trimmed);
-      if (headingMatch) {
-        const headingText = cleanHeadingContent(headingMatch[1]);
-        if (headingText) {
-          flushProse();
-          segments.push({ type: 'heading', text: headingText });
-          continue;
+      if (firstCode === 35) {
+        const headingMatch = HEADING_LINE_RE.exec(trimmed);
+        if (headingMatch) {
+          const headingText = cleanHeadingContent(headingMatch[1]);
+          if (headingText) {
+            flushProse();
+            segments.push({ type: 'heading', text: headingText });
+            continue;
+          }
         }
       }
-      if (trimmed.startsWith('![')) {
+      if (firstCode === 33 && trimmed.startsWith('![')) {
         const imgMatch = STANDALONE_IMAGE_LINE_RE.exec(trimmed);
         if (imgMatch && FEISHU_IMG_KEY_RE.test(imgMatch[2].trim())) {
           flushProse();
@@ -1328,38 +1443,33 @@ function parseContentSegments(rawContent) {
   }
   flushProse();
 
-  if (!hasCodeFence) {
+  if (measureWidth && !hasCodeFence) {
     for (const seg of segments) {
-      if (seg.type !== 'markdown') continue;
+      if (seg.type !== 'markdown' || !PRE_TAG_HINT_RE.test(seg.text)) continue;
       // Only treat `<pre>...</pre>` outside inline code spans as a code block.
       const proseOnly = seg.text
         .split('\n')
-        .map((l) => splitInlineCode(l).filter((_p, idx) => idx % 2 === 0).join(' '))
+        .map((l) => (!l.includes('`') ? l : splitInlineCode(l).filter((_p, idx) => idx % 2 === 0).join(' ')))
         .join('\n');
-      if (/<pre(?:\s[^>]*)?>[\s\S]*?<\/pre>/i.test(proseOnly)) {
+      if (PRE_BLOCK_RE.test(proseOnly)) {
         hasCodeFence = true;
         break;
       }
     }
   }
 
+  let displayWidth = 0;
   const alreadyWide = hasCodeFence || hasMarkdownTable || hasImage || nonEmptyLines >= AUTO_DEFAULT_NON_EMPTY_LINES;
-  const plainForWidth = alreadyWide
-    ? ''
-    : src
+  if (measureWidth && !alreadyWide) {
+    const plainForWidth = src
       .replace(CONTROL_PICTURES_RE, '')
       .split('\n')
-      .map((line) => stripInlineMarkdownForWidth(
-        splitInlineCode(line.replace(/^#{1,6}\s+/, ''))
-          .map((part, idx) => (idx % 2 === 1
-            ? part
-            : part.replace(MD_LINK_OR_IMG_RE, '$1').replace(BARE_URL_RE, '').replace(HTML_TAG_RE, '')))
-          .join(''),
-      ))
+      .map(stripAutoWidthLine)
       .join(' ')
-      .replace(/\s+/g, ' ')
+      .replace(MULTI_WS_RE, ' ')
       .trim();
-  const displayWidth = alreadyWide ? 0 : measureDisplayWidth(plainForWidth, AUTO_DEFAULT_DISPLAY_WIDTH);
+    displayWidth = measureDisplayWidth(plainForWidth, AUTO_DEFAULT_DISPLAY_WIDTH);
+  }
   return { segments, hasCodeFence, hasMarkdownTable, hasImage, nonEmptyLines, displayWidth };
 }
 
@@ -1376,18 +1486,15 @@ export function resolveStructuredCardLayout({
 } = {}) {
   let resolvedWidth = widthMode;
   if (resolvedWidth === undefined) {
-    if (!hasSkin) {
+    if (!hasSkin || tableColCount > 0 || detailsCount > 0 || fieldsCount >= AUTO_DEFAULT_MIN_FIELDS) {
       resolvedWidth = 'default';
     } else {
       const info = _parsedContent ?? parseContentSegments(content);
-      const needsWide = tableColCount > 0
-        || info.hasMarkdownTable
+      const needsWide = info.hasMarkdownTable
         || info.hasImage
         || info.hasCodeFence
         || info.displayWidth > AUTO_DEFAULT_DISPLAY_WIDTH
-        || info.nonEmptyLines >= AUTO_DEFAULT_NON_EMPTY_LINES
-        || detailsCount > 0
-        || fieldsCount >= AUTO_DEFAULT_MIN_FIELDS;
+        || info.nonEmptyLines >= AUTO_DEFAULT_NON_EMPTY_LINES;
       resolvedWidth = needsWide ? 'default' : skinDefaultWidthMode;
     }
   }
@@ -1454,8 +1561,11 @@ function padVerticalElements(items, { firstTop = '6px', bottomPad = '13px', spac
   });
 }
 
-/** Compile declarative semantic fields into a normalized, style-consistent Feishu Card JSON 2.0. */
-export function buildStructuredCard({
+/**
+ * Stage 1 · Validate, parse, and sanitize all skin-independent card parts ONCE so callers
+ * can run `assertCardDensity` and emit plain + skinned cards without re-parsing Markdown/tables/details.
+ */
+export function prepareStructuredCard({
   content = '',
   title = '',
   subtitle = '',
@@ -1466,31 +1576,28 @@ export function buildStructuredCard({
   details,
   footer = '',
   widthMode,
-  skin = null,
-} = {}) {
+} = {}, { allowAutoWidth = true } = {}) {
   if (widthMode !== undefined && !VALID_WIDTH_MODES.has(widthMode)) {
     throw validationError(`无效的 widthMode: "${widthMode}"（仅支持 default / compact，已禁用全宽 fill）`, 'invalid_param');
   }
   const header = buildHeader({ title, subtitle, tone, tags });
-  const parsedContent = parseContentSegments(typeof content === 'string' ? content : '');
   const rawTableColCount = Array.isArray(table?.columns) ? table.columns.length : 0;
   const fieldsCount = Array.isArray(fields) ? fields.length : 0;
   const detailsCount = Array.isArray(details) ? details.length : 0;
-  const activeSkin = resolveActiveSkin(skin);
-  const layout = resolveStructuredCardLayout({
-    widthMode,
-    tableColCount: rawTableColCount,
-    fieldsCount,
-    detailsCount,
-    hasSkin: Boolean(activeSkin),
-    skinDefaultWidthMode: activeSkin?.defaultWidthMode ?? 'compact',
-    _parsedContent: parsedContent,
+  const needsMeasure = allowAutoWidth
+    && widthMode === undefined
+    && rawTableColCount === 0
+    && detailsCount === 0
+    && fieldsCount < AUTO_DEFAULT_MIN_FIELDS;
+  const parsedContent = parseContentSegments(typeof content === 'string' ? content : '', {
+    measureWidth: needsMeasure,
   });
+  // Tables always resolve to `default` under auto width (both plain and skinned), so `widthMode ?? 'default'` is invariant.
+  const tableWidthMode = widthMode ?? 'default';
+
   // Split content into optional intro elements (before any `#`/`##` heading) and ordered
   // Level-1 sections so overview `fields` sit above sections and `details[].section` panels
   // nest directly under their owning Level-1 section with explicit `hr` section dividers.
-  const sectionHeadingColor = resolveHeadingColor({ tone, activeSkin });
-  const sectionHeadingSize = header ? 'heading-4' : 'heading-3';
   const introElements = [];
   const sections = [];
   let currentSection = null;
@@ -1503,10 +1610,10 @@ export function buildStructuredCard({
     if (seg.type === 'hr') {
       pushBodyEl({ tag: 'hr' });
     } else if (seg.type === 'heading') {
-      currentSection = { heading: seg.text, elements: [] };
+      currentSection = { heading: seg.text, elements: [], detailPanels: [] };
       sections.push(currentSection);
     } else if (seg.type === 'table') {
-      pushBodyEl(buildTableElement(seg.table, { widthMode: layout.widthMode }).element);
+      pushBodyEl(buildTableElement(seg.table, { widthMode: tableWidthMode }).element);
     } else if (seg.type === 'image') {
       pushBodyEl(createCardImage(seg.imgKey, { alt: seg.alt, cornerRadius: '6px', preview: true }));
       if (seg.alt) {
@@ -1522,19 +1629,60 @@ export function buildStructuredCard({
     while (sec.elements.at(-1)?.tag === 'hr') sec.elements.pop();
   }
 
-  const builtTable = table !== undefined ? buildTableElement(table, { widthMode: layout.widthMode }) : null;
-  const fieldRows = fields !== undefined
-    ? buildFieldRows(fields, { fieldBgToken: activeSkin?.fieldBg ? 'cus-skin-field-bg' : 'grey' })
-    : [];
+  const builtTable = table !== undefined ? buildTableElement(table, { widthMode: tableWidthMode }) : null;
+  const normalizedFields = fields !== undefined ? normalizeFieldItems(fields) : [];
   const detailEntries = details !== undefined ? buildDetailPanels(details) : [];
   const cleanFooter = sanitizeRichMarkdown(String(footer ?? ''));
+  const footerMarkdown = cleanFooter ? formatFooterMarkdown(cleanFooter) : '';
 
-  const hasContent = introElements.length > 0 || sections.length > 0;
-  if (!hasContent && fieldRows.length === 0 && !builtTable) {
+  if (introElements.length === 0 && sections.length === 0 && normalizedFields.length === 0 && !builtTable) {
     throw validationError('发送卡片至少需要提供 content、fields 或 table 之一', 'missing_param');
   }
 
-  const inlineHeaderItems = activeSkin && header ? buildInlineSkinHeader(header) : [];
+  const trailingDetailPanels = [];
+  if (sections.length > 0) {
+    for (const entry of detailEntries) {
+      const idx = matchDetailSectionIndex(entry.section, sections);
+      if (idx >= 0) sections[idx].detailPanels.push(entry.panel);
+      else trailingDetailPanels.push(entry.panel);
+    }
+  } else {
+    for (const entry of detailEntries) trailingDetailPanels.push(entry.panel);
+  }
+
+  return {
+    widthMode,
+    tone,
+    header,
+    parsedContent,
+    rawTableColCount,
+    fieldsCount,
+    detailsCount,
+    introElements,
+    sections,
+    builtTable,
+    normalizedFields,
+    trailingDetailPanels,
+    footerMarkdown,
+  };
+}
+
+/** Stage 2 · Assemble a prepared card descriptor into a plain or skinned Card JSON 2.0 (immutable over `prepared`). */
+export function finalizeStructuredCard(prepared, { skin = null, activeSkin = resolveActiveSkin(skin) } = {}) {
+  const layout = resolveStructuredCardLayout({
+    widthMode: prepared.widthMode,
+    tableColCount: prepared.rawTableColCount,
+    fieldsCount: prepared.fieldsCount,
+    detailsCount: prepared.detailsCount,
+    hasSkin: Boolean(activeSkin),
+    skinDefaultWidthMode: activeSkin?.defaultWidthMode ?? 'compact',
+    _parsedContent: prepared.parsedContent,
+  });
+
+  const sectionHeadingColor = resolveHeadingColor({ tone: prepared.tone, activeSkin });
+  const sectionHeadingSize = prepared.header ? 'heading-4' : 'heading-3';
+  const fieldRows = renderFieldRows(prepared.normalizedFields, activeSkin?.fieldBg ? 'cus-skin-field-bg' : 'grey');
+
   const elements = [];
   const appendSection = (items, { divider = false } = {}) => {
     if (!items.length) return;
@@ -1544,18 +1692,10 @@ export function buildStructuredCard({
     elements.push(...items);
   };
 
-  if (sections.length > 0) {
-    const sectionDetails = sections.map(() => []);
-    const trailingDetailPanels = [];
-    for (const entry of detailEntries) {
-      const idx = matchDetailSectionIndex(entry.section, sections);
-      if (idx >= 0) sectionDetails[idx].push(entry.panel);
-      else trailingDetailPanels.push(entry.panel);
-    }
-
-    appendSection(introElements);
-    appendSection(fieldRows);
-    sections.forEach((sec, idx) => {
+  appendSection(prepared.introElements);
+  appendSection(fieldRows);
+  if (prepared.sections.length > 0) {
+    for (const sec of prepared.sections) {
       appendSection([
         {
           tag: 'markdown',
@@ -1563,23 +1703,21 @@ export function buildStructuredCard({
           text_size: sectionHeadingSize,
         },
         ...sec.elements,
-        ...sectionDetails[idx],
+        ...sec.detailPanels,
       ], { divider: true });
-    });
-    if (builtTable) appendSection([builtTable.element], { divider: true });
-    appendSection(trailingDetailPanels, { divider: true });
-  } else {
-    appendSection(introElements);
-    appendSection(fieldRows);
-    if (builtTable) appendSection([builtTable.element]);
-    appendSection(detailEntries.map((e) => e.panel), { divider: true });
+    }
+    if (prepared.builtTable) appendSection([prepared.builtTable.element], { divider: true });
+  } else if (prepared.builtTable) {
+    appendSection([prepared.builtTable.element]);
   }
+  appendSection(prepared.trailingDetailPanels, { divider: true });
 
-  if (cleanFooter) {
-    appendSection([{ tag: 'markdown', content: formatFooterMarkdown(cleanFooter), text_size: 'notation' }], { divider: true });
+  if (prepared.footerMarkdown) {
+    appendSection([{ tag: 'markdown', content: prepared.footerMarkdown, text_size: 'notation' }], { divider: true });
   }
 
   if (activeSkin) {
+    const inlineHeaderItems = prepared.header ? buildInlineSkinHeader(prepared.header) : [];
     const bannerImg = createCardImage(activeSkin.bannerImageKey, { transparent: true });
     const allBodyItems = [...inlineHeaderItems, ...elements];
     const styleColors = {
@@ -1593,7 +1731,7 @@ export function buildStructuredCard({
       { tag: 'hr', margin: '0px' },
       ...padVerticalElements(allBodyItems, { firstTop: '12px', bottomPad: '14px', spacing: '8px' }),
     ];
-    const cardObj = {
+    return assertCardByteSize({
       schema: '2.0',
       config: {
         update_multi: true,
@@ -1606,21 +1744,26 @@ export function buildStructuredCard({
         vertical_spacing: '0px',
         elements: bodyElements,
       },
-    };
-    return assertCardByteSize(cardObj);
+    });
   }
 
-  const cardObj = {
+  return assertCardByteSize({
     schema: '2.0',
     config: { update_multi: true, width_mode: layout.widthMode },
-    ...(header ? { header } : {}),
+    ...(prepared.header ? { header: prepared.header } : {}),
     body: {
       padding: CARD_PADDING,
       direction: 'vertical',
       vertical_spacing: '8px',
       elements,
     },
-  };
-  return assertCardByteSize(cardObj);
+  });
+}
+
+/** Compile declarative semantic fields into a normalized, style-consistent Feishu Card JSON 2.0. */
+export function buildStructuredCard({ skin = null, ...input } = {}) {
+  const activeSkin = resolveActiveSkin(skin);
+  const prepared = prepareStructuredCard(input, { allowAutoWidth: Boolean(activeSkin) });
+  return finalizeStructuredCard(prepared, { activeSkin });
 }
 

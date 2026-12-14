@@ -1461,6 +1461,7 @@ export class UserAvatarPoller {
 
       let addedPending = [];
       const newSelfIds = [];
+      let liveSelfSet = null;
       let suspendedByOwner = false;
       const ownerSuspendReason = AVATAR_SUSPEND_REASONS.OWNER_TAKEOVER;
       let suspendedAtMs = null;
@@ -1475,7 +1476,11 @@ export class UserAvatarPoller {
         const createMs = parseCreateTimeMs(msg?.create_time);
         if (createMs && createMs < effectiveFloor) continue;
         if (this.#dispatcher.isSelfMessage?.(target.chatId, msgId)) {
-          if (!live?.selfIds?.includes(msgId)) newSelfIds.push(msgId);
+          if (!liveSelfSet) liveSelfSet = new Set(live?.selfIds ?? []);
+          if (!liveSelfSet.has(msgId)) {
+            liveSelfSet.add(msgId);
+            newSelfIds.push(msgId);
+          }
           continue;
         }
         if (seenSet.has(msgId)) continue;

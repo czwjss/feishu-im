@@ -6,19 +6,22 @@
  * and image validation stay consistent in one place.
  */
 
+const NORMALIZE_MENTION_RE = /<at\s+(?:id|open_id|user_id)=["']?([^"'\s/>]+)["']?\s*>/gi;
+const SANITIZE_CARD_IMG_RE = /!\[([^\]]*)\]\(([^)]+)\)/g;
+const FEISHU_IMG_KEY_RE = /^img_[A-Za-z0-9_-]+$/;
+
 export function normalizeMentions(text) {
   if (typeof text !== 'string') return '';
-  return text.replace(
-    /<at\s+(?:id|open_id|user_id)=["']?([^"'\s/>]+)["']?\s*>/gi,
-    '<at user_id="$1">',
-  );
+  if (!text.includes('<')) return text;
+  return text.replace(NORMALIZE_MENTION_RE, '<at user_id="$1">');
 }
 
 export function sanitizeCardMarkdown(md) {
   if (typeof md !== 'string') return '';
-  return md.replace(/!\[([^\]]*)\]\(([^)]+)\)/g, (full, alt, target) => {
+  if (!md.includes('![')) return md;
+  return md.replace(SANITIZE_CARD_IMG_RE, (full, alt, target) => {
     const cleanTarget = String(target).trim();
-    if (/^img_[A-Za-z0-9_-]+$/.test(cleanTarget)) return full;
+    if (FEISHU_IMG_KEY_RE.test(cleanTarget)) return full;
     return alt ? `[图片: ${alt}]` : '[图片]';
   });
 }
