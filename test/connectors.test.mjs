@@ -1392,8 +1392,25 @@ test('HarnessAdapter: extended session/workspace/catalog helpers and removeQueue
   assert.equal(invoked.some((r) => r.namespace === 'session' && r.method === 'state'), true);
   assert.equal(invoked.some((r) => r.namespace === 'workspace' && r.method === 'archiveSession' && r.args.request.stopActivity === true), true);
   assert.equal(invoked.some((r) => r.namespace === 'workspace' && r.method === 'unarchiveSession'), true);
-  assert.equal(invoked.some((r) => r.namespace === 'session' && r.method === 'modelCatalog'), true);
+  assert.equal(invoked.some((r) => r.namespace === 'models' && r.method === 'catalog'), true);
   assert.equal(invoked.some((r) => r.namespace === 'permissionPresets' && r.method === 'catalog'), true);
+
+  // DSH 0.2.x compatibility: fall back to `session/modelCatalog` when `models/catalog` is unavailable
+  const legacyInvoked = [];
+  const legacyHarness = new HarnessAdapter({
+    typertGateway: {
+      invoke: async (req) => {
+        legacyInvoked.push(`${req.namespace}/${req.method}`);
+        if (req.namespace === 'models' && req.method === 'catalog') {
+          throw Object.assign(new Error('unknown method models/catalog'), { code: 'gateway/method-unavailable' });
+        }
+        return { groups: [{ id: 'custom', name: 'Custom', models: [{ id: 'm1', name: 'M1' }] }] };
+      },
+    },
+  });
+  const legacyCatalog = await legacyHarness.getModelCatalog();
+  assert.deepEqual(legacyInvoked, ['models/catalog', 'session/modelCatalog']);
+  assert.equal(legacyCatalog.groups[0].id, 'custom');
 
   assert.equal(await harness.removeQueuedPrompts('sess_cold'), 0);
   const removed = await harness.removeQueuedPrompts('sess_init_1');

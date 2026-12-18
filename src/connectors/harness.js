@@ -3,6 +3,14 @@
  */
 import { randomUUID } from 'node:crypto';
 
+const MISSING_ENDPOINT_CODES = new Set([
+  'gateway/method-unavailable',
+  'gateway/service-unavailable',
+  'gateway/definition-unavailable',
+  'gateway/lookup-not-found',
+  'gateway/invocation-unavailable',
+]);
+
 function wrapGatewayError(err) {
   const val = err?.failure ?? (err?.isDSHRemoteError === true ? err : undefined);
   if (val && typeof val === 'object' && typeof val.code === 'string') {
@@ -233,7 +241,15 @@ export class HarnessAdapter {
   }
 
   async modelCatalog() {
-    return this.invoke('session', 'modelCatalog', {});
+    try {
+      return await this.invoke('models', 'catalog', {});
+    } catch (err) {
+      // DSH 0.2.x exposed `session/modelCatalog` before it moved to `models/catalog` in DSH 0.3.0.
+      if (MISSING_ENDPOINT_CODES.has(String(err?.code ?? ''))) {
+        return this.invoke('session', 'modelCatalog', {});
+      }
+      throw err;
+    }
   }
 
   async getModelCatalog() {
