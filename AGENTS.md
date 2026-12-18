@@ -34,6 +34,13 @@ DeepSeek Harness（DSH）飞书插件（npm `@czwjss/feishu-im`，Node ≥ 22，
 9. 不做全量群成员 6 小时本地缓存
 10. 不做定时 `status.json` 写盘、自造日志轮转与纯文本正则审批
 
+## 协作与交付约定
+
+- **分支与发版**：云端会话改动默认切特性分支并提 PR，不直推 `main`；未获明确指令不主动 `commit` / `push` / 发版（发版统一走 `npm version patch && git push origin main --follow-tags` 由 GitHub Actions 发布 npm）。
+- **克制范围**：做优化或重构时严格保持原有能力与对外契约不变，**禁止擅自新增未要求的功能、配置项或冗余防御逻辑**。
+- **构建与验证**：改动 `client/` 必跑 `pnpm run build:client`；代码交付前必跑 `pnpm test` 全量通过并如实汇报结果，不得削弱既有断言。
+- **DSH 契约核对**：云端环境无本机 DSH，排查 DSH 宿主升级兼容时可在 `/tmp` 临时拉取 `@deepseek-ai/dsh` 核对接口，切勿凭空猜测；不向仓库写入任何密钥或 Token。
+
 ## 演进边界与常用命令
 
 - 当前版本聚焦**单应用双身份**；多应用实例支持留待后续独立演进。
