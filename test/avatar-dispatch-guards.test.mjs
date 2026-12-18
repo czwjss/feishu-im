@@ -1244,6 +1244,15 @@ test('dispatcher: live DSH @deepseek-ai/dsh-system-prompt integration (when DSH 
       title: '发布群 {{release_tag}}',
       sessionId: 'sess_av_dsh_live',
     }));
+    // DSH 0.3.0 起 SystemPrompt 在 [Service.init] 里向 sessionProjections 注册准入记录，
+    // 缺失该服务时插件停在 pending、ctx.systemPrompt 为 undefined。真实宿主由
+    // @deepseek-ai/dsh-session-projection 提供，这里给一个最小实现。
+    ctx.provide('sessionProjections', {
+      register: async () => ({
+        stateOf: () => ({ sections: [], needsRebuild: true, complete: false }),
+        dispose() {},
+      }),
+    });
     ctx.plugin(SystemPrompt, { includeHarnessIdentity: true, includeRuntimeContext: true });
     await new Promise((r) => setTimeout(r, 20));
 
