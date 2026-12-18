@@ -64,11 +64,14 @@
     "url": "https://github.com/czwjss/feishu-im/issues"
   },
   "keywords": [
+    "dsh-plugin",
+    "deepseek-harness",
     "deepseek",
     "harness",
     "dsh",
     "feishu",
     "lark",
+    "飞书",
     "im",
     "skills",
     "plugin"
