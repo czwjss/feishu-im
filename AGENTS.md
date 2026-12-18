@@ -1,76 +1,45 @@
 # feishu-im 开发指南
 
-DeepSeek Harness（DSH）新一代飞书插件（npm `@czwjss/feishu-im`）。完整交互式架构设计文档见 [docs/architecture-design.html](./docs/architecture-design.html)（历史归档 · v2.1，当前分身全景图见 [docs/avatar-workflow.html](./docs/avatar-workflow.html)）。
+DeepSeek Harness（DSH）飞书插件（npm `@czwjss/feishu-im`，Node ≥ 22，ESM）。
 
-## 四层架构与共享原语
+## 四层架构
 
-1. **Layer 1 · 技能层（`skills/` + `src/skills/provider.js`）**
-   - 接入 DSH 原生 `ctx.skills`，仅注册内置 provider `feishu-im:bundled`（`rank=600`），随包提供 3 个按工作流划分的高内聚技能（`feishu-im-reply`、`feishu-docs`、`feishu-workspace-ops`，含 `references/` 深度手册；已移除 `card-2.0.md`，不含自定义技能目录或 `fs.watch` 监听）。其中 `feishu-im-reply` 采用坦荡自然的个人助理设定（名字动态取自 Path A `<session>` 中的 `assistant: <botName>`，缺失时回退「主人的助理」），按「身份边界与受众隔离 / 分身自动回合：正向引导 / 禁令 / Card 2.0 量化硬上限与三档选型 / 其他发送约定」组织。
-   - 严禁向无关 DSH 会话常驻注入全局 System Prompt：仅向 `feishu-control` preset 会话注入控制面人设（`feishu-im:control-persona`，`order: 10`，返回 `CONTROL_PERSONA_PROMPT`）；仅向分身会话注入简洁防衰减系统规则段落（`feishu-im:avatar-rules`，`systemPrompt.section`，`order: 9500`，`interpolate: false`，冷启动/恢复/压缩均不衰减，非分身会话返回 `''` 零污染）；来源头（`feishu-im:source`，`order: 120`）**仅**针对分身会话调用 `avatar.dispatcher.contextForSession(session)`——自动回合（Path A）输出 `<session>`（`chat` / `owner`，配置 `botName` 时附 `assistant: <botName>`）、`<delivery>` 与固定 `prioritySkills: ['feishu-im-reply']`，手动回合（Path B）仅输出最小 `<session>`（`chat` / `owner`）锚点；`index.js` 挂载 `agent/inbox/claimed` 在 Step 1 `systemPrompt.assemble()` 前即时更新 `#manualTurns` / `#activeRequestBySession`（`user/message` 保持幂等兜底），消除首步 Path A/B 误判与冗余 `<feishu_context>` 翻转（遥控通道切入会话后直接使用目标会话原生上下文，零额外技能或 `<feishu_context>` 注入；入站引用消息直接作为内联 Markdown 引用拼入用户消息正文，Web 与飞书所见一致）。
-2. **Layer 2 · 工具层（`src/tools/`）**
-   - **4 个全局业务域工具**：`feishu_contact`（5 action）、`feishu_docs`（17 action）、`feishu_im`（12 action，含 `handover`）、`feishu_api`（全 21 域 OpenAPI 通用入口）：
-     - 禁止复制 Bot/User 镜像工具，统一通过 `identity` 参数控制身份且 **`identity="auto"` 严格默认走个人身份 `'user'`（UAT），零静默回落 `'bot'`**（未授权时立即抛出 `FeishuError('auth', 'user_not_authorized', ...)` 并附可操作提示）：
-       - `feishu_contact`（5 action）与 `feishu_docs`（17 action）**仅支持 UAT 个人身份**（`identity` 枚举收敛为 `['auto', 'user']`，默认 `'auto'`，传入 `'bot'` 确定性拒绝并返回 `user_identity_required`），与 Bot 最小 9 项租户权限保持一致。
-       - `feishu_im`（12 action，含 `handover`）与 `feishu_api`（全 21 域）保留 `identity?: 'auto' | 'bot' | 'user'`；显式 `identity="bot"` 下 `feishu_im(action="send")` 未指定目标时默认发往唯一管理员私信（`resolveAdminOpenId()`，未设置则抛 `missing_target`）；`feishu_im(action="handover")` 通过 `adminNotifier.sendHandoverCard` 向管理员私信发送带「按建议回复 / 切入会话 / 挂起接管 / 关闭」按钮的交互式 Card 2.0 转交卡（`{botName} · 分身转交`，在分身会话内默认绑定当前 `chatId` 并受 `executeWithAvatarOutboundGuard` 护栏约束）。已移除 `autoGrantOwnerDrivePerm`（云文档 `create`/`upload` 不再自动赋权或返回 `autoGranted`）。
-     - 在工具层按当前会话权限（`read-only`）统一拦截写操作；`identity="user"` 发信的 `selfSend` 追踪统一跨全会话生效（Path A 分身自动回合、Path B 分身手动回合、Path C 普通业务会话均走 `#withOutboundLocks` + `beginSelfSend`/`releaseSelfSend` + `recordSelfMessage`，分身全局关闭时跳过额外 `openId -> chatId` 查询）；分身自动回合的出站与写操作统一接入 `guardAvatarOutbound` / `runWithAvatarOutboundGuard` 护栏（`feishu_im` 媒体上传前预检、覆盖 `user`/`bot` 转交卡与 `react`/`unreact`/`recall`、按 `chatId` 字典序串行化、`feishu_api` 对 `feishu_im` 已覆盖消息写路径返回 `use_feishu_im` 并对其余写消息路径接入护栏与跨会话自发追踪，挂起态下无论是否 `read-only` 均通过 `guardAvatarOutbound({ preflight: false })` 拦截 `feishu_docs` 本地下载及 `feishu_docs`/`feishu_api` 非 IM 写操作）。
-     - 通过 `when: (ctx) => Boolean(core.configStore.app) && !checkControl(ctx?.agent)` 动态注册，并配运行时 `beforeExecute` 守卫（`tool_not_available_in_control_session`），在 `feishu-control` 会话中完全隐藏。
-   - **1 个独占预设作用域控制面工具 `feishu_control`（`src/tools/control.js`）**：
-     - 提供 **27 个 action**（7 个只读 `isConcurrencySafe: true` + 20 个写操作 `isConcurrencySafe: false` 接入 `assertWriteAllowed`，含 `session_list(includeBlank)` 与 `bridge_config` 的 `controlWorkspace`/`clearControlWorkspace`/`controlTitle`/`clearControlTitle`/`rebuildControl`；已移除 `skill_list`/`skill_bind` 及 `controlModel`/`clearControlModel`/`controlReasoningEffort`/`clearControlReasoningEffort`），通过 `when: (ctx) => checkControl(ctx?.agent)` **仅在 `feishu-control` preset 会话中暴露**（未接入应用前在 Web 总控会话亦可用），配运行时 `control_preset_required` 守卫，**永远不对分身会话暴露**（`isControlAgent` 遇分身会话恒返回 `false`）。
-     - `index.js` 监听 `ctx.on('agent/created', ...)`（兼容 `{ agent }` 载荷），对 `feishu-control` agent 调用 `agent.ctx.tools.restrict({ allow: ['feishu_control'] })`，彻底隔离宿主全局工具与第三方工具。
-     - 复用 Layer 4 共享 `createControlService`，**严格排除** `app clear`、`appSecret`、`app.register`、`user revoke` 与 `user.auth`（此类高危操作仅限桌面端已鉴权中控台）；拒绝将 `feishu-control` 设为业务/分身 preset（`reserved_preset`）、拦截向总控会话递归发送 `prompt`（`self_prompt_blocked`）与归档总控会话；委托派发统一携带 `requestId: feishu-bridge-ctrl-<uuid>`。
-   - 遵循 **DSH `0.2.2+` 工具输出契约**（`src/tools/contract.js`）：所有工具通过 `defineFeishuTool()` 声明 `output: { schema, render }`，经 `renderToolResult()` 剥离 `undefined` / `BigInt` 返回无损 JSON 对象，再由 `output.render` 投影为文本或 `{ type: 'image', attachment }`。
-   - 错误统一结构化分类并按责任人分流（`99991672` 输出 `/page/launcher` 一键深链，`99991679` 引导增量 Device Flow，`429` 读取 `x-ogw-ratelimit-reset`，`user_not_authorized` 引导完成个人扫码授权）。
-3. **Layer 3 · 统一内核与双通道对接（`src/core/` + `src/connectors/`）**
-   - **共享原语（遥控桥接与分身共同复用）**：
-     - `src/core/message-codec.js` + `src/core/card-builder.js`：统一 @ 提及归一化、Card 2.0 Markdown 清理（代码 span 保护，规范 `<br>` / `<pre>` / `<code>` / `<b>` / `<i>` / `<s>` / `<del>` / `<u>` / `<a href>` / `<font color>` / HTML 包装标签并剥离 Unicode Control Pictures `[\u2400-\u243F]`）、声明式语义 Card 2.0 编译器（`buildStructuredCard`：`content`/`title`/`subtitle`/`tone`/`tags`/`fields`/`table`/`details`/`footer`/`widthMode`，2 列等权灰底分栏含 `notation` 灰标签 + `normal` 值、有皮内联标题无色点（`heading-3` 深黑加粗，与彩色章节拉开层级）、树形两级章节体系（正文 `#`/`##` 一级章节渲染为大字加粗彩色标题 `heading-3`/`heading-4` 且章节间自动插 `hr` 分隔线，多章节时 `fields` 自动上移作总览区，二级章节 `details` 支持 `section` 字段直接挂入所属一级章节下方、省略则兜底置于底部并加分隔线）、`table` 灰底单行表头 `background_style: 'grey'` + `row_height: 'low'` + 自然列宽超预算保宽横向滚动、全局禁用 `fill`、`parseContentSegments` 裸 URL 不虚增宽度、30 KB UTF-8 预检；`feishu_im(action="send", format="card")` 发送/上传前统一执行 `assertCardDensity` 全局硬密度护栏 `card_too_dense`——主屏 `content` ≤220 字/宽 440、单段正文 ≤90 字/宽 180、表格单格 ≤30 字/宽 60、`footer` 单行 ≤50 字/宽 100、`content`/`footer` 禁 >30 字符裸 URL、`details` 不计入主屏上限，无绕过参数，排除 `handover` 与机器人菜单卡；`feishu_im.send` 全量移除 `format="text"`、原始 `card` JSON 参数与静默 `post` 降级）、图片格式嗅探、流读取、CardKit 2.0 `json_card` 解包（含导出 `extractInteractiveCardText` / `stripCardImagePlaceholders` 与 `table`/`subtitle`/`div.extra` 提取、`fileKey` 返回）及引用消息自动拉取格式化（`fetchQuotedMessageSummary`）。
-     - `src/connectors/worker-session.js`：统一 5 旋钮 Worker 配置归一化、独立优先级合并（遥控通道仅继承 `bridge`，分身仅继承 `avatar.worker`，**互不回退**）与 DSH Session 装配（`workspace / model / reasoningEffort / permissionPreset / agentPreset`），并在加载期与 `provisionWorkerSession(..., { allowControlPreset = false })` 拦截保留预设 `feishu-control`。
-     - `src/connectors/turn-stream.js`：`TurnStreamManager` 基于 `requestId` 关联准入（`enqueue` / `admit` / `admitMirror` / `markUnbound`），防止中途 `/切换` 切换焦点时既有未镜像 Web 回合劫持排队桥接回合，维护多 step `\n\n` 分隔、`assistant/message` 兜底及取消清理。
-   - **`src/core/`（`config.json` v2 + 单管理员 + 最小化租户权限）**：
-     - `CONFIG_VERSION = 2` 彻底拆分为 2 个独立区块：`app`（`{ appId, brand, secretRef, botName, botOpenId, adminOpenId, connectedAt }`）与 `bridge`（`{ enabled, busyMode, reactionEnabled, reactionEmoji, workspace, model, reasoningEffort, agentPreset, permissionPreset, controlWorkspace, controlTitle }`）；历史 `config.json` 中遗留的 `boundSkills`、`controlModel`、`controlReasoningEffort` 在加载时静默忽略。
-     - 单管理员解析 `resolveAdmin()` / `resolveAdminOpenId()`：已授权 `user_auth` 优先，其次手动回退 `app.adminOpenId`，否则 `none`；扫码注册自动从 `user_info.open_id` 预填 `adminOpenId`（同应用升级权限时保留已有手动值）。
-     - 直接复用 `@larksuiteoapi/node-sdk` 的 `registerApp()`；在线同步官方 `open.feishu.cn/lark-cli/apis/scopes.json`（失败回退 `src/core/scopes-snapshot.json`）。Bot 权限清单严格收敛为 **`BOT_MINIMAL_TENANT_SCOPES`（9 项核心租户权限）+ 1 个事件（`im.message.receive_v1`）+ 1 个回调（`card.action.trigger`）**；已移除冗余 `core`（11 域）与 `min`（6 域）中间预设，应用注册提供 **`quick`（扫码速配 · 平台模板，短二维码）** 与 **`all`（全量 21 域）** + 可选 `includeSendAsUser` 开关，个人身份（UAT）OAuth 授权 **`all`（全量 21 域）** + 可选 `includeSendAsUser`（缺权限走 `99991679` 增量 Device Flow）。
-     - `FeishuCoreClient` 默认身份严格为 `'user'`（无静默回落 `'bot'`）；UAT 刷新加互斥锁、双检且脱离上游 `AbortSignal` 完成落盘。
-   - **遥控桥接通道（`bot-channel.js` + `session-router.js` + `control-preset.js` + `turn-stream.js` + `interactions.js` + `reaction.js`）**：
-     - `control-preset.js`：向 `ctx.agentPresets` 注册零插件独占 `feishu-control` preset（`plugins: []`、`order: 99`，规避外部插件 `baseUrl` 解析风险），导出同步释放器 `registerControlPreset`、`CONTROL_PERSONA_PROMPT` 与非抛错守卫 `isControlAgent`。
-     - `session-router.js`（`BridgeRouter` + `bridge-state.json`）：取代多会话 `bindings.json`，持久化单管理员焦点状态（`adminChatId` / `controlSessionId` / `activeSessionId` / `activeSessionTitle`），提供串行单例 `ensureControlSession`（支持自定义 `controlWorkspace`/`controlTitle` 及 `rebuildControl`，严格按 **显式参数 → `control*` → DSH 默认** 解析，**零回退 `bridge.*` 业务模板**，`agentPreset` 固定 `feishu-control`；已移除 `controlModel`/`controlReasoningEffort`，总控模型与思考强度直接使用 DSH 默认并可在 Web 或 `/会话` 卡片实时切换）、`focusSession` / `focusControl`、`createBusinessSession`（禁止 `feishu-control`，仅合并 `configStore.bridge`）、会话归档焦点自动回退总控、`onStateChange`，以及共享空白会话过滤原语 `extractRawSessionTitle` / `isBlankSession`（`sessionListMetadata.blank === false` 直接视为非空白）/ `filterVisibleSessions`（默认隐藏空白未命名会话，始终保护总控、焦点、分身与运行中会话）。已移除 `contextForSession` 等桥接提示词注入方法。
-     - `bot-channel.js`（`BotConnector`）：基于 SDK 原生 `createLarkChannel({ chatQueue: false, includeRawEvent: true })`（禁用 SDK 串行队列以保证 `/停止` 与 `busyMode: 'steer'` 实时生效），卡片点击通过 `channel.on('cardAction', ...)` 挂载并严格校验 `operator.openId === adminOpenId`。**单管理员 P2P fail-closed 门禁**：未设管理员或 `bridge.enabled === false` 时 `dmMode: 'disabled'`；启用时 `dmMode: 'allowlist'` + `[adminOpenId]`，丢弃全部群聊、机器人及非管理员私聊消息。
-     - 内置中文直通斜杠命令（兼容中文输入法全角 `／`：`/总控`、`/会话 [关键词|全部]`、`/切换 <序号|ID|前缀|总控>`、`/新建 [标题]`、`/停止`、`/分身`，`/状态`、`/设置`、`/模型` 统一打开 `会话管理` 面板；菜单卡片不引用触发消息，已移除旧英文命令与飞书分身文本子命令）：收敛为 **双顶层 Tab + 双对称子视图 Card 2.0 面板**（统一标题 `{botName} · {类型}`，无副标题与冗余成功提示，无单独「刷新」按钮，点击当前高亮 Tab 原地刷新）：
-       - `会话管理`（`/会话`）：顶栏 `[工作区][当前会话名][N 个]` 标签，4 行对齐表单（模型/思考强度/权限档位下拉 + 等宽 `会话控制` 按钮行含 `+ 新建会话`、繁忙模式、处理中表情、非总控 `计划` 与 `回总控`、运行中 `停止`），下方 8 条/页单行交替底色（`blue-50`/`grey-50`）会话列表（不显示会话 ID、工作区紧跟 `<text_tag>`）；子视图 `新建会话`（`/新建` 或 `+ 新建会话`）支持工作区/模型/思考强度/权限/预设配置与内联标题表单创建。
-       - `分身管理`（`/分身`）：4 列 KPI 条、4 列等宽顶部控制行（`+ 添加群聊`、分身开关、私聊开关、立即轮询，有挂起时附 `全部恢复`）、筛选 Tab（`全部`/`群聊`/`私聊`/`已挂起`）、8 条/页单行交替底色列表（完整 `MM/DD HH:mm:ss` 时间标签）；子视图 `添加关注群` 支持搜索、模式选择（`仅@我`/`关键词`/`全量`）与原地添加/移除。
-       - **全部交互式 Card 2.0**（菜单面板及待处理/已处理审批与提问卡片）均附带 `关闭` 按钮（优先 `im.v1.message.delete` 撤回，失败回退紧凑灰卡 `buildClosedCard`），全局仅保留单张活跃菜单卡（`#activeMenuCard`），发新菜单卡自动撤回上一张；`cardAction` 立即返回让 SDK 先回 WS `{ code: 200 }` ACK，按 `messageId` 串行队列延迟 `CARD_PATCH_AFTER_ACK_MS`（200ms）执行 `updateCard`/`delete`，所有按钮/下拉 `value` 前置单调短 nonce `n` 规避 SDK 5 分钟 `seenCache` 去重。焦点会话被删除时，总控会话自动透明重建，业务会话切回总控并通知管理员。
-     - **按发起端分流的焦点会话输出**：飞书侧发起的回合（`feishu-bridge-*`、飞书触发的 `feishu-bridge-ctrl-*`、焦点分身懒启动 `feishu-avatar-*`）在 Web 与飞书**双端输出**并将审批/提问卡片推至飞书；Web 端发起的回合（直接 Web 输入、Web 重试、Web 触发的 `feishu-bridge-ctrl-*`）**仅在 Web 端输出**（零飞书镜像，标记槽位 `unbound` 不劫持排队桥接回合，且不向飞书推审批/提问）；非焦点会话静默抑制，中途切换焦点时旧回合附 `**[title]**` 标题收尾。
-     - **`AdminNotifier` 解耦**（`bot.asAdminNotifier()`）：离线时 `isOnline: false`、`sendCard`/`sendHandoverCard` 返回 `null`；挂起态分身自动回合在检查 `#channel` **之前**即自动拒绝审批与提问（并同步取消已发卡片），其余离线审批/提问平滑交回 `next()` 由桌面端处理；在线时通过 **CardKit 2.0 流式卡片**（30KB 自动翻卡 + 单级纯文本兜底）、3s 同步审批/表单提问卡片（分身来源附带 `切入会话` 与 `挂起并拒绝`/`挂起并取消` 快捷按钮）以及交互式分身转交卡（`#handoverDrafts` 上限 100，支持 `按建议回复` [以 `identity="user"` 发 Card 2.0 并记录自发追踪]、`切入会话`、`挂起接管`）直推管理员私信；表情反馈采用无状态 Per-Turn `try/finally`（`reaction.js`）；入站引用回复自动按 `card_msg_content_type=raw_card_content` 拉取并解包 CardKit 2.0 正文。
-   - **个人分身值守（`avatar-poller.js` + `avatar-service.js` + `avatar-dispatcher.js` + `avatar-store.js`）**：
-     - **与遥控通道完全解耦**：独立 5 旋钮默认 Worker（单聊覆盖 → `avatar.worker`，**零 `app`/`bridge` 回退**；加载期静默剥离、写入期拒绝 `feishu-control`）；自动回合（Path A）在 `<session>` 中动态附 `assistant: <botName>`（缺失回退「主人的助理」）并固定注入 `AVATAR_PRIORITY_SKILLS = ['feishu-im-reply']`，手动回合（Path B）仅注入最小 `chat` / `owner` 锚点。管理 CRUD、手动挂起/恢复锚定、群发现与状态投影独立拆至 `avatar-service.js`。
-     - 轮询器采用精确单调有序前缀早停（无启发式冷热步幅）：`#discoverActiveP2P` 按 `types=p2p&sort_type=ByActiveTimeDesc`、`page_size=50`（最多 5 页）拉取并**先过滤**非 `normal`、机器人/应用私聊、本人自聊（含持久化 `botP2pIds` ≤200 与同名核验）及跨页重复项，**再截断**保持 **Top-20** 人类私聊；关注群（最多 20 个，模式 `mention`/`keyword`/`all`）同步按 `types=group&sort_type=ByActiveTimeDesc`（`page_size=100`，最多 5 页，未命中列表者回退全量拉取）排序。通过后缀最小值判定新进/位次前移会话全量拉取，其余未前移后缀按波次并发探测并在连续 `K = 2` 个会话头部签名未变时立即早停（每 5 分钟全量对账兜底；早停边界早于静默窗口的后缀挂起会话在 `autoResumeExpired` 中免发 `ByCreateTimeDesc` 探测）；采用自适应轮询节拍（60s 内有活动 `5s` → 1–3 分钟 `10s` → 持续静默按 `pollIntervalMs` 上限，默认 `15_000` ms）与 AIMD 动态并发（基础 `4`、范围 `2–8`、连续 2 轮满载 `+1`、命中 `429` 立即 `AbortController` 熔断并减半写入 `#backoffUntil`）；3 页（`3×50=150`）升序补追分页、`#isReplyToOwner` 本轮 `rawItems` 内存 Map 优先命中、原地更新的 3 分钟/100 批 `muteCache`、`JsonStore` 50ms 微批紧凑 JSON 落盘（挂起/恢复与 `botP2pIds` 立即刷盘、`dispose` 执行 `flushSync`）与 `AvatarStore` 惰性 `O(1)` `#sessionToChat` 索引；`preflightChat` 支持并发 Singleflight 合并、派发前 `<500ms` 新鲜跳过与出站前 `ByCreateTimeDesc&page_size=1` 轻量 HEAD 校验（有变化自动回退 `#pollChat`）；冷启动 `#ensureWorkerSession` 与媒体/引用/20 条历史背景并行执行；`FeishuCoreClient` 默认克隆保留拦截器的 HTTP/HTTPS Keep-Alive Agent（`maxSockets: 16`）；`/会话` 卡片复用单次 `workspaceBaseline()` 并为翻页与目录提供短 TTL 缓存（15s / 30s，刷新与变更自动失效）。去重窗口 `AVATAR_MAX_RECENT_IDS = 250` + 同毫秒边界 `cursorIds`（上限 100）；每会话 `withChatLock` + Delta 原子合并防竞态覆盖，`#pollChat` 在 HTTP 返回后重算 `effectiveFloor` 与受管配置校验。
-     - 派发器默认 5s 防抖 / 60s 最大等待（含失败指数退避重试与删除 Session 自动重建），派发时复用 `bridge.reactionEnabled` / `bridge.reactionEmoji`（默认 `Typing`）以 `identity="user"` 为批次最新来信（`batch.at(-1).messageId`）贴处理中表情（异步取消令牌防并发泄漏），并在首次 `recordSelfMessage`、回合终态事件、挂起、`prompt` 失败或 `dispose` 时即时撤销；派发与出站前复用单页 `preflightChat`（`maxPages: 1`）：派发前遇退避/网络异常保留 `pending` 延迟重调度，发信前 `checkSendAllowed` 单次调用 **fail-closed**（`preflight_unavailable`）；保留确定性的短期断层回填——首次新会话 / 归档与 `session/not-found` 重建会话、以及解除挂起后的首次派发，均自动拉取最近 **20 条**消息拼装 `<recent_chat_context>` 只读背景块（排除当前 `pending` 批次、结合内存与落盘 `selfIds` 区分分身代发 `[助理]` 与主人亲发 `[主人]`，以及 `[挂起期间]` 标注，明确不重复回复），并作为后续长期记忆注入的并列装配位。**出站严格工具驱动**（无 `[NO_REPLY]` / `[REPLY]` 魔术字、无 UAT 伪流式卡片状态机）：需要回复时由 Agent 显式调 `feishu_im(action="send", identity="user", ...)`（纯声明式 Card 2.0，`format` 为 `card | image | file`，未传 `idempotencyKey` 时自动生成幂等 `uuid`），需本人确认时调 `feishu_im(action="handover", ...)`，无需回复时不调发信工具即静默结束；自发识别仅依赖确定性的 `message_id`（`#recentSelfIds` 500 会话 LRU + 落盘 `recentIds` / `selfIds` ≤250）与在途标记 `beginSelfSend`（极端断网超时且服务端已送达时安全退化为 `owner_takeover` 挂起，已移除跨文件超时模糊指纹）。
-     - **本人接管显式挂起与静默自动恢复（单会话 `chatId` 粒度）**：轮询或 `preflightChat` 检测到本人亲自发言时（含从未有分身介入的新私聊）**立即以 `owner_takeover` 挂起该会话**（清空未派发 `pending`、彻底停止轮询；挂起原因仅保留 `owner_takeover` 与 `manual`，历史 `avatar-state.json` 遗留的 `owner_initiated` 在加载时自动归一化为 `owner_takeover`，均计入 `suspendedCount` 提醒且挂起态在休眠清理中受保护，未挂起休眠私聊掉出 Top-20 且 >7 天不活跃可清理）。支持可配置的静默自动恢复 `autoResumeAfterMs`（默认 `600_000` 即 10 分钟，`0` 关闭，非零钳位 `[60_000, 86_400_000]`，统一作用于 `owner_takeover` / `manual`）：`pollOnce` 在有序前缀探测之后调用 `autoResumeExpired({ provenQuietBounds })`：位于 `K = 2` 早停边界之后、且边界时间既不晚于已有游标又已满静默窗口的挂起会话免发探测，直接保留原游标恢复；其余按 `ByCreateTimeDesc`（最多 `3×50` 条）回扫至已有游标（网络异常或退避期 fail-safe 保持挂起），若最新任意消息仍在静默窗口内则将 `suspendedAt` 顺延至该时间（保留原 `ownerSpokeAt`/`cursorMs` 起点用于 `[挂起期间]` 标注），确认静默期满后锚定至本人最后一条非撤回/非系统发言之后自动恢复并记录 `pendingContextSync`（存在尾随消息时绕过下一轮 `K = 2` 早停按原触发规则补追）。**不打断**正在运行的回合，仅收敛自动回合副作用：撤销尚未开始的排队 `feishu-avatar-*` 批次（`HarnessAdapter.removeQueuedPrompts`）、拦截出站消息/转交卡/写操作/下载，并通过 `AdminNotifier` 自动拒绝挂起态自动回合的审批与提问（`interactions.js` 同步取消已发卡片）；**仅 `feishu-avatar-*` 视为自动回合**，Web 输入以及通过遥控通道发出的 `feishu-bridge-*` / `feishu-bridge-ctrl-*` 均归入 `#manualTurns` 手动指令（及 `retry` 继承的 `lastTurnWasManual`），挂起态不受拦。挂起/恢复均经 `withChatLock` 串行化并校验 `isChatConfigured`（未受管返回 `not_configured`）；同批接管时不记录排在本人发言之后的尾随他人消息；解除挂起（手动、批量与自动恢复）统一逆序扫描最多 `3×50` 条消息，将 `cursorMs` / `resumedAt` / `cursorIds` 锚定到本人最后一条非撤回/非系统发言之后（无本人新发言且未截断则保留已有游标；超 `3×50` 条未遇本人发言收口至 `oldestMs + 1`；不可达回退本地 `now`），记录 `pendingContextSync`，存在尾随消息时下一轮轮询强制绕过早停按原有触发规则补追。管理与恢复统一收口至 3 视图桌面端中控台（`AvatarView`，`resume_all` 统一恢复全部受管挂起会话）、遥控通道 `/分身` 卡片、交互式审批/提问/转交卡与静默自动恢复（已移除 `client/AvatarSessionControls.jsx` 会话内顶栏胶囊/Dock 横幅与 `index.js` 中的 `/avatar` 命令），经 `GET /api/feishu-im/events` SSE 实时同步中控台。
-4. **Layer 4 · 管理中控台（`src/console/` + `client/`）**
-   - **8 组**资源化聚合 RPC（`console.snapshot`、`app.register`[`quick`/`all` + `includeSendAsUser`]、`app.update`、`app.reconnect`、`app.health`、`user.auth`[`all` + `includeSendAsUser`]、`bridge.manage`[含 `controlWorkspace`/`controlTitle`/`rebuildControl`，已移除 `controlModel`/`controlReasoningEffort`]、`avatar.manage`，已移除旧 `binding.list`/`binding.set` 与 `skill.manage`）+ 共享 **`createControlService`**（31 个方法，供中控台 RPC 与 `feishu_control` 复用，严格排除 `clearApp` / `revokeUserAuth`）。
-   - 双通道惰性订阅 SSE 推送端点（`GET /api/feishu-im/events`，同时广播 `event: avatar` 与 `event: bridge`），由 `client/index.jsx` 内置轻量引用计数惰性总线按需连接（仅在中控台存在活跃订阅时开启，连续 3 次建连前早失败静默降级）。
-   - 3 大视图 JSX 前端（`AccessView`「接入」/ `BotView`「遥控通道」[合并为 2 张卡片：总控中心含管理员回退 ID 与 3 个独立分区——`总控会话`（固定 `feishu-control`，仅配置工作区/标题与立即重建，模型与思考强度跟随 DSH 默认并在 Web 或 `/会话` 实时切换）、`通道交互`、默认折叠的`新建业务会话默认模板`——统一保存 + 会话切换器默认隐藏空白会话] / `AvatarView`「分身」，已移除 `SkillsView` 与 `AvatarSessionControls`，esbuild 打包至 `client.js`），显式保存，不做多路高频轮询对抗草稿。
+1. **Layer 1 · 技能层**（`skills/` + `src/skills/provider.js`）
+   - 仅注册内置 provider `feishu-im:bundled`（`rank=600`），随包提供 `feishu-im-reply`、`feishu-docs`、`feishu-workspace-ops` 3 个按工作流划分的技能及 `references/` 手册。
+   - **严禁向无关 DSH 会话注入全局 System Prompt**：仅 `feishu-control` 会话注入控制面人设；仅分身会话注入防衰减系统规则段落（`feishu-im:avatar-rules`，`order: 9500`）与来源头（`feishu-im:source`，`order: 120`），所有动态段落均设 `interpolate: false`。通过 `agent/inbox/claimed`（`user/message` 兜底）即时区分自动回合与手动回合。
+2. **Layer 2 · 工具层**（`src/tools/`）
+   - **4 个业务工具**（`feishu-control` 会话中自动隐藏并运行时拦截）：
+     - `feishu_contact`（5 action）、`feishu_docs`（17 action）：**仅支持个人身份（UAT）**，传 `identity="bot"` 确定性拒绝（`user_identity_required`）。
+     - `feishu_im`（12 action，含 `handover`）、`feishu_api`（全 21 域 OpenAPI）：`identity="auto"` **严格默认走 `'user'`（UAT），零静默回落 `'bot'`**；需机器人私信管理员时显式传 `identity="bot"`。
+   - **1 个控制面独占工具 `feishu_control`**（27 action，复用 Layer 4 `createControlService`）：仅在 `feishu-control` preset 会话暴露且通过 `agent.ctx.tools.restrict({ allow: ['feishu_control'] })` 隔离其余工具；**永远不对业务/分身会话暴露**，严格排除 `app clear`、`appSecret`、`app.register`、`user revoke`、`user.auth` 等高危凭据操作。
+   - 遵循 DSH `0.2.2+` `defineFeishuTool` 输出契约；工具层按会话 `read-only` 权限与分身挂起态统一拦截写操作和本地下载。
+3. **Layer 3 · 内核与双通道**（`src/core/` + `src/connectors/`）
+   - **权限与配置**：`config.json` v2 独立拆分 `app` / `bridge` / `cards`；Bot 仅申请 9 项最小租户权限 + `im.message.receive_v1` + `card.action.trigger`；应用注册支持 `quick`（扫码速配）/ `all`（21 域），个人 UAT 走 Device Flow（缺权限走 `99991679` 增量补签）。
+   - **声明式 Card 2.0**（`card-builder.js` + `card-skins.js`）：`feishu_im.send` 仅支持 `card | image | file`，走两阶段不可变 `prepareStructuredCard` / `finalizeStructuredCard`（30 KB UTF-8 预检、全局禁用 `fill`、35px 双宽动态 WebP 皮肤、引用回复默认跳过隐式皮肤、本地图自动上传内嵌、GFM 表格单行横向滚动、正文 `#`/`##` 彩色一级章节 + `details[].section` 二级折叠）。发卡前统一执行 `assertCardDensity` 硬护栏（`card_too_dense`，无绕过项：主屏 ≤220 字 / 单段 ≤90 字 / 表单元格 ≤30 字 / `footer` 单行 ≤50 字 / 禁 >30 字符裸 URL / `details` 豁免）。
+   - **遥控桥接**（`bot-channel.js` + `interactions.js` + `session-router.js`）：单管理员 P2P fail-closed 门禁；中文斜杠命令 + 双 Tab 交互卡片（单活自动撤旧卡、全部带关闭按钮）；按发起端分流输出（飞书回合双端输出，Web 回合不镜像飞书）；CardKit 2.0 流式输出 + 审批/提问/转交卡。
+   - **个人分身**（`avatar-*.js`）：与遥控通道完全解耦（独立 5 旋钮 Worker 配置与皮肤，零跨通道回退）；单调前缀早停轮询 + 自适应节拍 + AIMD 并发；出站严格工具驱动（无魔术字/无 UAT 伪流式）；全会话共享 `message_id` 确定性自发追踪（含落盘 `selfIds`）；本人亲自发言即 `owner_takeover` 挂起并阻断自动回合副作用（不拦 Web/遥控手动指令）；手动/批量/静默自动恢复统一锚定到本人最后发言之后补追尾随消息，断层首轮回填最近 20 条上下文（区分 `[助理]`/`[主人]`）。
+4. **Layer 4 · 中控台**（`src/console/rpc.js` + `client/`）
+   - 8 组资源化 RPC + 共享 `createControlService` + 惰性双通道 SSE（`GET /api/feishu-im/events`）+ 3 视图前端（接入 / 遥控通道 / 分身），esbuild 打包至 `client.js`。
 
 ## 禁止回归的 10 项旧版冗余
 
-- 不做群聊旁听内存滚动缓冲（Agent 按需调 `feishu_im(action="history")`）
-- 不做 5 字段开关 + 8000 字上下文增强配置表单（固定 1 行来源头，规则归 Skills）
-- 不做飞书聊天内重型 `/menu` 双草稿表单（单管理员私聊仅保留中文轻量直通指令：`/总控`、`/会话`、`/切换`、`/新建`、`/停止`、`/分身` 及 `/状态`/`/设置`/`/模型` 快捷别名，兼容全角 `／`，配套双 Tab 单活 Card 2.0 交互卡片与自动撤回旧卡）
-- 不做插件内存 `#batchQueue` 攒批队列（直接透传 DSH 原生 `session.prompt({ mode: 'queue' | 'steer' })`）
-- 不做硬编码转人工关键词子串拦截（交由 `feishu-im-reply` 技能语义判断）
-- 不做流式卡片 10 分钟定时等待收尾轮询
-- 不做多套并行流式降级与高频刷新（遥控通道仅留原生 CardKit 2.0 + 纯文本兜底；分身走工具驱动 `feishu_im` 显式发信，不做魔术字与 UAT 伪流式）
-- 不做全局常驻 `FEISHU_POLICY` 提示词
-- 不做 20 页群成员全量 6 小时本地缓存
-- 不做 5 秒定时 `status.json` 写盘、自造日志轮转与纯文本正则审批
+1. 不做群聊旁听内存滚动缓冲（按需调 `feishu_im(action="history")`）
+2. 不做多字段上下文增强开关表单（固定来源头，规则归 Skills）
+3. 不做重型 `/menu` 双草稿表单（保留轻量中文直通命令 + 单活双 Tab 交互卡）
+4. 不做插件内存攒批队列（透传 DSH 原生 `queue` / `steer`）
+5. 不做硬编码转人工关键词拦截（交由 `feishu-im-reply` 语义判断）
+6. 不做流式卡片 10 分钟定时收尾轮询
+7. 不做多套并行流式降级与 UAT 伪流式 / 魔术字回复
+8. 不做全局常驻 System Prompt 策略注入
+9. 不做全量群成员 6 小时本地缓存
+10. 不做定时 `status.json` 写盘、自造日志轮转与纯文本正则审批
 
-## 演进边界
+## 演进边界与常用命令
 
-- 当前版本已完整落地单应用双身份（单管理员飞书私聊遥控桥接 + `feishu-control` 独占总控 + UAT 优先业务工具 + 独立个人分身被动值守）；**多应用实例支持（`AppRuntime[]`）** 延后至后续版本独立演进。
-
-## 常用命令
+- 当前版本聚焦**单应用双身份**；多应用实例支持留待后续独立演进。
 
 ```bash
-npm install
-npm run build:client
-npm test
+pnpm install
+pnpm run build:client   # 打包 client/ -> client.js
+pnpm test               # 自动构建并运行全部单测
 ```

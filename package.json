@@ -17,9 +17,7 @@
     "src",
     "cordis.patch.yml",
     "locale/*.json",
-    "icon.svg",
-    "docs/avatar-workflow.html",
-    "docs/custom-card-2.0-guide.md"
+    "icon.svg"
   ],
   "dsh": {
     "bundle": {
