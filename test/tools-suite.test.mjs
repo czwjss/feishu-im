@@ -1339,6 +1339,9 @@ test('feishu_api: DELETE gate, IM write guard, manual self-send tracking, and re
     const res = await api.execute(call, ctx);
     assert.equal(res.blocked, true, `expected blocked for ${call.method} ${call.path}`);
     assert.equal(res.reason, 'use_feishu_im');
+    if (call.path === 'im/v1/messages/om_1/reply') {
+      assert.equal(res.suggestedAction, 'action="send", chatId="..."');
+    }
   }
   assert.equal(requests.length, 0);
 
@@ -1400,6 +1403,99 @@ test('feishu_api: DELETE gate, IM write guard, manual self-send tracking, and re
   });
   assert.deepEqual(tracker.recordedSelf.at(-1), { chatId: 'oc_dst', messageId: 'om_mf_1' });
   }
+});
+
+test('feishu_im.send: forbids replyToMessageId and replyInThread in avatar auto turns', async () => {
+  let preflightCalls = 0;
+  let createCalls = 0;
+  let replyCalls = 0;
+  let mediaUploads = 0;
+  let skinResolves = 0;
+
+  const tracker = createFakeAvatarTracker({
+    preflightFn: async () => {
+      preflightCalls += 1;
+      return { allowed: true };
+    },
+  });
+  const core = createMockCore({
+    imCreate: () => {
+      createCalls += 1;
+      return { code: 0, data: { message_id: `om_c_${createCalls}`, chat_id: 'oc_src' } };
+    },
+    imReply: () => {
+      replyCalls += 1;
+      return { code: 0, data: { message_id: `om_r_${replyCalls}`, chat_id: 'oc_src', thread_id: 'omt_1' } };
+    },
+    imImage: () => {
+      mediaUploads += 1;
+      return { code: 0, data: { image_key: 'img_1' } };
+    },
+  });
+  core.configStore.cards = { defaultSkin: 'whale-tailtoss' };
+  core.skins = {
+    resolveSkin: async () => {
+      skinResolves += 1;
+      return null;
+    },
+  };
+
+  const im = createFeishuTools({ core, avatarSendTracker: tracker }).find((t) => t.name === 'feishu_im');
+  const avCtx = { agent: { session: { id: 'sess_av' } } };
+  const plainCtx = { agent: { session: { id: 'sess_plain' } } };
+
+  // 1. Active Avatar auto turn rejects quoted replies and thread creation/replies before preflight, media, skin, or IM calls
+  for (const args of [
+    { action: 'send', replyToMessageId: 'om_parent', content: 'hi' },
+    { action: 'send', chatId: 'oc_src', replyToMessageId: 'om_parent', content: 'hi' },
+    { action: 'send', chatId: 'oc_src', replyToMessageId: 'om_parent', replyInThread: true, content: 'hi' },
+    { action: 'send', chatId: 'oc_src', replyInThread: true, content: 'hi' },
+    { action: 'send', replyInThread: true, content: 'hi' },
+    { action: 'send', format: 'image', filePath: 'missing.png', replyToMessageId: 'om_parent' },
+  ]) {
+    await assertToolError(im.execute(args, avCtx), 'avatar_reply_not_allowed');
+  }
+  assert.equal(preflightCalls, 0);
+  assert.equal(mediaUploads, 0);
+  assert.equal(skinResolves, 0);
+  assert.equal(createCalls, 0);
+  assert.equal(replyCalls, 0);
+
+  // 2. Normal direct send in active Avatar auto turn succeeds
+  const direct = await im.execute({ action: 'send', chatId: 'oc_src', content: '直接发' }, avCtx);
+  assert.equal(direct.ok, true);
+  assert.equal(createCalls, 1);
+  assert.equal(replyCalls, 0);
+
+  // 3. Already-suspended Avatar auto turn fast-blocks with owner_takeover instead of throwing avatar_reply_not_allowed
+  tracker.setSuspended('oc_src', { suspendedAt: 5000, suspendReason: 'owner_takeover' });
+  const fastBlocked = await im.execute({ action: 'send', replyToMessageId: 'om_parent', content: 'hi' }, avCtx);
+  assert.equal(fastBlocked.ok, false);
+  assert.equal(fastBlocked.blocked, true);
+  assert.equal(fastBlocked.reason, 'owner_takeover');
+  assert.equal(replyCalls, 0);
+
+  // 4. Manual owner turn in the same Avatar session still allows quoted/thread replies
+  tracker.setSuspended('oc_src', null);
+  tracker.setManual('sess_av', true);
+  const manualReply = await im.execute({
+    action: 'send',
+    replyToMessageId: 'om_parent',
+    replyInThread: true,
+    content: '手动话题回复',
+  }, avCtx);
+  assert.equal(manualReply.ok, true);
+  assert.equal(replyCalls, 1);
+
+  // 5. Non-avatar session still allows quoted/thread replies
+  const plainReply = await im.execute({
+    action: 'send',
+    replyToMessageId: 'om_parent',
+    replyInThread: true,
+    content: '普通会话话题回复',
+  }, plainCtx);
+  assert.equal(plainReply.ok, true);
+  assert.equal(replyCalls, 2);
 });
 
 test('tools security & identity: read-only sandbox, suspended auto-turn blocks, and UAT-first zero fallback', async () => {

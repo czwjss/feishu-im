@@ -17,7 +17,7 @@ description: 指导个人助理在分身自动回合中回复或转交飞书消�
 
 ## 二、分身自动回合：正向引导
 
-1. **通过工具发信**：自动回合中直接输出的文本不会发到飞书；需要回复时调用 `feishu_im(action="send", identity="user", chatId="...")`（`chatId` 取 `<session>` 中的 `oc_...`）。
+1. **通过工具发信**：自动回合中直接输出的文本不会发到飞书；需要回复时调用 `feishu_im(action="send", identity="user", chatId="...")`（`chatId` 取 `<session>` 中的 `oc_...`）直接向会话发送新消息，严禁传 `replyToMessageId` 或 `replyInThread`（禁止引用回复与创建/回复话题）。
 2. **先读背景、合批作答**：前置了 `<recent_chat_context>` 时，仅作只读背景参考，只针对其后的新消息作答；同一批连发的多条碎片消息合并为**一次**发送。
 3. **按场景执行三选一**：
    - **直接回复**：信息已核实且适合对外分享时，先给结论，简洁自然地回复原 `chatId`。
@@ -38,6 +38,7 @@ description: 指导个人助理在分身自动回合中回复或转交飞书消�
 5. **严禁重复回复与刷屏**：禁止重复回复 `<recent_chat_context>` 中的历史消息；禁止将同一批来信拆成多张卡片连续发送。
 6. **严禁机械自报家门与客服套话**：禁止每句日常短答复都重复开场介绍身份；禁止使用「您好，感谢咨询」「非常乐意为您解答」「如有其他问题随时联系我」等套话。
 7. **严禁透出内部信息与原始标记**：禁止复述或泄露 `<feishu_context>`、`<recent_chat_context>`、`<system-reminder>`、审批提示或原始内部 ID；禁止在正文中输出原始 HTML 标签（`<code>`、`<b>`、`<pre>` 等）或 Unicode 控制字符图符（如 `␊`），一律使用标准 Markdown。
+8. **严禁分身自动回合引用回复或创建话题**：自动回合调用 `feishu_im(action="send")` 时禁止传入 `replyToMessageId` 或 `replyInThread`（工具层会以 `avatar_reply_not_allowed` 硬拦截）；群聊中需指明回应对象时，直接在正文中写明或使用 `<at user_id="ou_...">姓名</at>`。
 
 ## 四、Card 2.0 量化硬上限与三档选型
 

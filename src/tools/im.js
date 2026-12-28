@@ -444,8 +444,8 @@ export function createImTool({ core, harness = null, avatarSendTracker = null, a
         userId: { type: 'string', description: '用户 open_id（history 查单聊历史时自动反查 chat_id）。' },
         threadId: { type: 'string', description: '话题 thread_id（omt_...，按话题拉历史）。' },
         messageId: { type: 'string', description: '消息 message_id（get/recall/react/unreact/read_image/download_file 使用）。' },
-        replyToMessageId: { type: 'string', description: '回复目标消息 message_id（send 时使用）。' },
-        replyInThread: { type: 'boolean', description: 'send 时是否以话题形式回复。' },
+        replyToMessageId: { type: 'string', description: '回复目标消息 message_id（send 时使用；分身自动回合禁止使用，须直接传 chatId 发送）。' },
+        replyInThread: { type: 'boolean', description: 'send 时是否以话题形式回复（分身自动回合禁止使用）。' },
         // Send options (all text replies strictly use Card JSON 2.0)
         format: { type: 'string', enum: ['card', 'image', 'file'], default: 'card', description: 'send 格式，默认 card。所有文字消息一律发送 Card 2.0（不支持纯文本 text，不静默降级 post）。本地图片/文件传 image / file。' },
         content: { type: 'string', description: '卡片主正文 / 结论 Markdown（短答复只传此项即可，无需加 title）。树形两级章节规范：顶层 title 为深黑主标题，主屏一级章节用 `## 章节名`（渲染为大字加粗彩色标题，章节间自动插入分隔线；多章节时 fields 自动作为总览区置于章节之前），二级章节细节放 `details` 折叠面板并可用 `section` 挂到所属一级章节下方。硬上限（按可见显示宽度，1 汉字=2、1 ASCII=1，不含 Markdown 语法与链接 URL）：主屏 content ≤220 汉字等价（宽度 ≤440）、单段纯文本（不含围栏代码块与列表项）≤90 汉字等价（宽度 ≤180）、禁止超过 30 字符的裸 URL（须改用 [说明](url)）。支持 `![说明](img_...)` 或本地 PNG/JPEG/GIF/WebP 路径自动上传内嵌，单卡最多 5 张。' },
@@ -523,7 +523,37 @@ export function createImTool({ core, harness = null, avatarSendTracker = null, a
         assertWriteAllowed(env, 'feishu_im.send');
         const identity = resolveActionIdentity(core, args.identity, { defaultIdentity: 'user' });
         const format = args.format ?? 'card';
-        const target = args.replyToMessageId ? null : resolveReceiveTarget(args, { core, identity });
+        const replyToMessageId = typeof args.replyToMessageId === 'string' ? args.replyToMessageId.trim() : '';
+
+        const session = context?.agent?.session;
+        const isAvatarSession = Boolean(avatarSendTracker?.isAvatarSession?.(session?.id));
+        const isAvatarAutoTurn = isAvatarAutoTurnSession(avatarSendTracker, session);
+        const sourceChatId = isAvatarSession ? (avatarSendTracker.chatIdForSession?.(session.id) || '') : '';
+        const trackSelfSend = Boolean(avatarSendTracker) && identity === 'user';
+
+        // Fast in-memory check before any validation retry, target lookup, or media upload when source chat is already suspended.
+        if (isAvatarAutoTurn && typeof avatarSendTracker?.guardAvatarOutbound === 'function') {
+          const fastCheck = await avatarSendTracker.guardAvatarOutbound(session, {
+            targetChatId: args.chatId || '',
+            preflight: false,
+          });
+          if (fastCheck && fastCheck.allowed === false) {
+            return renderAvatarBlockedResult(fastCheck, { action: 'send' }, '发送');
+          }
+        }
+
+        // Forbid quoted replies and thread creation/replies during automated Avatar turns.
+        if (isAvatarAutoTurn && (replyToMessageId || args.replyInThread === true)) {
+          const targetHint = sourceChatId ? `chatId="${sourceChatId}"` : 'chatId';
+          throw new FeishuError({
+            type: 'validation',
+            subtype: 'avatar_reply_not_allowed',
+            message: '分身自动回合禁止使用引用回复（replyToMessageId）或创建/回复话题（replyInThread），请直接向目标会话发送消息。',
+            hint: `请移除 replyToMessageId 与 replyInThread，改用 feishu_im(action="send", identity="user", ${targetHint}, content="...") 直接发送到当前会话；需指明回应对象时可在正文中写明或使用 <at user_id="ou_...">姓名</at>。`,
+          });
+        }
+
+        const target = replyToMessageId ? null : resolveReceiveTarget(args, { core, identity });
 
         let msgType;
         let payloadContent;
@@ -559,23 +589,6 @@ export function createImTool({ core, harness = null, avatarSendTracker = null, a
           });
         }
 
-        const session = context?.agent?.session;
-        const isAvatarSession = Boolean(avatarSendTracker?.isAvatarSession?.(session?.id));
-        const isAvatarAutoTurn = isAvatarAutoTurnSession(avatarSendTracker, session);
-        const sourceChatId = isAvatarSession ? (avatarSendTracker.chatIdForSession?.(session.id) || '') : '';
-        const trackSelfSend = Boolean(avatarSendTracker) && identity === 'user';
-
-        // Fast in-memory check before any target lookup or media upload when source chat is already suspended.
-        if (isAvatarAutoTurn && typeof avatarSendTracker?.guardAvatarOutbound === 'function') {
-          const fastCheck = await avatarSendTracker.guardAvatarOutbound(session, {
-            targetChatId: args.chatId || '',
-            preflight: false,
-          });
-          if (fastCheck && fastCheck.allowed === false) {
-            return renderAvatarBlockedResult(fastCheck, { action: 'send' }, '发送');
-          }
-        }
-
         // Global unified hard density guardrail (rejects BEFORE local image reads, uploads, skins, or network preflight).
         if (format === 'card') {
           assertCardDensity({ ...cardInput, _parsedContent: preparedCard.parsedContent });
@@ -597,14 +610,14 @@ export function createImTool({ core, harness = null, avatarSendTracker = null, a
         let targetChatId = '';
         if (args.chatId) {
           targetChatId = args.chatId;
-        } else if (args.replyToMessageId) {
+        } else if (replyToMessageId) {
           targetChatId = sourceChatId;
         } else if (trackSelfSend && args.openId && (isAvatarSession || avatarSendTracker.isEnabled !== false)) {
           targetChatId = await resolveP2pChatIdByOpenId(core, args.openId, env.signal);
         }
 
         // Quoted replies render Feishu's fixed white reply header above the card body; skip implicit skin unless explicitly requested.
-        const skipDefaultSkinForQuote = Boolean(args.replyToMessageId && !args.replyInThread && !(typeof args.skin === 'string' && args.skin.trim()));
+        const skipDefaultSkinForQuote = Boolean(replyToMessageId && !args.replyInThread && !(typeof args.skin === 'string' && args.skin.trim()));
         const requestedSkinId = format === 'card' && !skipDefaultSkinForQuote
           ? resolveEffectiveCardSkinId({
             explicitSkin: args.skin,
@@ -675,9 +688,9 @@ export function createImTool({ core, harness = null, avatarSendTracker = null, a
           const send = (type, content, reqUuid) => core.client.call(
             (sdk, opt) => {
               const message = { msg_type: type, content, uuid: reqUuid };
-              return args.replyToMessageId
+              return replyToMessageId
                 ? sdk.im.v1.message.reply({
-                  path: { message_id: args.replyToMessageId },
+                  path: { message_id: replyToMessageId },
                   data: { ...message, ...(args.replyInThread ? { reply_in_thread: true } : {}) },
                 }, opt)
                 : sdk.im.v1.message.create({
@@ -694,8 +707,8 @@ export function createImTool({ core, harness = null, avatarSendTracker = null, a
           if (trackSelfSend && data.message_id && sentChatId) {
             await avatarSendTracker.recordSelfMessage?.(sentChatId, data.message_id);
           }
-          const summary = args.replyToMessageId
-            ? `已回复消息 ${args.replyToMessageId}（message_id=${data.message_id ?? 'unknown'}）`
+          const summary = replyToMessageId
+            ? `已回复消息 ${replyToMessageId}（message_id=${data.message_id ?? 'unknown'}）`
             : `已发送 ${msgType} 消息（message_id=${data.message_id ?? 'unknown'}）`;
           return renderToolResult(
             {
@@ -706,7 +719,7 @@ export function createImTool({ core, harness = null, avatarSendTracker = null, a
               ...(format === 'card' && appliedSkinId !== NO_SKIN_ID ? { skin: appliedSkinId } : {}),
               messageId: data.message_id,
               chatId: data.chat_id ?? target?.receive_id,
-              threadId: args.replyToMessageId ? data.thread_id : undefined,
+              threadId: replyToMessageId ? data.thread_id : undefined,
             },
             summary,
           );

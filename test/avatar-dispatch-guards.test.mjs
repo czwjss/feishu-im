@@ -1123,6 +1123,7 @@ test('dispatcher: agent/inbox/claimed updates manual/auto classification before 
     const secAuto = env.dispatcher.systemSectionForSession(sess);
     assert.equal(secAuto, AVATAR_SYSTEM_SECTION);
     assert.ok(secAuto.includes('card_too_dense') && secAuto.includes('handover') && secAuto.includes('[助理]'));
+    assert.ok(secAuto.includes('avatar_reply_not_allowed') && secAuto.includes('replyToMessageId') && secAuto.includes('replyInThread'));
 
     // 2. Manual owner turn: turn/start -> agent/inbox/claimed -> Step-1 assemble() -> user/message -> Step-2 assemble()
     env.dispatcher.dispatchSessionEvent(sess, { type: 'turn/start' });
@@ -1158,6 +1159,7 @@ test('dispatcher: agent/inbox/claimed updates manual/auto classification before 
     assert.equal(env.dispatcher.isAvatarAutoTurn(sess), true);
     const step1AutoCtx = env.dispatcher.contextForSession(sess);
     assert.ok(step1AutoCtx.includes('<delivery>'));
+    assert.ok(step1AutoCtx.includes('NEVER pass `replyToMessageId` or `replyInThread`'));
     assert.ok(step1AutoCtx.includes('feishu-im-reply'));
 
     // Non-user claimed message (e.g. runtime-context) must NOT clobber auto-turn state

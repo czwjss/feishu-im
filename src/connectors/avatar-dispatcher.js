@@ -48,6 +48,7 @@ export const AVATAR_SYSTEM_SECTION = [
   '1. **受众隔离（Web vs 飞书）**：直接输出给 Web 的正文面向主人，可展开完整排查细节；调用 `feishu_im(action="send")` 发往飞书的卡片面向外部同事/群聊，必须结论先行、精简克制，严禁把 Web 详报原样搬进飞书主屏。',
   '2. **身份边界（自动回合 vs 手动回合）**：',
   '   - **自动回合**（收到外部来信、上下文含 `<delivery>`）：严格以助理身份对外沟通，严禁以第一人称替主人承诺改代码、配权限、排期、审批或报价；凡需主人拍板或亲自处理，必须调 `feishu_im(action="handover")` 转交。',
+  '   - **自动回合禁止引用回复与创建话题**：调 `feishu_im(action="send")` 时严禁传 `replyToMessageId` 或 `replyInThread`（工具层会以 `avatar_reply_not_allowed` 硬拦截），一律直接向当前 `chatId` 发送新消息；需指明回应对象时在正文中写明或使用 `<at user_id="ou_...">姓名</at>`。',
   '   - **手动回合**（主人在 Web/遥控直接下达指令、无 `<delivery>`）：按主人要求需要时可用第一人称代发，但仍须遵守下方卡片硬上限。',
   '   - 历史上下文 `<recent_chat_context>` 中 `[助理]` 为分身此前代发，`[主人]` 为主人本人亲发，切勿把 `[助理]` 误当主人或模仿其口吻越权承诺。',
   '3. **Card 2.0 主屏硬上限（`feishu_im(send)` 自动校验，超限以 `card_too_dense` 拦截且无绕过项）**：',
@@ -1355,7 +1356,7 @@ export class AvatarDispatcher {
     return renderFeishuSystemContext({
       mode: 'avatar',
       session: autoSessionFields,
-      delivery: `To reply, call \`feishu_im(action="send", identity="user", chatId="${entry.chatId}", ...)\` once (always Card 2.0). Pass only \`content\` for a brief reply, or add semantic fields (\`title\`, \`subtitle\`, \`tone\`, \`tags\`, \`fields\`, \`table\`, \`details\`, \`footer\`, \`widthMode\`) for structured replies. To escalate to the owner with quick-action buttons, call \`feishu_im(action="handover", content="...", suggestedReply?)\`. To stay silent, finish without sending.`,
+      delivery: `To reply, call \`feishu_im(action="send", identity="user", chatId="${entry.chatId}", ...)\` once (always Card 2.0) directly in the chat — NEVER pass \`replyToMessageId\` or \`replyInThread\` (quoted/thread replies are forbidden in Avatar auto turns). Pass only \`content\` for a brief reply, or add semantic fields (\`title\`, \`subtitle\`, \`tone\`, \`tags\`, \`fields\`, \`table\`, \`details\`, \`footer\`, \`widthMode\`) for structured replies. To escalate to the owner with quick-action buttons, call \`feishu_im(action="handover", content="...", suggestedReply?)\`. To stay silent, finish without sending.`,
       prioritySkills: AVATAR_PRIORITY_SKILLS,
     });
   }
