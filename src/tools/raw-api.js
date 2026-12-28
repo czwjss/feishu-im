@@ -70,7 +70,7 @@ function cleanOpenApiPath(path) {
 
 function feishuImSuggestionFor(method, cleanPath) {
   if (method === 'POST' && /^\/open-apis\/im\/v1\/messages$/.test(cleanPath)) return 'action="send"';
-  if (method === 'POST' && /^\/open-apis\/im\/v1\/messages\/[^/]+\/reply$/.test(cleanPath)) return 'action="send", replyToMessageId="..."';
+  if (method === 'POST' && /^\/open-apis\/im\/v1\/messages\/[^/]+\/reply$/.test(cleanPath)) return 'action="send", chatId="..."';
   if (method === 'DELETE' && /^\/open-apis\/im\/v1\/messages\/[^/]+$/.test(cleanPath)) return 'action="recall"';
   if (method === 'POST' && /^\/open-apis\/im\/v1\/messages\/[^/]+\/reactions$/.test(cleanPath)) return 'action="react"';
   if (method === 'DELETE' && /^\/open-apis\/im\/v1\/messages\/[^/]+\/reactions\/[^/]+$/.test(cleanPath)) return 'action="unreact"';
